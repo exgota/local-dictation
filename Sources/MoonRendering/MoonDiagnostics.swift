@@ -56,7 +56,8 @@ import Metal
         let idleCPU = 100 * (processSeconds() - idleStart) / idleElapsed
         let idleFrames = view.renderedFrames
         let start = ProcessInfo.processInfo.systemUptime
-        var durations: [Double] = []
+        @MainActor final class FrameTimings { var milliseconds: [Double] = [] }
+        let timings = FrameTimings()
         let activeStart = processSeconds()
         let timer = Timer(timeInterval: 1 / 60, repeats: true) { _ in
             MainActor.assumeIsolated {
@@ -64,8 +65,9 @@ import Metal
                 var frame = MoonFrame()
                 frame.time = Float(now - start)
                 frame.level = Float(0.31 + 0.31 * sin((now - start) * 4.4))
-                view.render(.shader(frame))
-                durations.append((ProcessInfo.processInfo.systemUptime - now) * 1000)
+                view.requestFrame(didSubmit: {
+                    timings.milliseconds.append((ProcessInfo.processInfo.systemUptime - now) * 1000)
+                }) { .shader(frame) }
             }
         }
         RunLoop.main.add(timer, forMode: .default)
@@ -73,7 +75,7 @@ import Metal
         timer.invalidate()
         let activeElapsed = ProcessInfo.processInfo.systemUptime - start
         let activeCPU = 100 * (processSeconds() - activeStart) / activeElapsed
-        durations.sort()
+        let durations = timings.milliseconds.sorted()
         guard !durations.isEmpty else { throw MoonRenderingError.unavailable }
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
@@ -83,6 +85,7 @@ import Metal
             "idle_timer_running": view.timerIsRunning,
             "drawing_seconds": activeElapsed, "drawing_cpu_percent": activeCPU,
             "drawing_frames": view.renderedFrames - idleFrames,
+            "frame_timing": "Request to GPU submission, including asynchronous drawable acquisition",
             "frame_median_milliseconds": durations[durations.count / 2],
             "frame_p95_milliseconds": durations[Int(Double(durations.count - 1) * 0.95)],
             "maximum_resident_bytes": usage.ru_maxrss,

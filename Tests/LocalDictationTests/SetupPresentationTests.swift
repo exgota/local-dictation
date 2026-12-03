@@ -126,13 +126,13 @@ final class GuidedSetupCopyTests: XCTestCase {
         presentation.waitingForAccessibility = true
         XCTAssertEqual(presentation.detail, "Switch on Local Dictation, then come back.")
         presentation.accessibilityGranted = true
-        for state: ModelController.State in [.installing(.downloading, fraction: 0.25), .installing(.compiling, fraction: 1), .loading, .failed("Offline")] {
+        for state: ModelController.State in [.installing(.downloading, fraction: 0.25), .loading, .failed("Offline")] {
             presentation.model = state
             XCTAssertEqual(presentation.headline, "Last, the speech model.")
         }
         XCTAssertEqual(presentation.detail, "The download stopped.")
         presentation.model = .installing(.downloading, fraction: 0.5)
-        XCTAssertEqual(presentation.detail, "Downloading 1.2 GB, 40%")
+        XCTAssertEqual(presentation.detail, "Downloading 633 MB, 40%")
         presentation.model = .loading
         presentation.preparationElapsed = 0
         XCTAssertEqual(presentation.detail, "Preparing for this Mac, 80%")
@@ -142,10 +142,9 @@ final class GuidedSetupCopyTests: XCTestCase {
         var presentation = SetupPresentation(microphoneGranted: true, accessibilityGranted: true)
         presentation.model = .installing(.downloading, fraction: 1)
         XCTAssertEqual(presentation.overallProgress, SetupPresentation.downloadShare, accuracy: 0.0001)
-        XCTAssertEqual(presentation.detail, "Downloading 1.2 GB, 80%")
-        presentation.model = .installing(.compiling, fraction: 1)
-        // Measured on an M-series Mac mini: about 50 seconds from the last byte to a usable model. A Mac without a
-        // Neural Engine took up to 80 seconds. Neither, nor a much slower Mac, may show 100% before the model is usable.
+        XCTAssertEqual(presentation.detail, "Downloading 633 MB, 80%")
+        presentation.model = .loading
+        // Even a slow first load cannot reach 100% until the model is usable.
         var previous = 0.0
         for elapsed in stride(from: 0.0, through: 600, by: 5) {
             presentation.preparationElapsed = elapsed
@@ -178,9 +177,9 @@ final class GuidedSetupCopyTests: XCTestCase {
         XCTAssertEqual(presentation.progress, 0.4, accuracy: 0.0001)
         // Try Again starts the transfer at zero before the resumed bytes are counted.
         presentation.model = .installing(.downloading, fraction: 0)
-        XCTAssertEqual(presentation.detail, "Downloading 1.2 GB, 40%")
+        XCTAssertEqual(presentation.detail, "Downloading 633 MB, 40%")
         presentation.model = .installing(.downloading, fraction: 0.75)
-        XCTAssertEqual(presentation.detail, "Downloading 1.2 GB, 60%")
+        XCTAssertEqual(presentation.detail, "Downloading 633 MB, 60%")
         XCTAssertFalse(presentation.moonReady)
     }
 

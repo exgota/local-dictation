@@ -1,18 +1,18 @@
 # Local Dictation: specification
 
-Local Dictation 1.1.1 requires macOS 27 or later on Apple Silicon. It is a menu-bar app that turns speech into text and
+Local Dictation requires macOS 27 or later on Apple Silicon. It is a menu-bar app that turns speech into text and
 inserts the text where the cursor was. By default the user presses the Fn (Function) key, speaks, and presses Fn again. Speech recognition runs on the Mac, on
-Core ML (Apple's on-device machine-learning framework), with Underdog Bark 3.0 Pro, a derivative of the 0.6 billion
-parameter model Parakeet TDT (token-and-duration transducer). Speech and audio remain local. Network access downloads the models and checks for and downloads app updates from GitHub.
+Core ML (Apple's on-device machine-learning framework), with Parakeet Ultra, a token-and-duration transducer. Audio stays on the Mac. The app downloads recognition models and checks GitHub for updates.
+Opt-in cloud repair sends transcript text to the selected provider. It includes saved spellings only when Apply corrections is on.
 
-The measurements in the table below describe the 1.0.1 release on one Mac running macOS 27 on October 26, 2026.
-They do not measure the overlapping-window implementation.
+## Historical measurements
 
-## Numbers
+These measurements describe version 1.0.1 on one Mac running macOS 27 on October 26, 2026. That release used
+Underdog Bark 3.0 Pro. They predate Parakeet Ultra and the current streaming windows.
 
 | What | Value | Source |
 |---|---|---|
-| Model files | 1,234,585,331 bytes, 15 files, pinned revision `4b5c51e` (one fixed commit of the model repository) | [model/model_manifest.json](model/model_manifest.json) |
+| Model files | 1,234,585,331 bytes, 15 files, pinned revision `4b5c51e` (one fixed commit of the model repository) | [1.0.1 model files](https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Pro/tree/4b5c51e04aa8d16dda9ecdff71bc29f7360149e4/coreml) |
 | Compiled cache (the model components listed under Speech model, after compilation on this Mac) | Encoder 1.1 GB, Decoder 23 MB, Joint 12 MB, Preprocessor 1.2 MB | on disk after install |
 | Model load at launch | 6.2 s; 38.8 s on the first load ever, while macOS compiles the model for the Neural Engine (the Mac's machine-learning accelerator) | [measurements/model-benchmark-run2.txt](measurements/model-benchmark-run2.txt), [measurements/model-benchmark-run1.txt](measurements/model-benchmark-run1.txt) |
 | Transcription speed | 324 s of audio in 1.4 to 2.4 s on the Neural Engine. The real-time factor (RTF, processing time divided by audio duration) is 0.004 to 0.007 | [measurements/model-benchmark-run1.txt](measurements/model-benchmark-run1.txt), [measurements/model-benchmark-run2.txt](measurements/model-benchmark-run2.txt) |
@@ -34,21 +34,22 @@ flowchart LR
   Capture -->|samples| Stream[StreamingTranscription worker]
   Stream --> VAD[Silero VAD, CPU, 256 ms frames]
   VAD --> Windows[Overlapping speech windows]
-  Windows -->|14.5 s windows, 3.625 s hop| ASR[SpeechTranscriber: Bark on Core ML]
+  Windows -->|14.5 s windows, 12.5 s hop| ASR[SpeechTranscriber: Parakeet Ultra on Core ML]
   ASR --> Text[TranscriptPipeline: profile, corrections]
-  Text --> Insert[TextInserter: AX insert, then paste]
+  Text --> Repair[Optional transcript repair]
+  Repair --> Insert[TextInserter: AX insert, then paste]
   Insert --> App[Focused app]
-  Text --> Files[History SQLite + Markdown files]
+  Repair --> Files[History SQLite + Markdown files]
 ```
 
 In the diagram, HID is the human interface device layer, where the system receives keyboard events. VAD is voice
 activity detection, which rates each frame of audio as speech or not speech. AX is the macOS Accessibility interface.
-Silero is the VAD model and Bark is the speech model.
+Silero is the VAD model and Parakeet Ultra is the speech model.
 
 | Module | Role | Main files |
 |---|---|---|
 | `DictationCore` | Pure logic with no AppKit dependency, unit tested | `HotkeyStateMachine.swift`, `EventTapSharedState.swift`, `TextInjection.swift`, `ClipboardPasteTransaction.swift`, `MicrophoneSilenceMonitor.swift`, `SpeechWindowBuffer.swift`, `TranscriptOverlapMerger.swift` |
-| `DictationEngine` | Model download, validation, compilation, transcription, VAD, streaming | `ModelManifest.swift`, `ModelStore.swift`, `SpeechTranscriber.swift`, `StreamingTranscription.swift` |
+| `DictationEngine` | Model download, validation, local loading, transcription, VAD, streaming | `ModelManifest.swift`, `ModelStore.swift`, `SpeechTranscriber.swift`, `StreamingTranscription.swift` |
 | `TextProcessing` | Deterministic text cleanup and per-app profiles | `TranscriptProcessor.swift`, `VocabularyCorrections.swift`, `TranscriptProfile.swift` |
 | `TranscriptHistory` | SQLite history | `TranscriptHistoryStore.swift` |
 | `MoonRendering` | Shared Metal drawing, surface maps, native canvas and deterministic offscreen captures | `MoonRenderer.swift`, `MoonCanvasView.swift`, `Moon.metal` |
@@ -77,7 +78,7 @@ Silero is the VAD model and Bark is the speech model.
    Silero. Speech starts at probability 0.5. After speech, the worker uses a 0.35 continuation threshold while no
    more than three preceding frames have been classified as nonspeech, then returns to 0.5. The detector reports trailing silence for the optional auto-stop. The worker keeps 512 ms before and 768 ms after
    detected speech when it trims an analysis window. Windows with no detected speech are skipped.
-4. The worker transcribes 14.5 s windows every 3.625 s, keeping the overlap in memory. It joins successive results at
+4. The worker transcribes 14.5 s windows every 12.5 s, keeping two seconds of overlap in memory. It joins successive results at
    matching, similarly timed words near the middle of their overlap. A recording no longer than one window needs one
    decode. When timings are missing, empty, nonmonotonic or inconsistent with the model text, the worker keeps the existing result, decodes only audio not
    already covered, and starts a fresh window. The literal unknown-token marker is removed without guessing punctuation.
@@ -86,7 +87,7 @@ Silero is the VAD model and Bark is the speech model.
    without transcription, so a stray tap of Fn does nothing and Fn's own shortcuts keep working. The capture stream
    retains pending samples until the worker consumes them. It does not impose a fixed queue limit; the app's recording
    duration setting limits a session to at most 60 minutes.
-6. `TranscriptPipeline` applies the profile of the target app (see Text processing). `TextInserter` then checks that the
+6. `TranscriptPipeline` applies the target app’s profile and runs any eligible text repair (see Text processing). `TextInserter` then checks that the
    same element still has focus and inserts the text.
 7. The app writes the text to the history and to `~/Desktop/Transcripts/<date>/<time> <first words>.md`, each only when
    turned on. It writes after insertion, or after the parked moon appears. A password-field refusal, a cancellation,
@@ -130,37 +131,23 @@ dictation has an identifier. A transcription that finishes after its dictation w
 
 ## Speech model
 
-The app uses Underdog Bark 3.0 Pro from the repository `ConwayResearch/Underdog-Bark-3.0-Pro`, revision
-`4b5c51e04aa8d16dda9ecdff71bc29f7360149e4`. The installer checks every downloaded file against the size and SHA-256
-digest in [model/model_manifest.json](model/model_manifest.json) before it compiles the model. The app drives the model
-through [FluidAudio](https://github.com/FluidInference/FluidAudio), a Core ML wrapper library, at commit `a00964e`. It
-follows the official runner shipped with the model.
+The app loads [Parakeet Ultra](https://huggingface.co/FluidInference/parakeet-ultra-coreml/tree/95eaa59a39d4394f047a4dc5cce480388a60d1b6)
+from the pinned model revision `95eaa59a39d4394f047a4dc5cce480388a60d1b6`.
+The installer verifies each file's size and SHA-256 against the [manifest](model/model_manifest.json).
+The 19 speech-model files total 632,165,199 bytes. With the five Silero files, the download totals 633,228,624 bytes.
+The installer keeps the four precompiled Core ML directories, vocabulary and model card together under
+`~/Library/Application Support/LocalDictation/Models/<speech-revision>/`. After verifying the installation and
+loading Ultra and Silero, the app removes the old Bark cache and other identified speech-model revisions in the
+background. It preserves the current revision and the separate `silero-vad/` directory. Ultra's int8 encoder accepts
+a 15-second input and uses the Neural Engine by default. The preprocessor, decoder and joint run on the CPU. The app prefixes each window
+with 250 ms of silence and subtracts that offset from the token timings. Each window starts with a fresh decoder
+state. `SpeechTranscriber` reads the components and vocabulary from disk and selects
+[`AsrModelVersion.ultra` in FluidAudio](https://github.com/FluidInference/FluidAudio/blob/5be40c5efd544dfa8dcc6feea22c8068e5a10763/Sources/FluidAudio/ASR/Parakeet/SlidingWindow/TDT/AsrModels.swift).
 
-The encoder is one Core ML model with two functions, `short8` and `full15`. Both take the same input and differ in
-output length. The table lists the components in execution order.
-
-| Component | Precision | Runs on | Inputs | Outputs |
-|---|---|---|---|---|
-| Preprocessor | Float32 | CPU | `audio_signal` [1, 240000] (up to 15 s), `audio_length` | `mel`, `mel_length` |
-| Encoder, function `short8` | Float16 / Int32 | Neural Engine | `mel` [1, 128, 1501], `mel_length` | `encoder` [1, 1024, 101] |
-| Encoder, function `full15` | Float16 / Int32 | Neural Engine | `mel` [1, 128, 1501], `mel_length` | `encoder` [1, 1024, 188] |
-| Decoder (LSTM, 2 layers × 640) | Float16 | CPU | `targets` [1, 1], `h_in`, `c_in` [2, 1, 640] | `decoder` [1, 640, 1], `h_out`, `c_out` |
-| JointDecisionv3 | Float16 | CPU | `encoder_step` [1, 1024, 1], `decoder_step` [1, 640, 1] | `token_id`, `token_prob`, `duration` |
-
-`coremlcompiler` produced the full metadata in [model/](model/). The official runner that the app follows is in
-[model/official-runner/](model/official-runner/).
-
-- The app prepends 0.25 s of silence to every window, as the official runner does.
-- `short8` takes audio of up to 8 s including that padding (128,000 samples). `full15` takes longer audio. A 14.5 s
-  window and the leading silence total 14.75 s, so `full15` receives a single window.
-- Decoding is greedy TDT (token and duration): no beam search, no vocabulary biasing, English only. Each window starts
-  with a fresh decoder state.
-- Both encoder functions load at launch. A warm-up is one prediction on silence, because the first prediction of a
-  function is slower. The app warms the functions at launch with 1 s and 10 s of silence, so the first dictation pays no
-  compile or warm-up cost. Each recording warms them again: `short8` when it starts and `full15` once it holds 5 s of
-  audio.
-- The compiled cache is in `~/Library/Application Support/LocalDictation/Models/<revision>/compiled/`. After
-  compilation the app deletes the downloaded source packages and keeps the license, notice and vocabulary files.
+The app loads one encoder and attempts one warm-up. A silent warm-up failure is logged and dictation remains ready.
+At recording start it requests another warm-up only if the encoder
+has never run or more than 25 seconds have passed since its last inference. Speech predictions reset the same
+monotonic clock. The model card and app bundle carry the CC BY 4.0 attribution.
 
 Silero VAD comes from the repository `FluidInference/silero-vad-coreml`, revision `b419383`, under the MIT license. It
 is a precompiled `.mlmodelc` (the compiled Core ML format) of about 1 MB, pinned by SHA-256 digest like the speech model
@@ -245,8 +232,10 @@ text twice.
 Before each method the app resolves the currently focused element against the recording-time target. The same
 frontmost process and `CFEqual` element identity remain the fast path, with a window mismatch rejected. A replacement
 object requires the same window and immediate parent by `CFEqual`, identical role, subrole, AX identifier, DOM
-identifier, placeholder, frame and sibling index, and at least one nonempty identifier or placeholder. Its fingerprint
-must be unique among the parent's children (bounded to 256). Missing or ambiguous evidence refuses insertion.
+identifier, placeholder and frame, and at least one nonempty identifier or placeholder. Capture reads the focused
+element's own attributes and checks the parent's child count. If the count is one, it confirms that child is the
+captured field. Only then can a changed reference qualify for insertion. At delivery the replacement must be the
+unique matching child (up to 256 children). A changed reference without evidence from both times sends the text to Park.
 Snapshots exclude text and selection. The current matched object is used for insertion and read-back, and secure or
 noneditable replacements are refused before each attempt. Parent recreation, layout changes and unnamed fields can
 still cause conservative fallback. Replacement during an unconfirmed Accessibility attempt cannot prove non-delivery
@@ -283,30 +272,95 @@ Vocabulary corrections are stored in `vocabulary.json`, shaped
 word boundaries, and takes the longest match first. The app creates the file from its built-in list when the file does
 not exist. A file that does not parse is left untouched, and the app uses the built-in list.
 
+### Text repair
+
+Repair runs after deterministic processing and before insertion. Local repair defaults on when Apple Intelligence is
+available. The app proposes specific edits from saved corrections, known pronunciations, spelled acronyms and
+repeated words. The on-device model can approve only those edits. The app checks every approved identifier, original
+UTF-16 span and overlap before applying the selection.
+
+Cloud mode sends prepared transcript text to the selected provider. Apply corrections adds canonical spellings from
+`vocabulary.json` and `textRepair.customTerms`. Aliases and audio stay on the Mac. The API key is a credential for the
+selected provider or Custom origin. Test sends a fixed everyday sentence with an empty corrections list.
+
+| Provider | Endpoint | Automatic model |
+|---|---|---|
+| OpenAI | OpenAI Responses, storage disabled | `gpt-6-luna`, then the newest listed Luna |
+| Anthropic | Anthropic Messages | `claude-haiku-5-5`, then the newest listed Haiku |
+| OpenRouter | OpenAI-compatible Chat Completions | `openai/gpt-6-luna`, then the newest listed OpenAI Luna |
+| Custom (OpenAI-compatible) | Chat Completions at the configured base URL | The only listed model, if there is exactly one |
+
+OpenAI starts at reasoning effort `none`. A parameter rejection retries with `low`, then omits reasoning. Anthropic
+requests disabled thinking and low effort, removing an individual setting only on its recognized HTTP 400 rejection.
+Chat Completions sends system and user messages and an output-token limit. A parameter rejection can remove the limit.
+All three protocols refuse redirects and incomplete responses.
+
+Saving a key validates it with `GET {base}/models`. Anthropic follows pagination. OpenRouter filters for active text
+models and groups lists over 30 entries by vendor. Each account caches the last successful catalog for 24 hours under
+`~/Library/Caches/<bundle identifier>/CloudModelCatalogs.json`. A failed refresh retains the cached recommendation.
+An explicit model ID survives catalog failure or removal from the list. Custom accepts a server without a key and a
+manually entered model ID when the server has no catalog. Presets require a key. HTTPS works for internet services.
+Plain HTTP is restricted to local names, loopback, private and link-local addresses. Custom credentials are scoped
+to the normalized scheme, host and port. A capture-time choice of cloud destination cannot authorize a later endpoint.
+
+The v1.2 Settings schema stores these fields in `settings.json` under `textRepair`:
+
+| Field | Meaning |
+|---|---|
+| `mode` | `off`, `appleIntelligence` (initial default), or `cloud` |
+| `offlineFallback` | Permit on-device fallback in Cloud mode, initially true |
+| `provider` | `openai`, `anthropic`, `openrouter`, or `custom` |
+| `baseURL` | Custom server URL, initially empty |
+| `modelID` | Explicit selection, or an empty string to follow the recommendation |
+| `excludedApplications`, `customTerms` | Existing repair exclusions and optional correction spellings |
+
+Legacy settings migrate on read and use the new keys on the next save. The previous local-only and both-off choices
+map to Apple Intelligence and Off. A valid legacy cloud consent maps to Cloud and retains the previous local switch
+as its fallback permission. A legacy provider/model mismatch retains the old refusal to send. Malformed privacy
+settings, including a null exclusion list, suspend repair. A Mac without Apple Intelligence treats that choice as Off
+and preserves the stored preference.
+
+Developer ID builds save separate provider credentials in the login Keychain. Ad-hoc builds save them in a
+`0700` directory in Application Support, with owner-only `0600` files excluded from backups. If an old Keychain
+item has become inaccessible, saving a replacement key can use the same device-local store. Settings verifies
+readability before showing the storage location. An inaccessible old credential may require entering the key again.
+
+After recognition, long transcripts can send two finalized sentence groups at a time. The shared cloud deadline
+is 3.5 seconds. A failed or slow request can use up to 1.5 seconds of local repair. The moon stays visible during
+longer repairs and VoiceOver announces “Polishing…”. Insertions retain their recording order. Word-level validation
+checks negations, numbers, alignment and the phonetic or correction evidence for each edit. Unjustified changes,
+refusals and wrapped output leave the prepared text intact.
+
+Both models skip secure fields, Secure Event Input, known password managers (including apps with a formatting
+override), Do Not Insert profiles, excluded apps and unverified targets. The app checks the current field and consent
+again before each send. A late Electron focus must match the recorded app and the insertion target. Disabling cloud
+repair while recording revokes consent for that dictation. Unreadable privacy settings suspend repair. Audio stays local.
+
 ## Interface
 
-Settings is one 500 pt page of native controls. A single grid aligns trailing labels and leading controls, with 8 pt
-row spacing and 24 pt between groups. The shared wide control width is measured from the longest recording behavior;
-short values and shortcut fields are 150 pt wide. Shortcuts use native button bezels. Capturing a shortcut temporarily
-passes all keys, including the configured pause chord and Escape, through the global tap to the recorder.
+Settings uses a fixed 680 × 500 pt window with a native sidebar, pane title and grouped forms. The four panes are:
 
-The page contains dictation key and behavior, Paste last text, Pause all shortcuts, microphone, dictation sounds,
-silence stop, recording limit, text formatting, corrections, app exceptions, history, and transcript files. Unformatted
-profiles remain distinct in the existing file format but both appear unchecked under “Remove fillers and format text”.
-Text insertion never presses Return. An older saved submission preference has no effect.
+- **General** contains dictation key, recording mode, shortcuts, microphone, sounds, silence stop and recording limit.
+  Shortcut capture temporarily passes keys through the global event tap to the recorder.
+- **Models & repair** shows the Parakeet Ultra download state and a single repair mode. Cloud reveals its fallback
+  switch, provider, Custom URL if needed, API key and model picker. An unavailable Apple Intelligence segment
+  explains how to enable it. Unsupported Macs omit the segment and fallback switch.
+- **Text & rules** controls formatting, corrections and per-app insertion profiles.
+- **Privacy & history** manages repair exclusions, saved dictation history and the transcript folder.
 
-Permissions and speech-model notices appear only when attention or installation progress is needed. They use the
-live permission monitor and model controller. Open at login is in the status menu. There is no About view or menu item;
-Finder's Get Info retains the speech-model copyright credit in `Info.plist`.
+The attention banner appears only for an actionable problem or an available update. It prioritizes microphone access,
+speech model availability, Accessibility, the fn key conflict, the cloud configuration, disabled Apple Intelligence,
+a failed transcript write and a pending update. Selecting an item takes the user to the affected pane and control.
+Network timeouts and rate limits do not raise sidebar warnings. The status menu retains Open at login.
 
 Corrections opens a table over the existing `vocabulary.json` format. Replace shows every mishearing, comma-separated.
 Both columns show the full cell text in a native hover tooltip, so clipped corrections remain readable.
 Untouched forms round-trip without normalization, including when only their replacement is edited. Done writes
 atomically. Unreadable files and concurrent external edits are reported without overwriting them.
 
-App Exceptions lists installed built-in applications and all saved overrides in alphabetical order, with their real
-application icons when available. Unformatted, Formatted, and Do Not Insert map to the existing profiles. Built-in
-entries can be overridden but cannot be removed. Uninstalled custom entries keep their identifier and a generic icon.
+App rules lists installed built-in applications and saved overrides alphabetically. Built-in entries can be overridden.
+Removing a custom rule restores its inherited formatting and retains any separate privacy exclusion. Excluded apps
+always skip local and cloud repair. Known password managers and “Do not insert” profiles also skip repair.
 
 History opens from Settings or, while enabled, from the status menu. Its list has no row separators or alternating
 backgrounds. The selected dictation appears in full below, with selectable text, Add Correction, and Copy. Add Correction
@@ -315,10 +369,10 @@ The existing SQLite archive and Markdown format are unchanged, and history remai
 
 ![Settings in Dark appearance](screenshots/settings-dark.png)
 ![Corrections in Dark appearance](screenshots/corrections-dark.png)
-![App Exceptions in Dark appearance](screenshots/app-exceptions-dark.png)
+![Text and rules in Dark appearance](screenshots/settings-text-rules-dark.png)
 ![History in Dark appearance](screenshots/history-dark.png)
 
-These are offscreen captures of the production views with synthetic content, not the owner's settings or dictations.
+Settings images show native windows populated with sample preferences. Corrections and History use offscreen views with synthetic content.
 
 ### Recording indicator
 
@@ -384,12 +438,11 @@ The four steps follow live permission and model state:
    window becomes key again. Permission status refreshes on return and every second.
 3. Download: shape 0, “Last, the speech model.”, and one percentage for the whole installation, so 100% means the
    model is ready to use. Download starts automatically once both permissions are granted. The combined pinned speech
-   and voice-activity manifests fill the first 80%, shown as “Downloading 1.2 GB, 37%” with the size in decimal GB to
-   one fractional digit. The explicit URLSession download task reports arriving bytes at most ten times per second.
-   Compiling and loading fill the rest, shown as “Preparing for this Mac, 92%”. Core ML reports no progress there, so
+   and voice-activity manifests determine the download size and fill the first 80%. The URLSession download task
+   reports arriving bytes at most ten times per second.
+   Loading and warming the encoder fill the rest, shown as “Preparing for this Mac, 92%”. Core ML reports no progress there, so
    that part follows the clock from when the window sees preparation start: 80% + 19% × (1 − e^(−t / 25 s)), which
-   shows 96% after 50 seconds (an M-series Mac with a Neural Engine) and 98% after 80 (a Mac without one) and never
-   reaches 99%. When the model is usable the line shows “Ready, 100%” for one second while the moon plays its
+   shows 96% after 50 seconds and 98% after 80. When the model is usable the line shows “Ready, 100%” for one second while the moon plays its
    completion, then Try it follows. A model that was already usable when setup opened goes straight to Try it. The
    percentage never moves back, including through a failure and Try Again. Failure keeps the headline and shows “The
    download stopped.” with Try Again. Failures never retry automatically, and the moon keeps its last progress. The download
@@ -480,8 +533,11 @@ recovery announcements are unchanged.
 
 ### Shader start-up
 
-The renderer compiles `Moon.metal` from source at launch, before setup or the pill can first appear. A cold first
-compile measured 646 ms on the 8 GB MacBook and about 25 ms afterwards. The startup timing flag `--measure-moon-startup` is available only under `DEBUG` or `MOON_DIAGNOSTICS`.
+Release builds compile `Moon.metal` into `Moon.metallib` with fast math disabled. The live canvas presents shader
+frames directly to a Metal layer. Offscreen captures use the bitmap path, including the source frame for stop smoke.
+If Metal rejects the packaged library, the renderer logs the failure and compiles the bundled source. Swift
+package builds use the same source fallback, and tone diagnostics compile it with their diagnostic flag.
+The startup timing flag `--measure-moon-startup` is available only under `DEBUG` or `MOON_DIAGNOSTICS`.
 
 ### Menu and icon
 
@@ -511,6 +567,9 @@ Debug builds accept `--render-moon-parity STATES.json DIRECTORY` before construc
 It renders the live Metal shader offscreen at the requested scale, uses the same smoke implementation, and exports PNGs.
 `--render-moon-tones STATES.json DIRECTORY` exports the pre-dither tone as a packed 24-bit value for precision checks.
 `--benchmark-moon` measures the same drawing and layer-update path with synthetic levels and a detached idle canvas.
+On an M4 Mac mini running macOS 27.0.1, the optimized offscreen diagnostic submitted 599 frames in 10 seconds
+at 1.37% process CPU. The 95th percentile from frame request to GPU submission was 0.109 ms. The detached idle
+canvas submitted zero frames in 10 seconds.
 These entry points also exist in an optimized measurement build with `-DMOON_DIAGNOSTICS`; they do not connect to a
 running instance, record audio, or access transcription settings.
 
@@ -518,6 +577,8 @@ Debug builds also accept `--render-interface DIRECTORY` and `--render-park-parit
 uses the production SwiftUI views with temporary settings and synthetic entries, without constructing application
 services. Its menu image uses the real menu model with AppKit text and separators; it does not capture
 native menu tracking or compositor vibrancy. The latter exercises the same Park renderer as the live coin.
+On a desktop, `--render-settings DIRECTORY` captures only the diagnostic Settings windows in both appearances.
+Its temporary preferences, model catalogs and credential-status fixture are isolated from the installed app.
 
 Park has a committed 3,408-frame RGBA-hash and opacity baseline for the shader fold and its smoke exit.
 It covers 1×/2×, 60 fps entry and release, delayed misses during stop motion, hold, early departure, secure fields,
@@ -595,9 +656,35 @@ or read the report through the socket.
 
 ## Testing
 
+- On the M4 Mac mini, the release streaming pipeline transcribed two synthetic English clips against a fresh Ultra
+  installation. The 16.1 s clip used two windows and matched all 62 reference words. The 40.8 s clip used four windows
+  and matched all 107. Comparison ignored case and punctuation. These samples exercise window boundaries.
+- All 307 unit tests passed on that Mac. Tests cover the 25-second warm-up boundary, verified model-cache cleanup,
+  short clips and window seams, lookalike fields, Metal drawable presentation and recovery from a corrupt shader library. The
+  packaged Metal library also matched all 3,694 offscreen frame hashes.
+
+The combined engine and repair suite passed 349 tests on macOS 27.0.1 with Swift 6.4.2.
+The HTTP fixtures intercepted both providers in process. A synthetic on-device check preserved an everyday sentence
+with zero edit candidates, restored a spoken acronym and retained the original text when a filename repair timed out.
+A single live request per provider returned a fixed everyday sentence unchanged, in 0.47 seconds for Haiku and
+1.68 seconds for Luna. A read-only check resolved late focus in the T3 Code editor. Two release-optimized binaries
+with different ad-hoc code signatures saved, read and removed a disposable credential. The Settings captures used
+a simulated saved-key status.
+
+The redesigned Settings suite passed all 364 tests on the same Mac, with zero failures or skips.
+The production configuration built successfully with `swift build -c release`. The hosted-provider tests used
+in-process HTTP fixtures. A separate app bundle with the production transport settings successfully listed models
+and sent the fixed Test sentence over plain HTTP to a local service through localhost, a Bonjour name,
+a private IPv4 address and IPv6 loopback.
+
+In a live grouped form, clicking the dimmed Apple Intelligence segment preserved the selection and produced
+zero preference writes. Off and Cloud still accepted clicks. Open Settings reached the pane titled Siri on
+macOS 27.0.1. A 468-model catalog supported keyboard selection through a vendor submenu, and a sidebar warning
+scrolled its target row into view. Captures covered all four panes in light and dark appearance.
+
 - `swift test` runs the unit suite. They cover the hotkey state machine driven by synthetic key events, the clipboard
   transaction against a slow fake target, the injection chain with a spy, overlapping windows and their merge, the silent
-  microphone check, the text steps, corrections, profiles, the cleanup client against a stubbed server, and history.
+  microphone check, the text steps, corrections, profiles, repair deadlines, exclusions, constrained edits and cloud clients against in-process HTTP fixtures, and history.
   Moon tests cover stop timing independent of text completion, rapid restart, silent fade, persistent transcription, level and
   warning smoothing, setup completion and permission changes, Reduce Motion, binary rendering, smoke expiry and hidden
   canvas scheduling. Recording readiness tests cover start during loading, stop before readiness, readiness before stop,
@@ -614,30 +701,22 @@ or read the report through the socket.
 
 ## Known limits
 
-- The model transcribes English only and returns verbatim text, which keeps fillers unless a profile removes them. It
-  sometimes ends a phrase with a period in the middle of a sentence.
-- The one self-test fixture that fails (`01-quiet-short`) shows a real model error on synthetic speech: "fixed" for
-  "fix".
+- The model card lists 25 languages. The app's cleanup rules and its dictation fixtures cover English.
 - Chrome and Electron apps build their accessibility tree only when an assistive client asks. The app asks when the
   trigger is pressed and, if it finds no focused element, again every 250 ms for 3 s. That covers later dictations. The
   first dictation after Chrome itself launches can still end with a parked moon, with the text on the clipboard.
-- Not yet tested: Bluetooth microphones, the 20-minute recording limit, recovery after sleep, and the resumable model
-  download (testing it needs a 1.2 GB re-download).
+- Not yet tested: Bluetooth microphones, the 20-minute recording limit, recovery after sleep, and a model download interrupted and resumed across an app relaunch.
 
 ## Open questions for review
 
 These are leads, not findings.
 
-1. The preprocessor input is fixed at 240,000 samples and both encoder functions take 1,501 mel frames (columns of the
-   mel spectrogram), so a 2 s recording may pay for 15 s of mel and encoder work. Does FluidAudio pad every call to the full
-   window? `short8` and `full15` differ only in output length.
+1. How does the single fixed-size Ultra encoder affect latency on short dictations?
 2. The decoder and joint run once per emitted token on the CPU with Float16 weights. Would fusing them, or running them
    on the Neural Engine or GPU, cut the per-window tail?
 3. Every window starts with a fresh decoder state. Carrying the LSTM state across windows might improve accuracy at
    the boundaries.
-4. The 1.1 GB encoder costs 6 s to load at every launch, and 39 s the first time. Is there a cheaper warm path?
+4. How much do cold and warm Core ML load times vary across supported Macs?
 5. Would fine-tuning for one voice pay off, and what data would it
    need?
-6. Which local model suits the optional cleanup pass? Dictated text contains recognition errors, and the cleanup has to
-   keep the speaker's intent.
-7. Interface: which elements in the screenshots could be simpler.
+6. Interface: which elements in the screenshots could be simpler.

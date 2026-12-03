@@ -102,8 +102,13 @@ public struct TranscriptOverlapMerger: Sendable {
         }
         if let best {
             words = Array(words[..<(leftFirst + best.left)]) + following[best.right...]
+        } else if following[0].start >= overlapEnd {
+            // The audio windows overlap, but the recognized speech can be separated by a pause.
+            words.append(contentsOf: following)
         } else {
-            words = words.filter { $0.start < middle } + following.filter { $0.start >= middle }
+            let sharedSpeechStart = max(windowStart, following[0].start)
+            let spliceTime = (sharedSpeechStart + overlapEnd) / 2
+            words = words.filter { $0.start < spliceTime } + following.filter { $0.start >= spliceTime }
         }
         return true
     }

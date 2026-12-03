@@ -6,38 +6,40 @@ public struct ModelFile: Sendable {
     public let sha256: String
 }
 
-/// Immutable description of the Underdog Bark 3.0 Pro Core ML release used by this application.
+/// The precompiled Parakeet Ultra release and its upstream attribution.
 public enum ModelManifest {
-    public static let repository = "ConwayResearch/Underdog-Bark-3.0-Pro"
-    /// Hugging Face commit. Every file below is fetched from this exact revision.
-    public static let revision = "4b5c51e04aa8d16dda9ecdff71bc29f7360149e4"
-    public static let displayName = "Underdog Bark 3.0 Pro"
-
+    public static let repository = "FluidInference/parakeet-ultra-coreml"
+    public static let revision = "95eaa59a39d4394f047a4dc5cce480388a60d1b6"
+    public static let displayName = "Parakeet Ultra"
     public static let componentNames = ["Preprocessor", "Encoder", "Decoder", "JointDecisionv3"]
-    public static let vocabularyFileName = "parakeet_v3_vocab.json"
+    public static let vocabularyFileName = "parakeet_vocab.json"
 
     public static let files: [ModelFile] = [
-        ModelFile(path: "Decoder.mlpackage/Data/com.apple.CoreML/model.mlmodel", size: 11612, sha256: "00cd3bdf438e859eff16d1376cab86f6214d0e44b1876316e30550e35d012763"),
-        ModelFile(path: "Decoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin", size: 23604992, sha256: "b6bfa9053e8e20d1e80a7522ddba5c66e2c8c77cfc956d4ebccf749baf4d3d69"),
-        ModelFile(path: "Decoder.mlpackage/Manifest.json", size: 617, sha256: "123808ff526bf8d5f47b69d5833ff91477f438f92056a3531ae0a7b4f2945d7e"),
-        ModelFile(path: "Encoder.mlpackage/Data/com.apple.CoreML/model.mlmodel", size: 1206573, sha256: "d82718558f523dc13f9c0ede57d6f8e37d953950808a5aaa3a4633a7f752dd77"),
-        ModelFile(path: "Encoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin", size: 1195742464, sha256: "619757bd47bc5cc131a85e54e94ffacc1b8c1bce737c1f1f6569eda8621a30d6"),
-        ModelFile(path: "Encoder.mlpackage/Manifest.json", size: 617, sha256: "a6f16e318952af66b69fa84820b6417846ad0c9208a3c2779aa788a7c244a75e"),
-        ModelFile(path: "JointDecisionv3.mlpackage/Data/com.apple.CoreML/model.mlmodel", size: 8759, sha256: "1057c2d9e9efce23258dbf2e7747e6facf7a42f4fcbcf2a21cdd160e065b18ac"),
-        ModelFile(path: "JointDecisionv3.mlpackage/Data/com.apple.CoreML/weights/weight.bin", size: 12642764, sha256: "90257de4d4582921c31db6efe9668017274b7c4cfdfe5aac9b9183233f7a9bdd"),
-        ModelFile(path: "JointDecisionv3.mlpackage/Manifest.json", size: 617, sha256: "264b4403e1cada9a6148a10190e91b9e7fe6ead871db0aedcd87d2f4d84df1e7"),
-        ModelFile(path: "LICENSE", size: 18657, sha256: "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"),
-        ModelFile(path: "NOTICE", size: 611, sha256: "6bd6d22b4414b3ac97869dd8a97a813d668216ef66b04148ac858b988f8d063d"),
-        ModelFile(path: "Preprocessor.mlpackage/Data/com.apple.CoreML/model.mlmodel", size: 18839, sha256: "dd4a5266ed9048aae620e73aa983eab93256654a343ded1226f9456b79f79a67"),
-        ModelFile(path: "Preprocessor.mlpackage/Data/com.apple.CoreML/weights/weight.bin", size: 1184512, sha256: "7a31e2bd311bfa97ea3fe73d4a6c029824327a71590397bd8784089a88754a77"),
-        ModelFile(path: "Preprocessor.mlpackage/Manifest.json", size: 617, sha256: "75753d7f53c12f47bef18a0f84eacdf8e7e93db1a2e3af368c50b4f686317220"),
-        ModelFile(path: "parakeet_v3_vocab.json", size: 143080, sha256: "3c278905d679b4b3e6b7be337edb8f9c0fce73a3708d5fe7a4a3bc7a12e719e1"),
+        ModelFile(path: "Decoder.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "fe92b6cfaa012abd5248c0bc877832f19807015abffc60d87b8ccc8ccb48b3b5"),
+        ModelFile(path: "Decoder.mlmodelc/coremldata.bin", size: 560, sha256: "3b06e66768f0df7e21795f50e2b29300e33eeb1a2579dc42c695279c2d308497"),
+        ModelFile(path: "Decoder.mlmodelc/model.mil", size: 13110, sha256: "956f600207f88396017ca5c96cfa3acd5bfee60835a5b44b762e033a8fb28955"),
+        ModelFile(path: "Decoder.mlmodelc/weights/weight.bin", size: 23604992, sha256: "02a0d219f281b9665bc10c8768649403b2eebbbf4b44c627041d948e0de11bb4"),
+        ModelFile(path: "Encoder.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "d87101d824d6723cf95304da33755c3c60e762663b9ef2b0c4bd0aa166a09a0d"),
+        ModelFile(path: "Encoder.mlmodelc/coremldata.bin", size: 514, sha256: "397a84a4062f563cbc5f56077c674f09a61d85be5090f61d2f1932afb92ac0fe"),
+        ModelFile(path: "Encoder.mlmodelc/model.mil", size: 1002653, sha256: "f5d601568a4171d99a314c0fe3f6bc67715da2623732a3fb566e050ea83e5848"),
+        ModelFile(path: "Encoder.mlmodelc/weights/weight.bin", size: 594211328, sha256: "315ba01f33cadbf601d43ac7f5c86208b7aa75fdaa34705c9869d5abe3521c9b"),
+        ModelFile(path: "JointDecisionv3.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "68d38ca646aebafa7a9329e2efda50f5767c49e89fdb5f77f212072bb66f97c4"),
+        ModelFile(path: "JointDecisionv3.mlmodelc/coremldata.bin", size: 592, sha256: "5e3af5a4ce686f6c237cadbd9284e10d333bc0e1546633cd0e430e6194044bc4"),
+        ModelFile(path: "JointDecisionv3.mlmodelc/model.mil", size: 11777, sha256: "791b3c3cf3eb2079c84623fc880f6bba008d1366e5f8b03e9a8ed8bd4d7194a0"),
+        ModelFile(path: "JointDecisionv3.mlmodelc/weights/weight.bin", size: 12642764, sha256: "3f310b85b82341c53ec383025ab094a4e462ee1c592e1ad7c6bfe39cff66ca25"),
+        ModelFile(path: "Preprocessor.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "c9beeb989c8d66f8be11df59bc6df277ec76cee404f6865b46243835ef562f6d"),
+        ModelFile(path: "Preprocessor.mlmodelc/coremldata.bin", size: 486, sha256: "dbde3f2300842c1fd51ef3ff948a0bcffe65ffd2dca10707f2509f32c1d65b1d"),
+        ModelFile(path: "Preprocessor.mlmodelc/metadata.json", size: 2841, sha256: "2a98699e22d279dd37fa1d238aeb1c6db1df0d6fad687775324157689d8f3acf"),
+        ModelFile(path: "Preprocessor.mlmodelc/model.mil", size: 28181, sha256: "4b8518a956450fec57f06c2a21bdffc26973f7f1fa6842fb38fe917f896b6b93"),
+        ModelFile(path: "Preprocessor.mlmodelc/weights/weight.bin", size: 491072, sha256: "129b76e3aeafa8afa3ea76d995b964b145fe83700d579f6ff42c4c38fa0968ea"),
+        ModelFile(path: "README.md", size: 2235, sha256: "9e9e26b6da628a0dc34b9c55f2029e486fc02304ccd7f83825333572ae11c158"),
+        ModelFile(path: "parakeet_vocab.json", size: 151122, sha256: "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735"),
     ]
 
     public static var totalSize: Int64 { files.reduce(0) { $0 + $1.size } }
 
     public static func remoteURL(for file: ModelFile) -> URL {
-        URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/coreml/\(file.path)")!
+        URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(file.path)")!
     }
 }
 

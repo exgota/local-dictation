@@ -19,7 +19,7 @@ import SwiftUI
             ("download_\(percent)", SetupPresentation(microphoneGranted: true, accessibilityGranted: true,
                 model: .installing(.downloading, fraction: Double(percent) / 100)), "")
         } + [
-            ("download_compiling", .init(microphoneGranted: true, accessibilityGranted: true, model: .installing(.compiling, fraction: 1),
+            ("download_preparing", .init(microphoneGranted: true, accessibilityGranted: true, model: .loading,
                 preparationElapsed: 0), ""),
             ("download_loading", .init(microphoneGranted: true, accessibilityGranted: true, model: .loading, preparationElapsed: 50), ""),
             ("download_ready", .init(microphoneGranted: true, accessibilityGranted: true, model: .ready, showsCompletion: true), ""),

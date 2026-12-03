@@ -3,7 +3,7 @@ import Foundation
 /// Holds one overlapping analysis window and advances by the hop after each decode.
 public struct SpeechWindowBuffer: Sendable {
     public static let windowSampleCount = SpeechAudioFormat.sampleRate * 29 / 2
-    public static let hopSampleCount = SpeechAudioFormat.sampleRate * 29 / 8
+    public static let hopSampleCount = windowSampleCount - 2 * SpeechAudioFormat.sampleRate
 
     private var samples: [Float] = []
     public private(set) var startSample = 0

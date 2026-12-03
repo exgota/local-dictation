@@ -40,6 +40,13 @@ final class TranscriptProfileTests: XCTestCase {
 }
 
 final class ProfileResolverTests: XCTestCase {
+    func testMalformedSiblingOverridesPreserveExplicitSuppression() throws {
+        let data = Data(#"{"overrides":{"example.safe":"code","example.secret":"suppressed","example.invalid":42,"example.null":null}}"#.utf8)
+        let resolver = try JSONDecoder().decode(ProfileResolver.self, from: data)
+        XCTAssertEqual(resolver.profile(forBundleIdentifier: "example.secret"), .suppressed)
+        XCTAssertEqual(resolver.profile(forBundleIdentifier: "example.safe"), .code)
+    }
+
     func testBuiltInBundleIdentifiers() {
         let resolver = ProfileResolver()
         let suppressed = [

@@ -30,31 +30,29 @@ public struct FocusedFieldIdentity: Equatable, Sendable {
     public var domIdentifier: String?
     public var placeholder: String?
     public var frame: CGRect?
-    public var siblingIndex: Int?
 
     public init(role: String?, subrole: String?, identifier: String?, domIdentifier: String?,
-                placeholder: String?, frame: CGRect?, siblingIndex: Int?) {
+                placeholder: String?, frame: CGRect?) {
         self.role = role
         self.subrole = subrole
         self.identifier = identifier
         self.domIdentifier = domIdentifier
         self.placeholder = placeholder
         self.frame = frame
-        self.siblingIndex = siblingIndex
     }
 
-    /// Replacement objects need independent evidence of field identity. Geometry alone is insufficient.
-    /// Missing attributes, changed containers and ambiguous siblings fail closed.
-    public func matchesReplacement(_ current: Self, sameApplication: Bool, sameWindow: Bool,
-                                   sameParent: Bool, uniqueSibling: Bool) -> Bool {
-        guard sameApplication, sameWindow, sameParent, uniqueSibling,
-            let role, !role.isEmpty, let frame, !frame.isEmpty, !frame.isNull,
+    /// A fingerprint worth checking once the AX caller has established capture-time uniqueness.
+    public var supportsReplacement: Bool {
+        guard let role, !role.isEmpty, let frame, !frame.isEmpty, !frame.isNull,
             frame.origin.x.isFinite, frame.origin.y.isFinite,
             frame.width.isFinite, frame.height.isFinite,
-            siblingIndex != nil,
             [identifier, domIdentifier, placeholder].contains(where: { $0?.isEmpty == false })
         else { return false }
-        return self == current
+        return true
+    }
+
+    public func matchesReplacement(_ current: Self) -> Bool {
+        supportsReplacement && self == current
     }
 }
 

@@ -10,10 +10,9 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1"),
-        // Pinned to the revision published with the Bark 3.0 Pro Core ML runner.
         .package(
             url: "https://github.com/FluidInference/FluidAudio.git",
-            revision: "a00964e1aa8eff99c4bce80bc9c8ff2d4dd1568d", traits: []),
+            revision: "5be40c5efd544dfa8dcc6feea22c8068e5a10763", traits: []),
     ],
     targets: [
         .target(

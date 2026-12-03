@@ -27,9 +27,7 @@ struct SetupPresentation {
     /// The download fills the first 80% of the bar and preparing the model for this Mac fills the rest, so 100% means
     /// the model is ready to use.
     static let downloadShare = 0.8
-    /// Core ML reports no progress while it compiles and specializes the model: about 50 seconds on a Mac with a Neural
-    /// Engine, 64 to 80 seconds without one. That part of the bar follows the clock instead, slowing toward 99% without
-    /// reaching it. With this time constant it shows 96% after 50 seconds and 98% after 80.
+    /// Core ML reports no progress during first load and specialization. The bar approaches 99% until the model is ready.
     static let preparationTimeConstant: TimeInterval = 25
 
     static func preparationProgress(after elapsed: TimeInterval) -> Double {
@@ -50,7 +48,7 @@ struct SetupPresentation {
     var overallProgress: Double {
         switch model {
         case .notInstalled: return retainedProgress
-        case .installing(.compiling, _), .loading:
+        case .loading:
             return max(retainedProgress, Self.preparationProgress(after: preparationElapsed ?? 0))
         case .installing(_, let fraction): return max(retainedProgress, Self.downloadShare * max(0, min(1, fraction)))
         case .ready: return 1
@@ -88,12 +86,12 @@ struct SetupPresentation {
             return waitingForAccessibility ? "Switch on Local Dictation, then come back." : ""
         case .download:
             let bytes = ModelManifest.totalSize + VoiceActivityModelManifest.totalSize
-            let size = (Double(bytes) / 1_000_000_000).formatted(.number.precision(.fractionLength(1))) + " GB"
+            let size = (Double(bytes) / 1_000_000).formatted(.number.precision(.fractionLength(0))) + " MB"
             let percent = "\(Int((overallProgress * 100).rounded(.down)))%"
             switch model {
             case .failed: return "The download stopped."
             case .ready: return "Ready, 100%"
-            case .installing(.compiling, _), .loading: return "Preparing for this Mac, \(percent)"
+            case .loading: return "Preparing for this Mac, \(percent)"
             default: return "Downloading \(size), \(percent)"
             }
         case .tryIt:
@@ -163,7 +161,7 @@ struct OnboardingView: View {
                 after: Date().timeIntervalSince(preparationStartedAt)))
         }
         switch state {
-        case .installing(.compiling, _), .loading:
+        case .loading:
             if preparationStartedAt == nil { preparationStartedAt = Date() }
         case .ready:
             // Only an installation watched in this window shows "Ready, 100%"; a model that was already usable goes

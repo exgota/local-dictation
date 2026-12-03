@@ -5,8 +5,8 @@ import DictationEngine
 import Foundation
 
 // Usage: TranscriptionBenchmark PACKAGE_DIR COMPILED_CACHE_DIR ane|gpu AUDIO.wav [AUDIO.wav ...]
-// Compiles each package that has no compiled copy in the cache directory, loads the transcriber once and transcribes
-// each file twice.
+// Reads published .mlmodelc files in place. For a source distribution, compiles missing cache entries.
+// Loads the transcriber once and transcribes each file twice.
 
 func megabytes(_ bytes: UInt64) -> String { String(format: "%.0f MB", Double(bytes) / 1_048_576) }
 
@@ -70,20 +70,24 @@ guard arguments.count >= 5, let target = ["ane": EncoderComputeTarget.neuralEngi
 }
 let packages = URL(fileURLWithPath: arguments[1])
 let compiled = URL(fileURLWithPath: arguments[2])
-try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
-
-for name in ModelManifest.componentNames {
-    let destination = compiled.appendingPathComponent("\(name).mlmodelc")
-    if FileManager.default.fileExists(atPath: destination.path) { continue }
-    let start = Date()
-    let temporary = try MLModel.compileModel(at: packages.appendingPathComponent("\(name).mlpackage"))
-    try FileManager.default.moveItem(at: temporary, to: destination)
-    print(String(format: "compile %@: %.2f s", name, Date().timeIntervalSince(start)))
+let shipsCompiled = ModelManifest.componentNames.allSatisfy {
+    FileManager.default.fileExists(atPath: packages.appendingPathComponent("\($0).mlmodelc").path)
+}
+if !shipsCompiled {
+    try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
+    for name in ModelManifest.componentNames {
+        let destination = compiled.appendingPathComponent("\(name).mlmodelc")
+        if FileManager.default.fileExists(atPath: destination.path) { continue }
+        let start = Date()
+        let temporary = try MLModel.compileModel(at: packages.appendingPathComponent("\(name).mlpackage"))
+        try FileManager.default.moveItem(at: temporary, to: destination)
+        print(String(format: "compile %@: %.2f s", name, Date().timeIntervalSince(start)))
+    }
 }
 
 print("footprint before load: \(megabytes(ProcessMemory.physicalFootprint()))")
 let transcriber = SpeechTranscriber(
-    compiledDirectory: compiled, vocabularyURL: packages.appendingPathComponent(ModelManifest.vocabularyFileName),
+    compiledDirectory: shipsCompiled ? packages : compiled, vocabularyURL: packages.appendingPathComponent(ModelManifest.vocabularyFileName),
     computeTarget: target)
 let loadStart = Date()
 try await transcriber.load()

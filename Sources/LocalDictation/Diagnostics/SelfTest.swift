@@ -42,12 +42,12 @@ enum SelfTest {
             return 2
         }
         let transcriber = SpeechTranscriber(
-            compiledDirectory: store.compiledDirectory, vocabularyURL: store.vocabularyURL, computeTarget: .neuralEngine)
+            compiledDirectory: store.revisionDirectory, vocabularyURL: store.vocabularyURL, computeTarget: .neuralEngine)
         let voiceActivity: VoiceActivityDetector
         do {
             try await transcriber.load()
             voiceActivity = try VoiceActivityDetector(compiledModelURL: store.voiceActivityModelURL)
-            _ = try await transcriber.transcribe([Float](repeating: 0, count: SpeechAudioFormat.sampleRate))
+            try await transcriber.warmUpIfIdle()
         } catch {
             print("The speech model could not be loaded: \(error.localizedDescription)")
             return 2

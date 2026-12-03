@@ -2,10 +2,12 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Metal
+import os
+import QuartzCore
 import UniformTypeIdentifiers
 
 /// Inputs to the same shader used by the live views and the deterministic captures.
-public struct MoonFrame: Sendable {
+public struct MoonFrame: Sendable, Equatable {
     public var time: Float = 0
     public var level: Float = 0
     public var shake: Float = 0
@@ -39,7 +41,13 @@ public enum MoonRenderingError: Error {
     public static let shared: Result<MoonRenderer, Error> = Result { try MoonRenderer() }
     public let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let pipeline: MTLRenderPipelineState
+    private let capturePipeline: MTLRenderPipelineState
+    private let displayPipeline: MTLRenderPipelineState
+    private let bitmapPipeline: MTLRenderPipelineState
+    private let smokePipeline: MTLRenderPipelineState
+    private var parkedTexture: (source: MoonParkSource, texture: MTLTexture)?
+    private var bitmapTexture: (bitmap: MoonBitmap, texture: MTLTexture)?
+    private var unscaledTexture: MTLTexture?
     private let legend: MTLTexture
     private let surface: MTLTexture
     public private(set) var submittedFrames = 0
@@ -50,19 +58,38 @@ public enum MoonRenderingError: Error {
         }
         self.device = device
         self.queue = queue
-        let source = try String(contentsOf: Self.resource("Moon", extension: "metal"), encoding: .utf8)
-        let options = MTLCompileOptions()
-        options.fastMathEnabled = false
-        if capturesTone { options.preprocessorMacros = ["MOON_CAPTURE_TONE": NSNumber(value: 1)] }
-        let library = try device.makeLibrary(source: source, options: options)
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = library.makeFunction(name: "moonVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "moonFragment")
-        descriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
-        pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        let library = try Self.loadLibrary(device: device, packagedURL: Bundle.main.url(forResource: "Moon", withExtension: "metallib"),
+                                           capturesTone: capturesTone)
+        func pipeline(_ vertex: String, _ fragment: String, _ format: MTLPixelFormat) throws -> MTLRenderPipelineState {
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: vertex)
+            descriptor.fragmentFunction = library.makeFunction(name: fragment)
+            descriptor.colorAttachments[0].pixelFormat = format
+            return try device.makeRenderPipelineState(descriptor: descriptor)
+        }
+        capturePipeline = try pipeline("moonVertex", "moonFragment", .rgba8Unorm)
+        displayPipeline = try pipeline("moonVertex", "moonFragment", .bgra8Unorm)
+        bitmapPipeline = try pipeline("moonVertex", "moonBitmapFragment", .bgra8Unorm)
+        smokePipeline = try pipeline("moonSmokeVertex", "moonSmokeFragment", .bgra8Unorm)
         legend = try Self.loadTexture("FunctionKeyLegend", width: 512, height: 512, device: device)
         surface = try Self.loadTexture("MoonSurface", width: 1024, height: 512, device: device)
-        _ = try render(MoonFrame(), pixels: 2)
+    }
+
+    static func loadLibrary(device: MTLDevice, packagedURL: URL?, capturesTone: Bool) throws -> MTLLibrary {
+        if !capturesTone, let packagedURL {
+            do {
+                return try device.makeLibrary(URL: packagedURL)
+            } catch {
+                Logger(subsystem: "com.exgota.LocalDictation", category: "MoonRendering")
+                    .notice("Moon.metallib could not be loaded. Compiling the bundled source. \(error.localizedDescription)")
+            }
+        }
+        let source = try String(contentsOf: resource("Moon", extension: "metal"), encoding: .utf8)
+        let options = MTLCompileOptions()
+        options.mathMode = .safe
+        options.mathFloatingPointFunctions = .precise
+        if capturesTone { options.preprocessorMacros = ["MOON_CAPTURE_TONE": NSNumber(value: 1)] }
+        return try device.makeLibrary(source: source, options: options)
     }
 
     static func resource(_ name: String, extension suffix: String) throws -> URL {
@@ -113,38 +140,148 @@ public enum MoonRenderingError: Error {
 
     public func draw(_ frame: MoonFrame, into texture: MTLTexture, parkSource: MoonParkSource? = nil) throws {
         guard let command = queue.makeCommandBuffer() else { throw MoonRenderingError.unavailable }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw MoonRenderingError.unavailable }
-        let values = frame.values(width: texture.width, height: texture.height) + [parkSource == nil ? 0 : 1, frame.parkSourceWeight]
-        encoder.setRenderPipelineState(pipeline)
-        values.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
-        encoder.setFragmentTexture(legend, index: 0)
-        encoder.setFragmentTexture(surface, index: 1)
-        if let parkSource {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg32Float,
-                width: parkSource.pixels, height: parkSource.pixels, mipmapped: false)
-            descriptor.storageMode = .shared
-            descriptor.usage = .shaderRead
-            guard let captured = device.makeTexture(descriptor: descriptor) else { throw MoonRenderingError.unavailable }
-            parkSource.values.withUnsafeBytes {
-                captured.replace(region: MTLRegionMake2D(0, 0, parkSource.pixels, parkSource.pixels), mipmapLevel: 0,
-                    withBytes: $0.baseAddress!, bytesPerRow: parkSource.pixels * 2 * MemoryLayout<Float>.stride)
-            }
-            encoder.setFragmentTexture(captured, index: 2)
-        } else {
-            encoder.setFragmentTexture(legend, index: 2)
+        do {
+            let encoder = try Self.encoder(command, target: texture)
+            defer { encoder.endEncoding() }
+            try encodeMoon(frame, source: parkSource, target: texture, pipeline: capturePipeline, encoder: encoder)
         }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {
             throw MoonRenderingError.commandFailed(command.error?.localizedDescription ?? "Metal command failed")
         }
+        submittedFrames += 1
+    }
+
+    private static func encoder(_ command: MTLCommandBuffer, target: MTLTexture) throws -> MTLRenderCommandEncoder {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw MoonRenderingError.unavailable }
+        return encoder
+    }
+
+    private func sourceTexture(_ source: MoonParkSource) throws -> MTLTexture {
+        if let parkedTexture, parkedTexture.source === source { return parkedTexture.texture }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rg32Float, width: source.pixels, height: source.pixels, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else { throw MoonRenderingError.unavailable }
+        source.values.withUnsafeBytes {
+            texture.replace(region: MTLRegionMake2D(0, 0, source.pixels, source.pixels), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: source.pixels * 2 * MemoryLayout<Float>.stride)
+        }
+        parkedTexture = (source, texture)
+        return texture
+    }
+
+    private func encodeMoon(_ frame: MoonFrame, source: MoonParkSource?, target: MTLTexture,
+                            pipeline: MTLRenderPipelineState, encoder: MTLRenderCommandEncoder) throws {
+        let values = frame.values(width: target.width, height: target.height) + [source == nil ? 0 : 1, frame.parkSourceWeight]
+        encoder.setRenderPipelineState(pipeline)
+        values.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+        encoder.setFragmentTexture(legend, index: 0)
+        encoder.setFragmentTexture(surface, index: 1)
+        encoder.setFragmentTexture(try source.map(sourceTexture) ?? legend, index: 2)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    }
+
+    private func texture(for bitmap: MoonBitmap) throws -> MTLTexture {
+        if let bitmapTexture, bitmapTexture.bitmap.width == bitmap.width, bitmapTexture.bitmap.height == bitmap.height,
+           bitmapTexture.bitmap.bytes == bitmap.bytes { return bitmapTexture.texture }
+        guard bitmap.width > 0, bitmap.height > 0, bitmap.bytes.count / 4 / bitmap.width >= bitmap.height else {
+            throw MoonRenderingError.invalidTexture("Moon bitmap")
+        }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+            width: bitmap.width, height: bitmap.height, mipmapped: false)
+        descriptor.storageMode = .shared
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else { throw MoonRenderingError.unavailable }
+        bitmap.bytes.withUnsafeBytes {
+            texture.replace(region: MTLRegionMake2D(0, 0, bitmap.width, bitmap.height), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: bitmap.width * 4)
+        }
+        bitmapTexture = (bitmap, texture)
+        return texture
+    }
+
+    private func encodeBitmap(_ texture: MTLTexture, into target: MTLTexture, encoder: MTLRenderCommandEncoder) {
+        var size = SIMD2<Float>(Float(target.width), Float(target.height))
+        encoder.setRenderPipelineState(bitmapPipeline)
+        encoder.setFragmentTexture(texture, index: 0)
+        encoder.setFragmentBytes(&size, length: MemoryLayout.size(ofValue: size), index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    }
+
+    private func encodeSmoke(_ smoke: MoonSmoke, fraction: Double, encoder: MTLRenderCommandEncoder) throws {
+        var points: [SIMD2<UInt16>] = []
+        smoke.forEachPixel(fraction: fraction) { points.append(SIMD2(UInt16($0), UInt16($1))) }
+        guard !points.isEmpty else { return }
+        var width = Float(smoke.pixels)
+        encoder.setRenderPipelineState(smokePipeline)
+        try points.withUnsafeBytes { bytes in
+            if bytes.count <= 4096 {
+                encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 0)
+            } else {
+                guard let buffer = device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count) else {
+                    throw MoonRenderingError.unavailable
+                }
+                encoder.setVertexBuffer(buffer, offset: 0, index: 0)
+            }
+        }
+        encoder.setVertexBytes(&width, length: MemoryLayout<Float>.size, index: 1)
+        encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: points.count)
+    }
+
+    /// Encode at the captured resolution if a parked coin moves between 1x and 2x displays.
+    func encodeDisplay(_ drawing: MoonCanvasView.Drawing, into destination: MTLTexture,
+                       command: MTLCommandBuffer) throws {
+        let pixels = drawing.fixedRenderPixels ?? destination.width
+        var target = destination
+        if pixels != destination.width {
+            if unscaledTexture?.width != pixels {
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                    width: pixels, height: pixels, mipmapped: false)
+                descriptor.storageMode = .private
+                descriptor.usage = [.renderTarget, .shaderRead]
+                unscaledTexture = device.makeTexture(descriptor: descriptor)
+            }
+            guard let unscaledTexture else { throw MoonRenderingError.unavailable }
+            target = unscaledTexture
+        }
+        let encoder = try Self.encoder(command, target: target)
+        do {
+            defer { encoder.endEncoding() }
+            switch drawing {
+            case .shader(let frame):
+                try encodeMoon(frame, source: nil, target: target, pipeline: displayPipeline, encoder: encoder)
+            case let .park(frame, source, _):
+                try encodeMoon(frame, source: source, target: target, pipeline: displayPipeline, encoder: encoder)
+            case .bitmap(let bitmap):
+                encodeBitmap(try texture(for: bitmap), into: target, encoder: encoder)
+            case let .smoke(smoke, fraction):
+                try encodeSmoke(smoke, fraction: fraction, encoder: encoder)
+            }
+        }
+        if target !== destination {
+            let scale = try Self.encoder(command, target: destination)
+            encodeBitmap(target, into: destination, encoder: scale)
+            scale.endEncoding()
+        }
+    }
+
+    func present(_ drawing: MoonCanvasView.Drawing, on drawable: CAMetalDrawable,
+                 onFailure: @escaping @MainActor @Sendable () -> Void) throws {
+        guard let command = queue.makeCommandBuffer() else { throw MoonRenderingError.unavailable }
+        try encodeDisplay(drawing, into: drawable.texture, command: command)
+        command.addCompletedHandler { completed in
+            if completed.status == .error { Task { @MainActor in onFailure() } }
+        }
+        command.present(drawable)
+        command.commit()
         submittedFrames += 1
     }
 

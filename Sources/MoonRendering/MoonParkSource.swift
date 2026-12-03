@@ -2,7 +2,7 @@ import Foundation
 
 /// A frozen interrupted stop frame, expressed as a signed distance and tone for the same shader morph.
 /// Ordinary moons use their analytic circle directly; this is only needed after dots have dispersed.
-public struct MoonParkSource: Sendable {
+public final class MoonParkSource: Sendable {
     let pixels: Int
     let values: [Float]
 

@@ -96,7 +96,8 @@ import MoonRendering
 
     func resumeListening() { showListening(on: screen ?? NSScreen.screenWithMouse()) }
 
-    func showTranscribing(waitingForResult: Bool = false) {
+    func showTranscribing(waitingForResult: Bool = false, polishing: Bool = false) {
+        let label = polishing ? "Polishing…" : waitingForResult ? "Transcribing" : "Recording stopped"
         isAwaitingResult = waitingForResult
         if animation.state == .listening || animation.state == .silentMicrophone, let bitmap = canvas.currentBitmap {
             smoke = MoonSmoke(bitmap: bitmap)
@@ -104,9 +105,13 @@ import MoonRendering
         }
         if waitingForResult { animation.waitForTranscription(at: ProcessInfo.processInfo.systemUptime) }
         else { animation.stop(at: ProcessInfo.processInfo.systemUptime) }
-        canvas.setAccessibilityLabel(waitingForResult ? "Transcribing" : "Recording stopped")
+        canvas.setAccessibilityLabel(label)
+        if polishing, NSWorkspace.shared.isVoiceOverEnabled {
+            NSAccessibility.post(element: panel, notification: .announcementRequested,
+                                 userInfo: [.announcement: label, .priority: NSAccessibilityPriorityLevel.low.rawValue])
+        }
         if waitingForResult, !panel.isVisible {
-            present(on: screen ?? NSScreen.screenWithMouse(), at: ProcessInfo.processInfo.systemUptime, label: "Transcribing")
+            present(on: screen ?? NSScreen.screenWithMouse(), at: ProcessInfo.processInfo.systemUptime, label: label)
         }
         canvas.redraw()
     }
@@ -174,9 +179,10 @@ import MoonRendering
             let pixels = pending.appearance?.bitmap.width ?? max(1, Int(56 * (panel.backingScaleFactor).rounded()))
             var frame = MoonFrame()
             frame.time = 1.7
-            let main = try renderer.render(frame, pixels: pixels)
-            let motion = try Self.parkMotion(displayed: canvas.currentBitmap, opacity: Double(coin.alphaValue),
-                                         visible: panel.isVisible, stopped: pending.appearance?.bitmap ?? main,
+            let displayed = panel.isVisible ? canvas.currentBitmap : nil
+            let stopped = try pending.appearance?.bitmap ?? displayed ?? renderer.render(frame, pixels: pixels)
+            let motion = try Self.parkMotion(displayed: displayed, opacity: Double(coin.alphaValue),
+                                         visible: panel.isVisible, stopped: stopped,
                                          shader: panel.isVisible ? (parkedShader ?? canvas.currentShader ?? frame)
                                              : (pending.appearance?.shader ?? frame))
             smoke = nil
@@ -202,6 +208,11 @@ import MoonRendering
     }
 
     func parkFrame(at time: TimeInterval, hovered: Bool, reduceMotion: Bool, startsPresentation: Bool = true) -> MoonPark.Frame? {
+        try? parkPresentation(at: time, hovered: hovered, reduceMotion: reduceMotion, startsPresentation: startsPresentation)?.capture()
+    }
+
+    private func parkPresentation(at time: TimeInterval, hovered: Bool, reduceMotion: Bool,
+                                  startsPresentation: Bool) -> MoonPark.Presentation? {
         guard var presentation = parked else { return nil }
         // Source capture, shader work, window setup and hidden preparation consume no morph time.
         // The first visible draw owns the presentation clock, even after a delayed run-loop turn.
@@ -216,7 +227,7 @@ import MoonRendering
             return nil
         }
         do {
-            let frame = try presentation.motion.render(age: timing.age(at: time), reason: presentation.reason,
+            let frame = try presentation.motion.presentation(age: timing.age(at: time), reason: presentation.reason,
                 departureAge: timing.departureAge(at: time), reduceMotion: reduceMotion)
             if startsPresentation {
                 presentation.animation = timing
@@ -253,11 +264,11 @@ import MoonRendering
 
     private func drawing(at time: TimeInterval) -> MoonCanvasView.Drawing? {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if let frame = parkFrame(at: time,
+        if let frame = parkPresentation(at: time,
             hovered: coin.convert(coin.bounds, to: nil).contains(panel.convertPoint(fromScreen: NSEvent.mouseLocation)),
             reduceMotion: reduceMotion, startsPresentation: !canvas.isPreparingFrame) {
             coin.alphaValue = frame.opacity
-            return .bitmap(frame.bitmap)
+            return frame.drawing
         }
         animation.advance(to: time)
         let age = time - animation.beganAt
@@ -281,7 +292,7 @@ import MoonRendering
         default: opacity = MoonEntranceAnimation.frame(after: time - max(appearedAt, shownAt)).opacity
         }
         coin.alphaValue = opacity
-        if animation.state == .smoke, let smoke { return .bitmap(smoke.render(fraction: age / MoonAnimation.smokeDuration)) }
+        if animation.state == .smoke, let smoke { return .smoke(smoke, fraction: age / MoonAnimation.smokeDuration) }
         var frame = MoonFrame()
         frame.time = Float(MoonAnimation.shaderTime(elapsed: time - clockOrigin, reduceMotion: reduceMotion))
         frame.level = Float(animation.level)

@@ -46,7 +46,6 @@ public final class StreamingTranscription: Sendable {
         public let trailingSilence: TimeInterval
     }
 
-    static let longFunctionWarmUpSamples = 5 * SpeechAudioFormat.sampleRate
     private let continuation: AsyncStream<[Float]>.Continuation
     private let ended = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
     private let worker: Task<StreamingTranscriptionResult, Error>
@@ -102,8 +101,8 @@ public final class StreamingTranscription: Sendable {
         var transcribedSamples = 0
         var chunkCount = 0
         var processingAfterEnd = 0.0
-        Task.detached(priority: .userInitiated) { await transcriber.warmUp(longFunction: false) }
-        var warmedLongFunction = false
+        let warmUp = Task { try? await transcriber.warmUpIfIdle() }
+        defer { warmUp.cancel() }
 
         func decode(_ samples: [Float]) async throws -> TranscriptionOutcome? {
             try Task.checkCancellation()
@@ -136,7 +135,7 @@ public final class StreamingTranscription: Sendable {
             let lastSample = min(end, last.upperBound + sampleRate * 768 / 1000)
             let selected = Array(samples[(firstSample - start)..<(lastSample - start)])
             guard let outcome = try await decode(selected) else { return false }
-            let offset = Double(firstSample) / Double(sampleRate) - 0.25
+            let offset = Double(firstSample - SpeechTranscriber.leadingSilenceSamples) / Double(sampleRate)
             let tokens = outcome.tokenTimings?.map {
                 TranscriptOverlapMerger.Token(piece: $0.token, start: $0.startTime + offset, end: $0.endTime + offset)
             }
@@ -189,10 +188,6 @@ public final class StreamingTranscription: Sendable {
         for await samples in stream {
             try Task.checkCancellation()
             totalSamples += samples.count
-            if !warmedLongFunction && totalSamples >= Self.longFunctionWarmUpSamples {
-                warmedLongFunction = true
-                Task.detached(priority: .userInitiated) { await transcriber.warmUp(longFunction: true) }
-            }
             var index = 0
             while index < samples.count {
                 let count = min(frameSize - pending.count, samples.count - index)

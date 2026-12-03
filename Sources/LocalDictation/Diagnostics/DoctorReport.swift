@@ -103,10 +103,11 @@ struct DoctorReport: Codable {
         }
 
         let store = ModelStore(rootDirectory: ModelStore.defaultRootDirectory)
+        let installed = store.isInstalled
         checks.append(Check(
-            name: "Model cache", status: store.isInstalled ? .ok : .failure,
-            detail: store.isInstalled
-                ? "Compiled \(ModelManifest.displayName) \(ModelManifest.revision.prefix(7)) and Silero VAD \(VoiceActivityModelManifest.revision.prefix(7)) at \(store.rootDirectory.path)"
+            name: "Model cache", status: installed ? .ok : .failure,
+            detail: installed
+                ? "Installed \(ModelManifest.displayName) \(ModelManifest.revision.prefix(7)) and Silero VAD \(VoiceActivityModelManifest.revision.prefix(7)) at \(store.rootDirectory.path)"
                 : "Not installed. Download it in Settings → Speech model."))
 
         checks.append(contentsOf: InstallationCheck.current().doctorChecks)

@@ -1,4 +1,3 @@
-import DictationCore
 import DictationEngine
 import Foundation
 
@@ -73,20 +72,29 @@ import Foundation
     func load() {
         state = .loading
         let transcriber = SpeechTranscriber(
-            compiledDirectory: store.compiledDirectory, vocabularyURL: store.vocabularyURL, computeTarget: computeTarget)
+            compiledDirectory: store.revisionDirectory, vocabularyURL: store.vocabularyURL, computeTarget: computeTarget)
         self.transcriber = transcriber
         let voiceActivityModelURL = store.voiceActivityModelURL
         Task {
             do {
                 try await transcriber.load()
                 let voiceActivity = try VoiceActivityDetector(compiledModelURL: voiceActivityModelURL)
-                // The first prediction of each encoder function is slower. These two calls, one per function, take that
-                // cost now instead of in the first dictation.
-                _ = try? await transcriber.transcribe([Float](repeating: 0, count: SpeechAudioFormat.sampleRate))
-                _ = try? await transcriber.transcribe([Float](repeating: 0, count: SpeechAudioFormat.sampleRate * 10))
+                do {
+                    try await transcriber.warmUpIfIdle()
+                } catch {
+                    dictationLog.notice("Speech model warm-up failed: \(error.localizedDescription)")
+                }
                 guard self.transcriber === transcriber else { return }
                 self.voiceActivity = voiceActivity
                 state = .ready
+                let store = self.store
+                Task.detached(priority: .utility) {
+                    do {
+                        try store.removeObsoleteSpeechRevisions()
+                    } catch {
+                        dictationLog.notice("Could not remove an obsolete speech model: \(error.localizedDescription)")
+                    }
+                }
             } catch {
                 guard self.transcriber === transcriber else { return }
                 state = .failed(error.localizedDescription)
@@ -106,7 +114,6 @@ extension InstallationProgress.Phase {
         switch self {
         case .downloading: return "Downloading"
         case .validating: return "Checking files"
-        case .compiling: return "Preparing for this Mac"
         }
     }
 }

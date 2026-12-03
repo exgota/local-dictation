@@ -18,11 +18,13 @@ public enum EncoderComputeTarget: String, CaseIterable, Sendable {
 public enum TranscriptionError: LocalizedError {
     case modelNotLoaded
     case audioTooShort
+    case invalidVocabulary
 
     public var errorDescription: String? {
         switch self {
         case .modelNotLoaded: return "The speech model is not loaded."
         case .audioTooShort: return "The recording is too short to transcribe."
+        case .invalidVocabulary: return "The speech model vocabulary is incomplete."
         }
     }
 }
@@ -35,24 +37,36 @@ public struct TranscriptionOutcome: Sendable {
     public let processingSeconds: Double
 }
 
-/// Loads the Bark 3.0 Pro Core ML components once and transcribes mono 16 kHz Float32 audio. It follows the official
-/// runner (`runtime/coreml/Sources/main.swift` at the pinned model revision): 0.25 s of leading silence; the `short8`
-/// encoder function for audio up to 8 s including that silence, otherwise `full15` with FluidAudio's long-audio
-/// handling; the preprocessor, decoder and joint on the CPU; and greedy decoding with no biasing or language filtering.
-/// The encoder runs on the compute units that `EncoderComputeTarget` selects.
+/// Records completion on a monotonic clock. Active predictions already exercise the encoder,
+/// including when a second recording starts before the previous recording has finished.
+struct InferenceActivity {
+    private(set) var lastInferenceUptime: ContinuousClock.Instant?
+    private var activeInferences = 0
+
+    mutating func beginInference() { activeInferences += 1 }
+
+    mutating func beginWarmUpIfIdle(at now: ContinuousClock.Instant) -> Bool {
+        guard activeInferences == 0 else { return false }
+        if let lastInferenceUptime, now - lastInferenceUptime <= .seconds(25) { return false }
+        beginInference()
+        return true
+    }
+
+    mutating func finishInference(succeededAt completion: ContinuousClock.Instant?) {
+        activeInferences -= 1
+        if let completion { lastInferenceUptime = completion }
+    }
+}
+
+/// Runs Parakeet Ultra from local precompiled components. Only the encoder uses the selected accelerator.
 public actor SpeechTranscriber {
     static let leadingSilenceSamples = SpeechAudioFormat.sampleRate / 4
-    static let shortFunctionLimitSamples = SpeechAudioFormat.sampleRate * 8
-    private static let shortFunctionName = "short8"
-    private static let fullFunctionName = "full15"
 
     private let compiledDirectory: URL
     private let vocabularyURL: URL
     private let computeTarget: EncoderComputeTarget
-
-    private var shortManager: AsrManager?
-    private var fullManager: AsrManager?
-    private var sharedComponents: (preprocessor: MLModel, decoder: MLModel, joint: MLModel, vocabulary: [Int: String])?
+    private var manager: AsrManager?
+    private var activity = InferenceActivity()
 
     public init(compiledDirectory: URL, vocabularyURL: URL, computeTarget: EncoderComputeTarget) {
         self.compiledDirectory = compiledDirectory
@@ -60,89 +74,80 @@ public actor SpeechTranscriber {
         self.computeTarget = computeTarget
     }
 
-    public var isLoaded: Bool { shortManager != nil && fullManager != nil }
+    public var isLoaded: Bool { manager != nil }
 
-    /// Loads all components, both encoder functions included, so that no dictation pays a load cost.
     public func load() throws {
-        if isLoaded { return }
-        let shared = try loadSharedComponents()
-        shortManager = try makeManager(function: Self.shortFunctionName, shared: shared)
-        fullManager = try makeManager(function: Self.fullFunctionName, shared: shared)
+        guard !isLoaded else { return }
+        let version = AsrModelVersion.ultra
+        let raw = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: vocabularyURL))
+        var vocabulary: [Int: String] = [:]
+        for (key, piece) in raw {
+            if let id = Int(key) { vocabulary[id] = piece }
+        }
+        guard (0..<version.blankId).allSatisfy({ vocabulary[$0] != nil }) else {
+            throw TranscriptionError.invalidVocabulary
+        }
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuOnly
+        let models = try AsrModels(
+            encoder: loadModel("Encoder", units: computeTarget.computeUnits),
+            preprocessor: loadModel("Preprocessor", units: .cpuOnly),
+            decoder: loadModel("Decoder", units: .cpuOnly),
+            joint: loadModel("JointDecisionv3", units: .cpuOnly),
+            configuration: configuration, vocabulary: vocabulary, version: version)
+        manager = AsrManager(models: models)
     }
 
     public func unload() {
-        shortManager = nil
-        fullManager = nil
-        sharedComponents = nil
+        manager = nil
+        activity = InferenceActivity()
     }
 
     public func transcribe(_ samples: [Float]) async throws -> TranscriptionOutcome {
-        guard let shortManager, let fullManager else { throw TranscriptionError.modelNotLoaded }
+        guard let manager else { throw TranscriptionError.modelNotLoaded }
+        activity.beginInference()
+        return try await predict(samples, using: manager)
+    }
+
+    /// Reserves the warm-up on this actor before suspending, so overlapping starts cannot enqueue two.
+    public func warmUpIfIdle() async throws {
+        try Task.checkCancellation()
+        guard let manager else { throw TranscriptionError.modelNotLoaded }
+        guard activity.beginWarmUpIfIdle(at: .now) else { return }
+        _ = try await predict([Float](repeating: 0, count: SpeechAudioFormat.sampleRate), using: manager)
+    }
+
+    private func predict(_ samples: [Float], using manager: AsrManager) async throws -> TranscriptionOutcome {
+        var completion: ContinuousClock.Instant?
+        defer {
+            if self.manager === manager { activity.finishInference(succeededAt: completion) }
+        }
+        try Task.checkCancellation()
         var padded = [Float](repeating: 0, count: Self.leadingSilenceSamples)
         padded.reserveCapacity(samples.count + Self.leadingSilenceSamples)
         padded.append(contentsOf: samples)
         guard padded.count >= ASRConstants.minimumRequiredSamples(forSampleRate: SpeechAudioFormat.sampleRate) else {
             throw TranscriptionError.audioTooShort
         }
-        let useShort = padded.count <= Self.shortFunctionLimitSamples
-        let manager = useShort ? shortManager : fullManager
-        let start = Date()
+        let start = ProcessInfo.processInfo.systemUptime
         var state = try TdtDecoderState()
         let result = try await manager.transcribe(padded, decoderState: &state)
+        completion = .now
         return TranscriptionOutcome(
             text: TranscriptUnknownMarker.remove(from: result.text).trimmingCharacters(in: .whitespacesAndNewlines),
             tokenTimings: result.tokenTimings?.map {
                 TokenTiming(token: TranscriptUnknownMarker.remove(fromPiece: $0.token), tokenId: $0.tokenId,
                             startTime: $0.startTime, endTime: $0.endTime, confidence: $0.confidence)
             },
-            encoderFunction: useShort ? Self.shortFunctionName : Self.fullFunctionName,
+            encoderFunction: "main",
             audioSeconds: Double(samples.count) / Double(SpeechAudioFormat.sampleRate),
-            processingSeconds: Date().timeIntervalSince(start))
+            processingSeconds: ProcessInfo.processInfo.systemUptime - start)
     }
 
-    /// Runs one prediction on silence so that the next real prediction is fast. After about 30 s idle, the Neural
-    /// Engine path cools down and the next prediction takes up to 0.9 s instead of 0.15 s. A warm-up started when
-    /// recording begins is done before the user stops. `longFunction` selects `full15` (10 s of silence) instead of
-    /// `short8` (1 s of silence). Errors are ignored.
-    public func warmUp(longFunction: Bool) async {
-        let seconds = longFunction ? 10 : 1
-        _ = try? await transcribe([Float](repeating: 0, count: SpeechAudioFormat.sampleRate * seconds))
-    }
-
-    private func loadSharedComponents() throws -> (preprocessor: MLModel, decoder: MLModel, joint: MLModel, vocabulary: [Int: String]) {
-        if let sharedComponents { return sharedComponents }
-        let raw = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: vocabularyURL))
-        let vocabulary = Dictionary(uniqueKeysWithValues: raw.compactMap { key, value in Int(key).map { ($0, value) } })
-        let components = (
-            preprocessor: try loadModel("Preprocessor", units: .cpuOnly),
-            decoder: try loadModel("Decoder", units: .cpuOnly),
-            joint: try loadModel("JointDecisionv3", units: .cpuOnly),
-            vocabulary: vocabulary
-        )
-        sharedComponents = components
-        return components
-    }
-
-    private func makeManager(
-        function: String, shared: (preprocessor: MLModel, decoder: MLModel, joint: MLModel, vocabulary: [Int: String])
-    ) throws -> AsrManager {
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuOnly
-        let models = AsrModels(
-            encoder: try loadModel("Encoder", units: computeTarget.computeUnits, function: function),
-            preprocessor: shared.preprocessor, decoder: shared.decoder, joint: shared.joint,
-            configuration: configuration, vocabulary: shared.vocabulary, version: .ultra)
-        return AsrManager(models: models)
-    }
-
-    private func loadModel(_ name: String, units: MLComputeUnits, function: String? = nil) throws -> MLModel {
-        let url = compiledDirectory.appendingPathComponent("\(name).mlmodelc")
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw ModelInstallationError.missingComponent(name)
-        }
+    private func loadModel(_ name: String, units: MLComputeUnits) throws -> MLModel {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = units
-        configuration.functionName = function
+        let url = compiledDirectory.appendingPathComponent("\(name).mlmodelc", isDirectory: true)
         return try MLModel(contentsOf: url, configuration: configuration)
     }
 }

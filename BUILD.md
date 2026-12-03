@@ -1,16 +1,16 @@
 # Building Local Dictation
 
-This page is for anyone who builds, signs or tests the app from source. It assumes Apple Silicon, macOS 27 or later,
-and Xcode with the Swift 6.2 toolchain or later. To use the app without building it, see the prebuilt copy section of
-[README.md](README.md).
+This page is for anyone who builds, signs or tests the app from source. You need Apple Silicon, macOS 27 or later
+and Xcode with Swift 6.2 or later. Packaging the app also requires the Metal Toolchain.
+[README.md](README.md) covers installing a prebuilt copy.
 
 ```sh
 ./build_application.sh
 ```
 
 The script builds the release product, assembles `dist/Local Dictation.app`, signs it, verifies the signature and
-installs it to `~/Applications/Local Dictation.app`. The moon shader compiles from source when the app launches, before
-any moon window can appear.
+installs it to `~/Applications/Local Dictation.app`. The build compiles the moon shader into `Moon.metallib` with fast math disabled.
+If Xcode reports that the Metal Toolchain is missing, install it with `xcodebuild -downloadComponent MetalToolchain`.
 
 The app bundle requires macOS 27.0 through `LSMinimumSystemVersion`. The package uses `.macOS(.v26)`, the newest
 named platform supported by the current Swift 6.3.3 toolchain; this does not lower the app's supported OS version.
@@ -36,7 +36,7 @@ swift build
 
 For an optimized diagnostics build, use `swift build -c release -Xswiftc -DMOON_DIAGNOSTICS` and the release binary.
 The command is excluded from ordinary release builds. The directory receives 20 PNGs: microphone, microphone denied,
-Accessibility, Accessibility waiting, download at 0/25/50/75/99/100 percent, compiling, loading, download failed,
+Accessibility, Accessibility waiting, download at 0/25/50/75/99/100 percent, preparation, loading, download failed,
 try-it empty/listening/text for toggle and hold modes, and a custom-trigger example.
 All use dark appearance at 2 pixels per point. The actual setup shader drawing is pinned to 1.7 seconds and a settled
 shape transition, with completion phase 1.25 (400 ms into the ring) and failed-download progress at 37%. Each view is
@@ -212,8 +212,8 @@ say -f Tests/fixtures/memory/long-15min.txt -o /tmp/long-15min.aiff
 afconvert -f WAVE -d LEF32@16000 -c 1 /tmp/long-15min.aiff Tests/fixtures/memory/long-15min.wav
 swift build -c release --product TranscriptionBenchmark
 MODELS="$HOME/Library/Application Support/LocalDictation/Models"
-.build/release/TranscriptionBenchmark stream "$MODELS/4b5c51e04aa8d16dda9ecdff71bc29f7360149e4/compiled" \
-  "$MODELS/4b5c51e04aa8d16dda9ecdff71bc29f7360149e4/packages/parakeet_v3_vocab.json" \
+ULTRA="$MODELS/95eaa59a39d4394f047a4dc5cce480388a60d1b6"
+.build/release/TranscriptionBenchmark stream "$ULTRA" "$ULTRA/parakeet_vocab.json" \
   "$MODELS/silero-vad/b419383c55c110e2c9271fa6ee0ea83d03c70d96/silero-vad-unified-256ms-v6.2.1.mlmodelc" \
   Tests/fixtures/synthetic/06-quiet-long.wav Tests/fixtures/memory/long-15min.wav
 ```

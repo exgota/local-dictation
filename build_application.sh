@@ -5,11 +5,14 @@
 set -euo pipefail
 cd "${0:A:h}"
 swift build -c release --product LocalDictation
+xcrun -sdk macosx metal -fno-fast-math -mmacosx-version-min=27.0 -c Sources/MoonRendering/Resources/Moon.metal -o .build/release/Moon.air
+xcrun -sdk macosx metallib .build/release/Moon.air -o .build/release/Moon.metallib
 application="dist/Local Dictation.app"
 rm -rf "$application"
 mkdir -p "$application/Contents/MacOS" "$application/Contents/Resources/Cues" "$application/Contents/Frameworks"
 cp .build/release/LocalDictation "$application/Contents/MacOS/LocalDictation"
 cp -R .build/release/LocalDictation_MoonRendering.bundle "$application/Contents/Resources/"
+cp .build/release/Moon.metallib "$application/Contents/Resources/"
 ditto .build/release/Sparkle.framework "$application/Contents/Frameworks/Sparkle.framework"
 cp .build/artifacts/sparkle/Sparkle/LICENSE "$application/Contents/Resources/Sparkle-LICENSE"
 cp Packaging/Info.plist "$application/Contents/Info.plist"

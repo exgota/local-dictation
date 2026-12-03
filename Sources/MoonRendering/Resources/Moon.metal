@@ -283,3 +283,25 @@ fragment float4 moonFragment(float4 position [[position]], constant float *value
     MoonShader shader{values,legend,moon,parkedSource};
     return shader.shade(position);
 }
+
+// Bitmap row zero and fragment row zero are both at the top of the canvas.
+fragment float4 moonBitmapFragment(float4 position [[position]], texture2d<float> bitmap [[texture(0)]],
+                                   constant float2 &destinationSize [[buffer(0)]]) {
+    float2 scale = float2(bitmap.get_width(), bitmap.get_height()) / destinationSize;
+    return bitmap.read(uint2(position.xy * scale));
+}
+
+struct SmokePoint {
+    float4 position [[position]];
+    float size [[point_size]];
+};
+
+vertex SmokePoint moonSmokeVertex(uint index [[vertex_id]], device const ushort2 *pixels [[buffer(0)]],
+                                  constant float &width [[buffer(1)]]) {
+    float2 center = (float2(pixels[index]) + 0.5) / width;
+    return {float4(center.x * 2.0 - 1.0, 1.0 - center.y * 2.0, 0.0, 1.0), 1.0};
+}
+
+fragment float4 moonSmokeFragment() {
+    return float4(245.0, 245.0, 242.0, 255.0) / 255.0;
+}

@@ -4,31 +4,29 @@ import SwiftUI
 import TextProcessing
 import TranscriptHistory
 
+extension EnvironmentValues {
+    @Entry var diagnosticApplicationRules: [AppExceptionEntry]? = nil
+}
+
 /// Renders the production views without constructing recording, permission, model, or command services.
 @MainActor enum InterfaceDiagnostics {
-    static func render(directory: URL) throws {
+    static func render(directory: URL, settingsOnly: Bool = false) throws {
         _ = NSApplication.shared
-        NSApp.setActivationPolicy(.prohibited)
+        NSApp.setActivationPolicy(settingsOnly ? .regular : .prohibited)
+        if settingsOnly { NSApp.finishLaunching() }
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let fixtureDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: fixtureDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixtureDirectory) }
+        try renderSettings(directory: directory, fixtureDirectory: fixtureDirectory, captureWindow: settingsOnly)
+        if settingsOnly { return }
         let settings = DictationSettings(fileURL: fixtureDirectory.appendingPathComponent("settings.json"))
         settings.configuration.profiles.defaultProfile = .chat
         settings.configuration.vocabularyCorrectionsEnabled = true
         settings.configuration.keepsHistory = true
         settings.configuration.cueVolume = 0.55
         let pipeline = TranscriptPipeline(settings: settings)
-        try capture(SettingsView(settings: settings), name: "settings", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(accessibilityOff: true)), name: "settings_accessibility", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(microphoneOff: true)), name: "settings_microphone", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(model: .notInstalled)), name: "settings_model_missing", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(model: .failed("Unavailable"))), name: "settings_model_failed", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(model: .installing(.downloading, fraction: 0.42))), name: "settings_downloading", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(accessibilityOff: true, microphoneOff: true, model: .installing(.downloading, fraction: 0.42))), name: "settings_all_notices", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(model: .installing(.validating, fraction: 0.92))), name: "settings_validating", directory: directory)
-        try capture(SettingsView(settings: settings, notices: .init(model: .installing(.compiling, fraction: 0.97))), name: "settings_compiling", directory: directory)
         let vocabularyURL = fixtureDirectory.appendingPathComponent("vocabulary.json")
         try VocabularyCorrections(corrections: [
             .init(canonical: "Claude Code", mishearings: ["cloud code", "clawed code"]),
@@ -39,7 +37,6 @@ import TranscriptHistory
         try capture(CorrectionsSheet(fileURL: vocabularyURL), name: "corrections", directory: directory)
         settings.configuration.profiles.overrides["com.google.Chrome"] = .verbatim
         settings.configuration.profiles.overrides["com.apple.Notes"] = .chat
-        try capture(AppExceptionsSheet(settings: settings), name: "exceptions", directory: directory)
         try capture(AddCorrectionSheet(save: { _, _ in }, heard: "super base"), name: "add_correction", directory: directory)
         try capture(DictationKeyCaptureSheet(suspendShortcuts: { _ in }, finish: { _ in }), name: "key_capture", directory: directory)
         let entries = sampleEntries
@@ -55,6 +52,93 @@ import TranscriptHistory
             try capture(view, name: "status_icon_" + name, directory: directory)
         }
         print("Rendered production interface views without starting application services.")
+    }
+
+    private static func renderSettings(directory: URL, fixtureDirectory: URL, captureWindow: Bool) throws {
+        let customURL = "http://localhost:11434/v1"
+        let catalogURL = fixtureDirectory.appendingPathComponent("catalog.json")
+        var cache: [String: CloudModelCatalogStore.Cached] = [:]
+        for provider in [CloudRepairProvider.openrouter, .custom] {
+            let endpoint = provider.endpoint(customURL: customURL)!
+            let id = provider.recommendedModel ?? "example-local"
+            let models = provider == .openrouter
+                ? [CloudModel(id: id, title: "GPT-6 Luna", vendor: "OpenAI"), .init(id: "sample/second", title: "Second model", vendor: "Sample")]
+                : [CloudModel(id: id, title: id)]
+            cache[endpoint.account.rawValue] = .init(models: models, loadedAt: Date(), baseURL: endpoint.baseURL)
+        }
+        try JSONEncoder().encode(cache).write(to: catalogURL)
+        let catalogs = CloudModelCatalogStore(fileURL: catalogURL, secrets: DiagnosticRepairKeyStatus())
+        let settings = DictationSettings(fileURL: fixtureDirectory.appendingPathComponent("preview.json"), modelCatalogs: catalogs)
+        settings.configuration.profiles.defaultProfile = .chat
+        settings.configuration.keepsHistory = true
+        settings.configuration.vocabularyCorrectionsEnabled = true
+        settings.configuration.textRepair.excludedApplications = ["com.apple.MobileSMS"]
+        let applicationRules = [
+            AppExceptionEntry(id: "com.apple.MobileSMS", name: "Messages",
+                              url: URL(fileURLWithPath: "/System/Applications/Messages.app"), builtIn: true),
+            AppExceptionEntry(id: "com.apple.Notes", name: "Notes",
+                              url: URL(fileURLWithPath: "/System/Applications/Notes.app"), builtIn: false),
+        ]
+        for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            func pane(_ name: String, _ pane: SettingsPane, notices: SettingsNotices = .init(),
+                      availability: AppleIntelligenceAvailability = .available, expanded: Bool = false) throws {
+                NSApp.appearance = NSAppearance(named: appearance)
+                let view = SettingsView(settings: settings, notices: notices, availability: availability, initialPane: pane, startsExpanded: expanded)
+                    .environment(\.diagnosticApplicationRules, applicationRules)
+                let hosting = NSHostingController(rootView: view)
+                hosting.sizingOptions = []
+                let window = SettingsWindowController.makeWindow(hosting)
+                window.appearance = NSAppearance(named: appearance)
+                if captureWindow {
+                    window.center()
+                    window.makeKeyAndOrderFront(nil)
+                    ApplicationPresence.activate()
+                }
+                window.layoutIfNeeded()
+                let deadline = Date().addingTimeInterval(0.45)
+                while Date() < deadline {
+                    if let event = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+                    NSApp.updateWindows()
+                }
+                window.layoutIfNeeded()
+                window.makeFirstResponder(nil)
+                guard let frame = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
+                if captureWindow {
+                    let capture = Process()
+                    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    capture.arguments = ["-x", "-o", "-l", String(window.windowNumber),
+                                         directory.appendingPathComponent(name + "_" + theme + ".png").path]
+                    try capture.run()
+                    capture.waitUntilExit()
+                    guard capture.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+                } else { try capture(frame, name: name + "_" + theme, directory: directory) }
+                window.close()
+            }
+            settings.configuration.textRepair.mode = .appleIntelligence
+            try pane("general", .general)
+            try pane("models_repair", .modelsAndRepair)
+            try pane("text_rules", .textAndRules)
+            try pane("privacy_history", .privacyAndHistory)
+            try pane("models_apple_intelligence_off", .modelsAndRepair, availability: .disabledInSystemSettings)
+            try pane("models_downloading", .modelsAndRepair, notices: .init(model: .installing(.downloading, fraction: 0.42)))
+            try pane("models_failed", .modelsAndRepair, notices: .init(model: .failed("Unavailable")))
+            settings.pendingUpdateVersion = "1.4"
+            let notices = SettingsNotices(accessibilityOff: true, microphoneOff: true, model: .notInstalled, functionKeyConflict: true)
+            try pane("general_all_notices", .general, notices: notices)
+            try pane("warning_banner", .modelsAndRepair, notices: notices)
+            try pane("sidebar_attention_expanded", .general, notices: notices, expanded: true)
+            settings.pendingUpdateVersion = nil
+            settings.configuration.textRepair.provider = .openrouter
+            settings.configuration.textRepair.mode = .cloud
+            try pane("models_repair_cloud", .modelsAndRepair)
+            settings.configuration.textRepair.modelID = "sample/second"
+            try pane("models_cloud_model_list", .modelsAndRepair)
+            settings.configuration.textRepair.modelID = ""
+            settings.configuration.textRepair.baseURL = customURL
+            settings.configuration.textRepair.provider = .custom
+            try pane("models_cloud_custom", .modelsAndRepair)
+        }
+        NSApp.appearance = NSAppearance(named: .darkAqua)
     }
 
     static func renderMenu(directory: URL) throws {
@@ -111,7 +195,7 @@ import TranscriptHistory
     }
 
     private static func capture(_ view: NSView, name: String, directory: URL) throws {
-        view.appearance = NSAppearance(named: .darkAqua)
+        view.appearance = NSApp.appearance
         view.layoutSubtreeIfNeeded()
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
             pixelsWide: Int(view.bounds.width * 2), pixelsHigh: Int(view.bounds.height * 2),
@@ -137,6 +221,14 @@ import TranscriptHistory
                                    rawText: sample.2, finalText: sample.2, applicationName: sample.1)
         }
     }
+}
+
+/// Simulates credential presence only. The preview never opens Keychain or constructs a credential.
+private struct DiagnosticRepairKeyStatus: RepairSecretStoring {
+    func hasKey(for provider: RepairCredentialAccount) throws -> Bool { true }
+    func key(for provider: RepairCredentialAccount) throws -> String? { nil }
+    func save(_ key: String, for provider: RepairCredentialAccount) throws { throw CocoaError(.userCancelled) }
+    func remove(for provider: RepairCredentialAccount) throws { throw CocoaError(.userCancelled) }
 }
 
 /// The real menu model, using AppKit text and separators offscreen. Tracking and vibrancy require a desktop session.

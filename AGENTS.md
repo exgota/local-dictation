@@ -1,14 +1,14 @@
 # For agents reviewing this repository
 
-A review of this repository needs no build and no run. The specification, screenshots, model signatures and measured
-numbers are in the repository as text and images.
+A review of this repository needs no build and no run. The specification, screenshots, pinned model manifest and
+historical measurements are in the repository as text and images.
 
 ## Read in this order
 
 1. [docs/SPEC.md](docs/SPEC.md): what the app does, its architecture and threads, the model, the measured numbers,
    screenshots of every screen, and open questions.
 2. [docs/measurements/](docs/measurements/): raw benchmark, self-test, doctor and live test output.
-3. [docs/model/](docs/model/): Core ML metadata for each model component and the pinned file manifest.
+3. [docs/model/](docs/model/): the speech model file manifest, with exact sizes and SHA-256 digests.
 4. The code, starting with the hot paths:
    - `Sources/LocalDictation/Hotkeys/HotkeyEventTap.swift`: the event tap callback, which must stay free of allocation and
      locks.
@@ -20,10 +20,10 @@ numbers are in the repository as text and images.
      insertion and clipboard handling.
    - `Sources/LocalDictation/Settings/SettingsWindow.swift` and `Sources/LocalDictation/Display/HeadsUpDisplay.swift`: the interface.
 
-The model weights (1.2 GB) are not in the repository. They are public at
-https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Pro/tree/4b5c51e04aa8d16dda9ecdff71bc29f7360149e4/coreml.
+The model weights are not in the repository. They are public at
+https://huggingface.co/FluidInference/parakeet-ultra-coreml/tree/95eaa59a39d4394f047a4dc5cce480388a60d1b6.
 FluidAudio, the Swift package that wraps the Core ML models, is pinned at
-https://github.com/FluidInference/FluidAudio/tree/a00964e1aa8eff99c4bce80bc9c8ff2d4dd1568d.
+https://github.com/FluidInference/FluidAudio/tree/5be40c5efd544dfa8dcc6feea22c8068e5a10763.
 
 ## If you can run things
 

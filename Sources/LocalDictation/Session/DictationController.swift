@@ -44,6 +44,7 @@ import os
         let identifier: UUID
         var trigger: Trigger
         var target: InsertionTarget?
+        var repairPermission: TranscriptRepairPermission
         let streaming: RecordingTranscription
     }
 
@@ -55,6 +56,7 @@ import os
         let lifecycle: DeliveryLifecycle
         let target: InsertionTarget?
         let clipboardChangeCount: Int
+        var isPolishing = false
         var result: StreamingTranscriptionResult?
     }
 
@@ -101,6 +103,11 @@ import os
                 self?.eventTap.sharedState.publish(configuration: configuration)
             }
             .store(in: &subscriptions)
+        settings.$configuration.dropFirst().sink { [weak self] configuration in
+            guard let self, let recording = self.recording else { return }
+            let ceiling = TranscriptRepairPermission.consent(for: recording.target, configuration: configuration)
+            self.recording?.repairPermission = recording.repairPermission.intersection(with: ceiling)
+        }.store(in: &subscriptions)
         settings.$configuration.map(\.computeTarget).removeDuplicates().dropFirst()
             .sink { [weak model] in model?.setComputeTarget($0) }.store(in: &subscriptions)
         model.$state.receive(on: RunLoop.main).sink { [weak self] _ in
@@ -242,6 +249,7 @@ import os
 
     private func secureInputChanged(_ holder: SecureInputMonitor.Holder?) {
         if let holder {
+            recording?.repairPermission = .init()
             dictationLog.notice("secure input held by \(holder.applicationName)")
         }
         objectWillChange.send()
@@ -268,6 +276,7 @@ import os
             return
         }
         let target = InsertionTarget.current()
+        let repairPermission = TranscriptRepairPermission.capture(for: target, configuration: settings.configuration)
         let identifier = UUID()
         let maximumDuration = TimeInterval(settings.configuration.maximumRecordingMinutes * 60)
         let streaming = RecordingTranscription(
@@ -301,7 +310,7 @@ import os
             return
         }
         briefDisplayIdentifier = nil
-        recording = Recording(identifier: identifier, trigger: trigger, target: target, streaming: streaming)
+        recording = Recording(identifier: identifier, trigger: trigger, target: target, repairPermission: repairPermission, streaming: streaming)
         dictationLog.notice("recording started (\(String(describing: trigger))) target \(target?.applicationName ?? "none")\(self.deliveries.isEmpty ? "" : ", \(self.deliveries.count) still transcribing")")
         if let target, target.focusedElement == nil, target.setupTextTarget == nil { completeTarget(target, recording: identifier) }
         lastMessage = nil
@@ -374,6 +383,8 @@ import os
         }
         let identifier = recording.identifier
         let target = recording.target
+        let repairPermission = recording.repairPermission.intersection(with: .current(
+            for: target, configuration: settings.configuration))
         let previous = latestDelivery
         let lifecycle = DeliveryLifecycle(predecessor: previous)
         let task = Task { [weak self] in
@@ -393,18 +404,24 @@ import os
                 return
             }
             dictationLog.notice("transcribed \(result.chunkCount) windows, \(String(format: "%.1f", result.transcribedSeconds)) s of model input from \(String(format: "%.1f", result.audioSeconds)) s recorded: \(result.text.count) characters, stop to result \(String(format: "%.3f", Date().timeIntervalSince(stopTime))) s, of which model \(String(format: "%.3f", result.processingSecondsAfterEnd)) s")
+            let recognizedAt = ContinuousClock.now
             self.deliveries[identifier]?.result = result
             lifecycle.armDeadline(after: DeliveryLifecycle.insertionTimeout) { [weak self] in
                 self?.deliveryTimedOut(identifier)
             }
+            let recovery: DictationMiss? = interruption != nil ? .microphoneDisconnected : streaming.requiresRecovery ? .modelUnavailable : nil
+            let prepared = self.pipeline.prepare(result.text, bundleIdentifier: target?.bundleIdentifier)
+            async let polished = self.polish(prepared, target: target, permission: repairPermission,
+                                             identifier: identifier, recovery: recovery, recognizedAt: recognizedAt)
             await previous?.waitUntilFinished()
+            let finalText = await polished
             guard self.deliveries[identifier] != nil, !Task.isCancelled else { return }
             if let interruption, result.text.isEmpty {
                 self.finishDelivery(identifier, outcome: .refused(interruption.localizedDescription))
                 return
             }
-            await self.deliver(result.text, audioSeconds: result.audioSeconds, target: target, delivery: identifier,
-                               recovery: interruption != nil ? .microphoneDisconnected : streaming.requiresRecovery ? .modelUnavailable : nil,
+            await self.deliver(result.text, prepared: prepared, finalText: finalText, audioSeconds: result.audioSeconds,
+                               target: target, delivery: identifier, recovery: recovery,
                                clipboardChangeCount: clipboardChangeCount)
         }
         deliveries[identifier] = Delivery(appearance: headsUpDisplay.stoppedAppearance, task: task, streaming: streaming,
@@ -445,6 +462,8 @@ import os
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, self.recording?.identifier == identifier else { return }
                 if let completed = target.withFocusedElement() {
+                    guard let ceiling = self.recording?.repairPermission else { return }
+                    self.recording?.repairPermission = ceiling.intersection(with: .current(for: completed, configuration: self.settings.configuration))
                     self.recording?.target = completed
                     dictationLog.notice("focused element found after asking \(target.applicationName) again")
                     return
@@ -462,27 +481,47 @@ import os
         finishRecording()
     }
 
+    private func polish(_ prepared: TranscriptPipeline.Prepared, target: InsertionTarget?, permission: TranscriptRepairPermission,
+                        identifier: UUID, recovery: DictationMiss?, recognizedAt: ContinuousClock.Instant) async -> String {
+        guard recovery == nil, permission != .init(), let target, prepared.profile.producesText, !prepared.finalText.isEmpty,
+              deliveries[identifier] != nil, !Task.isCancelled else { return prepared.finalText }
+        // Avoid flashing the status for dictations that need no edits.
+        let indicator = Task { @MainActor in
+            try await Task.sleep(for: .milliseconds(180))
+            guard deliveries[identifier] != nil else { return }
+            deliveries[identifier]?.isPolishing = true
+            updateHeadsUpDisplay()
+        }
+        defer {
+            indicator.cancel()
+            if deliveries[identifier]?.isPolishing == true {
+                deliveries[identifier]?.isPolishing = false
+                updateHeadsUpDisplay()
+            }
+        }
+        return await pipeline.repair(prepared, target: target, permission: permission, recognizedAt: recognizedAt)
+    }
+
     /// Delivers the transcript of `delivery` into the target captured when it was recorded. After every suspension it
     /// checks that the delivery was not cancelled, so a cancelled dictation never inserts.
-    private func deliver(_ rawText: String, audioSeconds: Double, target: InsertionTarget?, delivery: UUID,
+    private func deliver(_ rawText: String, prepared: TranscriptPipeline.Prepared, finalText text: String,
+                         audioSeconds: Double, target: InsertionTarget?, delivery: UUID,
                          recovery: DictationMiss? = nil, clipboardChangeCount: Int) async {
         guard !rawText.isEmpty else {
             finishDelivery(delivery, outcome: .refused("No speech was recognized."))
             return
         }
-        let prepared = pipeline.prepare(rawText, bundleIdentifier: target?.bundleIdentifier)
         guard deliveries[delivery] != nil, !Task.isCancelled else { return }
-        guard prepared.profile.producesText else {
+        guard prepared.profile.producesText, settings.configuration.profiles.profile(forBundleIdentifier: target?.bundleIdentifier).producesText else {
             finishDelivery(delivery, outcome: .refused("Dictation is turned off in \(target?.applicationName ?? "this application")."))
             return
         }
-        let text = prepared.finalText
-        guard !text.isEmpty else {
+        guard !prepared.finalText.isEmpty else {
             finishDelivery(delivery, outcome: .refused("No text remained after text processing."))
             return
         }
         if target?.wasSecure == true {
-            showMiss(text, reason: .secureField, clipboard: .preserve, delivery: delivery)
+            showMiss(prepared.finalText, reason: .secureField, clipboard: .preserve, delivery: delivery)
             return
         }
         // History and transcript files are written after insertion, and never for text a password field refused.
@@ -589,7 +628,8 @@ import os
         case .recording: headsUpDisplay.showListening(on: NSScreen.screenWithMouse())
         case .transcribing:
             let active = deliveries.values.filter { $0.streaming.state != .retained }
-            if active.isEmpty { headsUpDisplay.hide() }
+            if active.contains(where: \.isPolishing) { headsUpDisplay.showTranscribing(waitingForResult: true, polishing: true) }
+            else if active.isEmpty { headsUpDisplay.hide() }
             else { headsUpDisplay.showTranscribing(waitingForResult: active.contains { $0.streaming.beganDuringLoading }) }
         }
     }

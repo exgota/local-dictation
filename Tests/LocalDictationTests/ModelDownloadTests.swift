@@ -6,6 +6,7 @@ import os
 private final class StreamingDownloadProtocol: URLProtocol, @unchecked Sendable {
     static let chunkSize = 32_768
     static let chunkCount = 24
+    static let sha256 = "06aa24b34ad49bb86317603ad7d6ac41a005dde5a33bdaf2ce3f8d1e90e65351"
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
     private let deliveryQueue = DispatchQueue(label: "ModelDownloadTests.StreamingResponse")
 
@@ -48,7 +49,7 @@ final class ModelDownloadTests: XCTestCase, @unchecked Sendable {
         let size = Int64(StreamingDownloadProtocol.chunkSize * StreamingDownloadProtocol.chunkCount)
         let values = OSAllocatedUnfairLock(initialState: [(bytes: Int64, time: TimeInterval, exists: Bool)]())
         try await ModelStore.download(from: URL(string: "https://download.invalid/weights")!,
-            file: ModelFile(path: "weights.bin", size: size, sha256: ""), to: destination, session: session) { bytes in
+            file: ModelFile(path: "weights.bin", size: size, sha256: StreamingDownloadProtocol.sha256), to: destination, session: session) { bytes in
                 values.withLock { $0.append((bytes, ProcessInfo.processInfo.systemUptime, FileManager.default.fileExists(atPath: destination.path))) }
             }
         let reports = values.withLock { $0 }
@@ -61,6 +62,39 @@ final class ModelDownloadTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(reports.last?.bytes, size)
         XCTAssertEqual(try Data(contentsOf: destination).count, Int(size))
+    }
+
+    func testInvalidDownloadCannotReplaceExistingFile() async throws {
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let destination = directory.appendingPathComponent("weights.bin")
+        let original = Data("previous copy".utf8)
+        try original.write(to: destination)
+        let size = Int64(StreamingDownloadProtocol.chunkSize * StreamingDownloadProtocol.chunkCount)
+        let remote = URL(string: "https://download.invalid/weights")!
+        let wrongSize = ModelFile(path: "weights.bin", size: size + 1, sha256: StreamingDownloadProtocol.sha256)
+        do {
+            try await ModelStore.download(from: remote, file: wrongSize, to: destination, session: session) { _ in }
+            XCTFail("Accepted a file with the wrong size")
+        } catch ModelInstallationError.sizeMismatch(_, let expected, let actual) {
+            XCTAssertEqual(expected, size + 1)
+            XCTAssertEqual(actual, size)
+        }
+        let wrongDigest = ModelFile(path: "weights.bin", size: size, sha256: String(repeating: "0", count: 64))
+        do {
+            try await ModelStore.download(from: remote, file: wrongDigest, to: destination, session: session) { _ in }
+            XCTFail("Accepted a file with the wrong digest")
+        } catch ModelInstallationError.checksumMismatch(let path) {
+            XCTAssertEqual(path, "weights.bin")
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), original)
+        // Retrying with the pinned bytes replaces the old copy.
+        let correct = ModelFile(path: "weights.bin", size: size, sha256: StreamingDownloadProtocol.sha256)
+        try await ModelStore.download(from: remote, file: correct, to: destination, session: session) { _ in }
+        try ModelStore.validate(fileAt: destination, against: correct)
     }
 
     func testLostConnectionIsNotRetried() async throws {

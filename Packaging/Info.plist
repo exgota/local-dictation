@@ -2,6 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
@@ -31,7 +36,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Speech model: Underdog Bark 3.0 Pro</string>
+	<string>Speech model: Parakeet Ultra</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Local Dictation records your voice while you dictate and transcribes it on this Mac.</string>
 	<key>SUEnableAutomaticChecks</key>

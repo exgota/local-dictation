@@ -1,214 +1,121 @@
-import AppKit
-import DictationCore
 import SwiftUI
-
-struct SettingsNotices {
-    var accessibilityOff = false
-    var microphoneOff = false
-    var model: ModelController.State = .ready
-}
-
-struct PreferenceRow<Control: View>: View {
-    let label: String
-    @ViewBuilder let control: Control
-    var body: some View {
-        GridRow(alignment: .firstTextBaseline) {
-            Text(label + ":").gridColumnAlignment(.trailing)
-            control.gridColumnAlignment(.leading)
-        }
-    }
-}
-
-struct PreferenceGroupGap: View {
-    var body: some View { GridRow { Color.clear.frame(height: 8).gridCellColumns(2) } }
-}
 
 struct SettingsView: View {
     @ObservedObject var settings: DictationSettings
+    @ObservedObject private var catalogs: CloudModelCatalogStore
     var notices = SettingsNotices()
+    var availability = FoundationModelsRepairer.availability
+    var initialPane: SettingsPane? = nil
+    var startsExpanded = false
     var showHistory: () -> Void = {}
     var suspendShortcuts: (Bool) -> Void = { _ in }
     var previewSound: () -> Void = {}
     var openPermission: (String) -> Void = { _ in }
     var download: () -> Void = {}
     var cancelDownload: () -> Void = {}
-    @StateObject private var deviceCatalog = AudioInputDeviceCatalog()
-    @State private var showsExceptions = false
-    @State private var showsCorrections = false
-    @State private var capturesKey = false
-    @State private var folderMenu = 0
+    var checkForUpdates: () -> Void = {}
 
-    private var triggerChoices: [TriggerKey] {
-        var choices: [TriggerKey] = [.function, .rightCommand, .rightOption]
-        if case .key = settings.configuration.trigger { choices.append(settings.configuration.trigger) }
-        return choices
-    }
-    private var triggerSelection: Binding<Int> {
-        Binding(get: { triggerChoices.firstIndex(of: settings.configuration.trigger) ?? 0 }, set: { index in
-            if triggerChoices.indices.contains(index) { settings.configuration.trigger = triggerChoices[index] }
-            else { capturesKey = true }
-        })
-    }
-    private var deviceIdentifiers: [String?] {
-        var identifiers: [String?] = [nil] + deviceCatalog.devices.map { Optional($0.identifier) }
-        if let selected = settings.configuration.inputDeviceIdentifier, !identifiers.contains(selected) { identifiers.append(selected) }
-        return identifiers
-    }
-    private var deviceNames: [String] {
-        ["System Default"] + deviceIdentifiers.dropFirst().map { identifier in
-            deviceCatalog.devices.first { $0.identifier == identifier }?.name ?? "Unavailable Microphone"
-        }
-    }
-    private var silenceValues: [Double] {
-        var values = [2.0, 3.0, 5.0, 8.0]
-        if !values.contains(settings.configuration.silenceStopSeconds) { values.append(settings.configuration.silenceStopSeconds); values.sort() }
-        return values
-    }
-    private var recordingLimits: [Int] {
-        Array(Set([10, 20, 30, 60, settings.configuration.maximumRecordingMinutes])).sorted()
+    @SceneStorage("settings.pane") private var rememberedPane = SettingsPane.general
+    @State private var selection: SettingsPane?
+    @State private var highlighted: SettingsAnchor?
+    @State private var revealTask: Task<Void, Never>?
+    @FocusState private var focused: SettingsAnchor?
+
+    init(settings: DictationSettings, notices: SettingsNotices = .init(),
+         availability: AppleIntelligenceAvailability = FoundationModelsRepairer.availability,
+         initialPane: SettingsPane? = nil, startsExpanded: Bool = false,
+         showHistory: @escaping () -> Void = {}, suspendShortcuts: @escaping (Bool) -> Void = { _ in },
+         previewSound: @escaping () -> Void = {}, openPermission: @escaping (String) -> Void = { _ in },
+         download: @escaping () -> Void = {}, cancelDownload: @escaping () -> Void = {}, checkForUpdates: @escaping () -> Void = {}) {
+        self.settings = settings
+        self.catalogs = settings.modelCatalogs
+        self.notices = notices
+        self.availability = availability
+        self.initialPane = initialPane
+        self.startsExpanded = startsExpanded
+        self.showHistory = showHistory
+        self.suspendShortcuts = suspendShortcuts
+        self.previewSound = previewSound
+        self.openPermission = openPermission
+        self.download = download
+        self.cancelDownload = cancelDownload
+        self.checkForUpdates = checkForUpdates
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            noticeRows
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                PreferenceRow(label: "Dictation key") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        SettingsPopUpButton(items: triggerChoices.map(\.displayName) + ["-", "Other Key…"], selection: triggerSelection, width: SettingsControlWidth.wide)
-                        SettingsPopUpButton(items: SettingsControlWidth.behaviors, selection: Binding(
-                            get: { TriggerMode.allCases.firstIndex(of: settings.configuration.triggerMode) ?? 0 },
-                            set: { settings.configuration.triggerMode = TriggerMode.allCases[$0] }), width: SettingsControlWidth.wide)
-                    }
+        let repair = settings.configuration.textRepair
+        let selected = selection ?? initialPane ?? rememberedPane
+        let attention = SettingsAttention.items(configuration: settings.configuration, notices: notices, availability: availability,
+            status: catalogs.status, problem: catalogs.problem, hasKey: catalogs.location != nil,
+            modelID: repair.resolvedModel(catalog: catalogs.models(for: repair.endpoint)),
+            folderFailed: settings.failedTranscriptFolder == settings.configuration.transcriptFolder.url, update: settings.pendingUpdateVersion)
+        return NavigationSplitView {
+            List(SettingsPane.allCases, selection: Binding<SettingsPane?>(get: { selected }, set: { pane in
+                if let pane { select(pane) }
+            })) { pane in
+                Label {
+                    Text(pane.title)
+                } icon: {
+                    Image(systemName: pane.symbol).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white).frame(width: 22, height: 22)
+                        .background(pane.tint.gradient, in: RoundedRectangle(cornerRadius: 6))
                 }
-                PreferenceRow(label: "Paste last text") {
-                    SettingsShortcutField(chord: $settings.configuration.repasteChord, suspendShortcuts: suspendShortcuts)
+                .badge(attention.filter { $0.id.pane == pane }.count).tag(pane)
+            }
+            .safeAreaInset(edge: .bottom) {
+                SettingsAttentionBanner(items: attention, reveal: reveal, expanded: startsExpanded)
+            }
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(min: 196, ideal: 196, max: 196)
+        } detail: {
+            Group {
+                switch selected {
+                case .general:
+                    GeneralPane(settings: settings, notices: notices, suspendShortcuts: suspendShortcuts,
+                                previewSound: previewSound, openPermission: openPermission, checkForUpdates: checkForUpdates)
+                case .modelsAndRepair:
+                    ModelsAndRepairPane(settings: settings, catalogs: catalogs, model: notices.model,
+                        availability: availability, focused: $focused, download: download, cancelDownload: cancelDownload)
+                case .textAndRules: TextAndRulesPane(settings: settings)
+                case .privacyAndHistory: PrivacyAndHistoryPane(settings: settings, showHistory: showHistory)
                 }
-                PreferenceRow(label: "Pause all shortcuts") {
-                    SettingsShortcutField(chord: $settings.configuration.pauseChord, suspendShortcuts: suspendShortcuts)
-                }
-                PreferenceGroupGap()
-                PreferenceRow(label: "Microphone") {
-                    SettingsPopUpButton(items: [deviceNames[0], "-"] + deviceNames.dropFirst(), selection: Binding(
-                        get: { let index = deviceIdentifiers.firstIndex(of: settings.configuration.inputDeviceIdentifier) ?? 0; return index == 0 ? 0 : index + 1 },
-                        set: { index in settings.configuration.inputDeviceIdentifier = deviceIdentifiers[index == 0 ? 0 : index - 1] }), width: SettingsControlWidth.wide)
-                }
-                PreferenceRow(label: "Dictation sounds") {
-                    Slider(value: $settings.configuration.cueVolume) { EmptyView() } minimumValueLabel: {
-                        Image(systemName: "speaker.slash.fill").foregroundStyle(.secondary)
-                    } maximumValueLabel: {
-                        Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
-                    } onEditingChanged: { editing in if !editing { previewSound() } }
-                    .frame(width: 210)
-                }
-                PreferenceRow(label: "Stop after silence") {
-                    SettingsPopUpButton(items: ["Never", "-"] + silenceValues.map { "\($0.formatted()) seconds" }, selection: Binding(
-                        get: { settings.configuration.stopsAfterSilence ? (silenceValues.firstIndex(of: settings.configuration.silenceStopSeconds) ?? 1) + 2 : 0 },
-                        set: { index in
-                            settings.configuration.stopsAfterSilence = index > 1
-                            if index > 1 { settings.configuration.silenceStopSeconds = silenceValues[index - 2] }
-                        }), width: SettingsControlWidth.narrow)
-                }
-                PreferenceRow(label: "Recording limit") {
-                    SettingsPopUpButton(items: recordingLimits.map { $0 == 60 ? "1 hour" : "\($0) minutes" }, selection: Binding(
-                        get: { recordingLimits.firstIndex(of: settings.configuration.maximumRecordingMinutes) ?? 0 },
-                        set: { settings.configuration.maximumRecordingMinutes = recordingLimits[$0] }), width: SettingsControlWidth.narrow)
-                }
-                PreferenceGroupGap()
-                PreferenceRow(label: "Text") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Remove fillers and format text", isOn: Binding(
-                            get: { settings.configuration.profiles.defaultProfile == .chat },
-                            set: { settings.configuration.profiles.defaultProfile = $0 ? .chat : .verbatim }))
-                        HStack(spacing: 8) {
-                            Toggle("Apply corrections", isOn: $settings.configuration.vocabularyCorrectionsEnabled)
-                            Button("Edit Corrections…") { showsCorrections = true }.disabled(!settings.configuration.vocabularyCorrectionsEnabled)
-                        }
-                        Button("App Exceptions…") { showsExceptions = true }
-                    }
-                }
-                PreferenceGroupGap()
-                PreferenceRow(label: "History") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            Toggle("Keep a list of dictations", isOn: $settings.configuration.keepsHistory)
-                            Button("Show History", action: showHistory).disabled(!settings.configuration.keepsHistory)
-                        }
-                        HStack(spacing: 6) {
-                            Toggle("Save text files to:", isOn: $settings.configuration.transcriptFolder.isEnabled)
-                            Picker("", selection: $folderMenu) {
-                                Label(settings.configuration.transcriptFolder.url.lastPathComponent, systemImage: "folder").tag(0)
-                                Divider()
-                                Text("Other…").tag(1)
-                            }
-                            .labelsHidden().fixedSize().disabled(!settings.configuration.transcriptFolder.isEnabled)
-                            .onChange(of: folderMenu) { _, new in if new == 1 { folderMenu = 0; chooseFolder() } }
-                        }
-                    }
-                }
+            }
+            .environment(\.highlightedSettingsAnchor, highlighted)
+            .formStyle(.grouped).toggleStyle(.switch)
+            .scrollEdgeEffectStyle(.hard, for: .top)
+            .toolbarBackground(Color(nsColor: .windowBackgroundColor), for: .windowToolbar)
+            .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Text(selected.title).font(.system(size: 15, weight: .semibold)).padding(.leading, 8)
+                }.sharedBackgroundVisibility(.hidden)
             }
         }
-        .padding(.horizontal, 32).padding(.top, 26).padding(.bottom, 28)
-        .frame(width: 500).fixedSize(horizontal: false, vertical: true)
-        .sheet(isPresented: $showsExceptions) { AppExceptionsSheet(settings: settings) }
-        .sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
-        .sheet(isPresented: $capturesKey) {
-            DictationKeyCaptureSheet(suspendShortcuts: suspendShortcuts) { trigger in
-                if let trigger { settings.configuration.trigger = trigger }
-                capturesKey = false
-            }
+        .navigationSplitViewStyle(.balanced)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { catalogs.load(settings) }
+        .onChange(of: repair.mode) { catalogs.load(settings) }
+        .onChange(of: repair.endpoint) { catalogs.load(settings) }
+        .onDisappear { revealTask?.cancel() }
+    }
+
+    private func select(_ pane: SettingsPane) {
+        selection = pane
+        if initialPane == nil { rememberedPane = pane }
+    }
+
+    private func reveal(_ anchor: SettingsAnchor) {
+        revealTask?.cancel()
+        select(anchor.pane)
+        highlighted = nil
+        revealTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            highlighted = anchor
+            focused = anchor
+            try? await Task.sleep(for: .milliseconds(1200))
+            if !Task.isCancelled { highlighted = nil }
         }
     }
 
-    @ViewBuilder private var noticeRows: some View {
-        let modelProblem: Bool = {
-            switch notices.model { case .notInstalled, .installing, .failed: true; default: false }
-        }()
-        if notices.accessibilityOff || notices.microphoneOff || modelProblem {
-            VStack(alignment: .leading, spacing: 10) {
-                if notices.accessibilityOff {
-                    notice("Accessibility access is off.", action: "Open System Settings") { openPermission(PermissionMonitor.accessibilitySettingsAnchor) }
-                }
-                if notices.microphoneOff {
-                    notice("Microphone access is off.", action: "Open System Settings") { openPermission(PermissionMonitor.microphoneSettingsAnchor) }
-                }
-                switch notices.model {
-                case .notInstalled:
-                    notice("The speech model isn’t downloaded.", action: "Download", perform: download)
-                case .failed:
-                    notice("The speech model is unavailable.", action: "Download", perform: download)
-                case .installing(let phase, let progress):
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(.secondary).frame(width: 18)
-                        Text(phase == .downloading ? "Downloading speech model" : phase.displayName).fixedSize()
-                        ProgressView(value: progress).frame(maxWidth: .infinity)
-                        Text("\(Int(progress * 100))%").monospacedDigit().foregroundStyle(.secondary).frame(width: 34, alignment: .trailing)
-                        Spacer(minLength: 12)
-                        Button("Cancel", action: cancelDownload)
-                    }
-                default: EmptyView()
-                }
-            }
-        }
-    }
-
-    private func notice(_ text: String, action: String, perform: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow).frame(width: 18)
-            Text(text).fixedSize()
-            Spacer(minLength: 12)
-            Button(action, action: perform)
-        }
-    }
-
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Choose"
-        panel.directoryURL = settings.configuration.transcriptFolder.url.deletingLastPathComponent()
-        if panel.runModal() == .OK, let url = panel.url {
-            settings.configuration.transcriptFolder.path = (url.path as NSString).abbreviatingWithTildeInPath
-        }
-    }
 }

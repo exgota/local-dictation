@@ -3,6 +3,14 @@ import ApplicationServices
 import Carbon.HIToolbox
 import DictationCore
 
+@MainActor struct InsertionTargetAccessibility {
+    var frontmostProcessIdentifier: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    var focusedElement: (pid_t) -> AXUIElement? = Accessibility.focusedElement
+    var element: (AXUIElement, String) -> AXUIElement? = Accessibility.element
+    var fieldSnapshot: (AXUIElement) -> (identity: FocusedFieldIdentity?, isSecure: Bool) = Accessibility.fieldSnapshot
+    var children: (AXUIElement, Int) -> [AXUIElement]? = Accessibility.children
+}
+
 /// The application and element that had focus when dictation started.
 @MainActor struct InsertionTarget {
     let processIdentifier: pid_t
@@ -11,35 +19,43 @@ import DictationCore
     let focusedElement: AXUIElement?
     let wasSecure: Bool
     let setupTextTarget: SetupTextInsertionTarget?
-    private let fieldIdentity: FocusedFieldIdentity?
+    private let uniqueCapturedIdentity: FocusedFieldIdentity?
     private let window: AXUIElement?
     private let parent: AXUIElement?
-    private let hadUniqueIdentity: Bool
+    private let accessibility: InsertionTargetAccessibility
 
     init(processIdentifier: pid_t, applicationName: String, bundleIdentifier: String?,
-                 focusedElement: AXUIElement?, wasSecure: Bool = false, setupTextTarget: SetupTextInsertionTarget? = nil) {
+         focusedElement: AXUIElement?, wasSecure: Bool = false, setupTextTarget: SetupTextInsertionTarget? = nil,
+         accessibility: InsertionTargetAccessibility = .init()) {
         self.processIdentifier = processIdentifier
         self.applicationName = applicationName
         self.bundleIdentifier = bundleIdentifier
         self.focusedElement = focusedElement
         self.setupTextTarget = setupTextTarget
-        self.wasSecure = wasSecure || focusedElement.map { Accessibility.string($0, kAXSubroleAttribute) == kAXSecureTextFieldSubrole } == true
-
-        self.window = focusedElement.flatMap { Accessibility.element($0, kAXWindowAttribute) }
-        self.parent = focusedElement.flatMap { Accessibility.element($0, kAXParentAttribute) }
-        self.fieldIdentity = focusedElement.map { Accessibility.fieldIdentity($0) }
-        self.hadUniqueIdentity = focusedElement.map { Accessibility.hasUniqueIdentity($0) } ?? false
+        self.accessibility = accessibility
+        let snapshot = focusedElement.map(accessibility.fieldSnapshot)
+        self.wasSecure = wasSecure || snapshot?.isSecure == true
+        self.window = focusedElement.flatMap { accessibility.element($0, kAXWindowAttribute) }
+        self.parent = focusedElement.flatMap { accessibility.element($0, kAXParentAttribute) }
+        // A unique match at delivery can be a surviving lookalike. At capture, verify just a sole child.
+        if !self.wasSecure, self.window != nil, let parent, let focusedElement,
+           let identity = snapshot?.identity, identity.supportsReplacement,
+           let children = accessibility.children(parent, 1), children.count == 1, CFEqual(children[0], focusedElement) {
+            self.uniqueCapturedIdentity = identity
+        } else {
+            self.uniqueCapturedIdentity = nil
+        }
     }
 
     /// The same target with the element now focused in its application, for a target whose first query found none. Nil
     /// when the target already has an element, when another application is frontmost, or when the query finds none.
     func withFocusedElement() -> InsertionTarget? {
-        guard processIdentifier != getpid(), setupTextTarget == nil, focusedElement == nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier,
-            let element = Accessibility.focusedElement(of: processIdentifier)
+        guard processIdentifier != getpid(), setupTextTarget == nil, focusedElement == nil,
+            accessibility.frontmostProcessIdentifier() == processIdentifier, let element = accessibility.focusedElement(processIdentifier)
         else { return nil }
         return InsertionTarget(
             processIdentifier: processIdentifier, applicationName: applicationName, bundleIdentifier: bundleIdentifier,
-            focusedElement: element, wasSecure: wasSecure)
+            focusedElement: element, wasSecure: wasSecure, accessibility: accessibility)
     }
 
     /// Identifies the application across dictations: its bundle identifier, or its name when it has none.
@@ -67,24 +83,33 @@ import DictationCore
     /// Returns the current object only after it has been matched to the immutable recording-time target.
     /// An unchanged object retains the original behavior. Replacement objects require a stable window and parent.
     func resolvedFocusedElement() -> AXUIElement? {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier,
-            let focusedElement, let now = Accessibility.focusedElement(of: processIdentifier)
+        guard accessibility.frontmostProcessIdentifier() == processIdentifier,
+            let focusedElement, let now = accessibility.focusedElement(processIdentifier)
         else { return nil }
-        let currentWindow = Accessibility.element(now, kAXWindowAttribute)
+        let currentWindow = accessibility.element(now, kAXWindowAttribute)
         if let window, let currentWindow, !CFEqual(window, currentWindow) { return nil }
         if CFEqual(focusedElement, now) { return now }
-        guard hadUniqueIdentity, let fieldIdentity, let window, let currentWindow, let parent,
-            let currentParent = Accessibility.element(now, kAXParentAttribute),
+        guard let uniqueCapturedIdentity, let window, let currentWindow, let parent,
+            let currentParent = accessibility.element(now, kAXParentAttribute),
             CFEqual(window, currentWindow), CFEqual(parent, currentParent),
-            Accessibility.children(currentParent) != nil
+            let current = accessibility.fieldSnapshot(now).identity, uniqueCapturedIdentity.matchesReplacement(current),
+            let children = accessibility.children(currentParent, 256)
         else { return nil }
-        let current = Accessibility.fieldIdentity(now)
-        guard fieldIdentity.matchesReplacement(current, sameApplication: true, sameWindow: true,
-                                               sameParent: true, uniqueSibling: Accessibility.hasUniqueIdentity(now))
-        else { return nil }
+        var foundFocusedChild = false
+        for child in children {
+            if CFEqual(child, now) {
+                guard !foundFocusedChild else { return nil }
+                foundFocusedChild = true
+            } else {
+                guard let identity = accessibility.fieldSnapshot(child).identity, identity != current else { return nil }
+            }
+        }
         // Attribute reads cross process boundaries. Recheck after the sibling scan before accepting its result.
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier,
-            let latest = Accessibility.focusedElement(of: processIdentifier), CFEqual(now, latest)
+        guard foundFocusedChild,
+            let latestWindow = accessibility.element(now, kAXWindowAttribute), CFEqual(window, latestWindow),
+            let latestParent = accessibility.element(now, kAXParentAttribute), CFEqual(parent, latestParent),
+            accessibility.frontmostProcessIdentifier() == processIdentifier,
+            let latest = accessibility.focusedElement(processIdentifier), CFEqual(now, latest)
         else { return nil }
         return now
     }
@@ -105,41 +130,61 @@ enum Accessibility {
         return element(application, kAXFocusedUIElementAttribute)
     }
 
-    static func children(_ element: AXUIElement) -> [AXUIElement]? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
-            let children = value as? [AXUIElement], children.count <= 256
-        else { return nil }
-        return children
+    static func children(_ element: AXUIElement, maximumCount: Int) -> [AXUIElement]? {
+        let attribute = kAXChildrenAttribute as CFString
+        var count = 0
+        guard AXUIElementGetAttributeValueCount(element, attribute, &count) == .success else { return nil }
+        return childElements(expectedCount: count, maximumCount: maximumCount) { limit in
+            var values: CFArray?
+            guard AXUIElementCopyAttributeValues(element, attribute, 0, limit, &values) == .success else { return nil }
+            return values
+        }
     }
 
-    static func hasUniqueIdentity(_ element: AXUIElement) -> Bool {
-        guard let parent = self.element(element, kAXParentAttribute), let siblings = children(parent) else { return false }
-        let identity = fieldIdentity(element, includeSiblingIndex: false)
-        // Ignore position in the list when rejecting overlapping lookalike siblings.
-        return siblings.filter { fieldIdentity($0, includeSiblingIndex: false) == identity }.count == 1
+    static func childElements(expectedCount: Int, maximumCount: Int = 256, read: (Int) -> CFArray?) -> [AXUIElement]? {
+        // Request one extra item so growth between the count and the read also invalidates the scan.
+        guard expectedCount > 0, expectedCount <= maximumCount, let values = read(expectedCount + 1),
+            CFArrayGetCount(values) == expectedCount else { return nil }
+        let children = values as [AnyObject]
+        guard children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else { return nil }
+        return children.map { $0 as! AXUIElement }
     }
 
-    static func fieldIdentity(_ element: AXUIElement, includeSiblingIndex: Bool = true) -> FocusedFieldIdentity {
-        var positionValue: CFTypeRef?
-        var sizeValue: CFTypeRef?
+    private static let identityAttributes = [
+        kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute, "AXDOMIdentifier", kAXPlaceholderValueAttribute,
+        kAXPositionAttribute, kAXSizeAttribute,
+    ]
+
+    /// A single AX request reads the focused field. Unsupported optional strings are common, but a failed read
+    /// must never make another child appear distinguishable from the focused field.
+    static func fieldSnapshot(_ element: AXUIElement) -> (identity: FocusedFieldIdentity?, isSecure: Bool) {
+        var result: CFArray?
+        if AXUIElementCopyMultipleAttributeValues(element, identityAttributes as CFArray, [], &result) == .success, let result {
+            let snapshot = fieldSnapshot(values: result as [AnyObject])
+            if snapshot.identity != nil || snapshot.isSecure { return snapshot }
+        }
+        return (nil, string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole)
+    }
+
+    static func fieldSnapshot(values: [AnyObject]) -> (identity: FocusedFieldIdentity?, isSecure: Bool) {
+        guard values.count == identityAttributes.count else { return (nil, false) }
+        let isSecure = (values[1] as? String) == kAXSecureTextFieldSubrole
+        for value in values.prefix(5) where !(value is String) && CFGetTypeID(value) != CFNullGetTypeID() {
+            guard CFGetTypeID(value) == AXValueGetTypeID() else { return (nil, isSecure) }
+            var error = AXError.success
+            guard AXValueGetValue(value as! AXValue, .axError, &error), error == .attributeUnsupported || error == .noValue
+            else { return (nil, isSecure) }
+        }
         var position = CGPoint.zero
         var size = CGSize.zero
-        var frame: CGRect?
-        if AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionValue) == .success,
-            AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeValue) == .success,
-            let positionValue, let sizeValue,
-            CFGetTypeID(positionValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID(),
-            AXValueGetValue(positionValue as! AXValue, .cgPoint, &position),
-            AXValueGetValue(sizeValue as! AXValue, .cgSize, &size) {
-            frame = CGRect(origin: position, size: size)
-        }
-        let parent = includeSiblingIndex ? self.element(element, kAXParentAttribute) : nil
-        let siblingIndex = parent.flatMap { children($0) }?.firstIndex { CFEqual($0, element) }
-        return FocusedFieldIdentity(
-            role: string(element, kAXRoleAttribute), subrole: string(element, kAXSubroleAttribute),
-            identifier: string(element, kAXIdentifierAttribute), domIdentifier: string(element, "AXDOMIdentifier"),
-            placeholder: string(element, kAXPlaceholderValueAttribute), frame: frame, siblingIndex: siblingIndex)
+        guard let role = values[0] as? String, !role.isEmpty,
+            CFGetTypeID(values[5]) == AXValueGetTypeID(), CFGetTypeID(values[6]) == AXValueGetTypeID(),
+            AXValueGetValue(values[5] as! AXValue, .cgPoint, &position), AXValueGetValue(values[6] as! AXValue, .cgSize, &size)
+        else { return (nil, isSecure) }
+        return (FocusedFieldIdentity(
+            role: role, subrole: values[1] as? String, identifier: values[2] as? String,
+            domIdentifier: values[3] as? String, placeholder: values[4] as? String,
+            frame: CGRect(origin: position, size: size)), isSecure)
     }
 
     static func describe(_ element: AXUIElement, processIdentifier: pid_t) -> FocusedElementDescription {

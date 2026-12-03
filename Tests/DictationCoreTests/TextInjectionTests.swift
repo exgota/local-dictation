@@ -375,14 +375,11 @@ final class InjectionPlannerTests: XCTestCase {
 final class FocusedFieldIdentityTests: XCTestCase {
     private var composer: FocusedFieldIdentity {
         FocusedFieldIdentity(role: "AXTextArea", subrole: nil, identifier: nil, domIdentifier: "composer",
-                             placeholder: "Message", frame: CGRect(x: 10, y: 500, width: 400, height: 80), siblingIndex: 2)
+                             placeholder: "Message", frame: CGRect(x: 10, y: 500, width: 400, height: 80))
     }
 
-    private func matches(_ current: FocusedFieldIdentity, original: FocusedFieldIdentity? = nil,
-                         sameApplication: Bool = true, sameWindow: Bool = true,
-                         sameParent: Bool = true, uniqueSibling: Bool = true) -> Bool {
-        (original ?? composer).matchesReplacement(current, sameApplication: sameApplication,
-            sameWindow: sameWindow, sameParent: sameParent, uniqueSibling: uniqueSibling)
+    private func matches(_ current: FocusedFieldIdentity, original: FocusedFieldIdentity? = nil) -> Bool {
+        (original ?? composer).matchesReplacement(current)
     }
 
     func testRecreatedComposerMatches() {
@@ -390,12 +387,6 @@ final class FocusedFieldIdentityTests: XCTestCase {
         var unnamedComposer = composer
         unnamedComposer.domIdentifier = nil
         XCTAssertTrue(matches(unnamedComposer, original: unnamedComposer), "A distinctive placeholder also supports contenteditable fields")
-    }
-
-    func testDifferentApplicationWindowOrParentRefused() {
-        XCTAssertFalse(matches(composer, sameApplication: false))
-        XCTAssertFalse(matches(composer, sameWindow: false))
-        XCTAssertFalse(matches(composer, sameParent: false))
     }
 
     func testSearchFieldInSameWindowRefused() {
@@ -408,10 +399,6 @@ final class FocusedFieldIdentityTests: XCTestCase {
         search = composer
         search.placeholder = "Search"
         XCTAssertFalse(matches(search))
-        search = composer
-        search.siblingIndex = 3
-        XCTAssertFalse(matches(search), "Even otherwise identical sibling fields are distinct")
-        XCTAssertFalse(matches(composer, uniqueSibling: false))
     }
 
     func testMissingOrChangedEvidenceRefused() {
@@ -426,9 +413,6 @@ final class FocusedFieldIdentityTests: XCTestCase {
         XCTAssertFalse(matches(current))
         current.placeholder = nil
         XCTAssertFalse(matches(current, original: current), "Geometry alone never establishes identity")
-        current = composer
-        current.siblingIndex = nil
-        XCTAssertFalse(matches(current, original: current))
         current = composer
         current.role = nil
         XCTAssertFalse(matches(current, original: current))

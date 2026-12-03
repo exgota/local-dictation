@@ -2,57 +2,6 @@ import AppKit
 import DictationCore
 import SwiftUI
 
-/// Two widths for every control on the shared edge: one for menus of names, one for short values.
-@MainActor enum SettingsControlWidth {
-    static let behaviors = ["Press to Start and Stop", "Hold to Record", "Hold or Double-Press to Keep Recording"]
-    static let wide: CGFloat = {
-        let button = NSPopUpButton(frame: .zero, pullsDown: false)
-        button.addItems(withTitles: behaviors)
-        button.sizeToFit()
-        return ceil(button.frame.width)
-    }()
-    static let narrow: CGFloat = 150
-}
-
-/// A real NSPopUpButton at an exact width, so equal-width menus render with equal bezels.
-struct SettingsPopUpButton: NSViewRepresentable {
-    let items: [String]
-    @Binding var selection: Int
-    let width: CGFloat
-    var enabled = true
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> NSPopUpButton {
-        let button = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: width, height: 24), pullsDown: false)
-        for item in items {
-            if item == "-" { button.menu?.addItem(.separator()) } else { button.addItem(withTitle: item) }
-        }
-        button.target = context.coordinator
-        button.action = #selector(Coordinator.changed(_:))
-        return button
-    }
-    func updateNSView(_ button: NSPopUpButton, context: Context) {
-        context.coordinator.parent = self
-        let current = button.itemArray.map { $0.isSeparatorItem ? "-" : $0.title }
-        if current != items {
-            button.removeAllItems()
-            for item in items {
-                if item == "-" { button.menu?.addItem(.separator()) } else { button.addItem(withTitle: item) }
-            }
-        }
-        if button.indexOfSelectedItem != selection { button.selectItem(at: selection) }
-        button.isEnabled = enabled
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
-        CGSize(width: width, height: nsView.intrinsicContentSize.height)
-    }
-    @MainActor final class Coordinator: NSObject {
-        var parent: SettingsPopUpButton
-        init(_ parent: SettingsPopUpButton) { self.parent = parent }
-        @objc func changed(_ sender: NSPopUpButton) { parent.selection = sender.indexOfSelectedItem }
-    }
-}
-
 /// The standard add and remove control that sits under a list.
 struct SettingsAddRemoveControl: NSViewRepresentable {
     var removeEnabled: Bool
@@ -102,7 +51,7 @@ struct SettingsShortcutBezel: NSViewRepresentable {
         button.bezelColor = recording ? .controlAccentColor : nil
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
-        CGSize(width: SettingsControlWidth.narrow, height: nsView.intrinsicContentSize.height)
+        CGSize(width: 140, height: nsView.intrinsicContentSize.height)
     }
     @MainActor final class Coordinator: NSObject {
         var parent: SettingsShortcutBezel
@@ -164,7 +113,7 @@ struct SettingsShortcutField: View {
     @State private var monitor: Any?
 
     var body: some View {
-        SettingsShortcutBezel(title: recording ? "Type Shortcut" : (chord?.displayName ?? "Record Shortcut"),
+        SettingsShortcutBezel(title: recording ? "Type shortcut" : (chord?.displayName ?? "Record shortcut"),
                               dimmed: recording || chord == nil, recording: recording) { recording ? stop() : start() }
         .overlay(alignment: .trailing) {
             if chord != nil && !recording {

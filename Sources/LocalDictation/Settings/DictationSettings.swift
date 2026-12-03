@@ -43,6 +43,7 @@ struct DictationConfiguration: Codable, Equatable {
     var computeTarget: EncoderComputeTarget = .neuralEngine
     var profiles = ProfileResolver()
     var vocabularyCorrectionsEnabled = false
+    var textRepair = TextRepairConfiguration()
     var keepsHistory = false
     var transcriptFolder = TranscriptFolderConfiguration()
 
@@ -85,6 +86,11 @@ struct DictationConfiguration: Codable, Equatable {
         computeTarget = value(.computeTarget, defaults.computeTarget)
         profiles = value(.profiles, defaults.profiles)
         vocabularyCorrectionsEnabled = value(.vocabularyCorrectionsEnabled, defaults.vocabularyCorrectionsEnabled)
+        textRepair = value(.textRepair, defaults.textRepair)
+        // An unreadable exclusion list cannot safely be replaced with an empty one.
+        if invalid.contains(CodingKeys.textRepair.rawValue) || invalid.contains(CodingKeys.profiles.rawValue) {
+            textRepair.mode = .off
+        }
         keepsHistory = value(.keepsHistory, defaults.keepsHistory)
         transcriptFolder = value(.transcriptFolder, defaults.transcriptFolder)
         invalidKeys = invalid
@@ -104,6 +110,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(computeTarget, forKey: .computeTarget)
         try container.encode(profiles, forKey: .profiles)
         try container.encode(vocabularyCorrectionsEnabled, forKey: .vocabularyCorrectionsEnabled)
+        try container.encode(textRepair, forKey: .textRepair)
         try container.encode(keepsHistory, forKey: .keepsHistory)
         try container.encode(transcriptFolder, forKey: .transcriptFolder)
     }
@@ -111,7 +118,7 @@ struct DictationConfiguration: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case trigger, triggerMode, repasteChord, pauseChord, maximumRecordingMinutes, inputDeviceIdentifier
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
-        case vocabularyCorrectionsEnabled, keepsHistory, transcriptFolder
+        case vocabularyCorrectionsEnabled, textRepair, keepsHistory, transcriptFolder
     }
 }
 
@@ -131,8 +138,19 @@ enum ApplicationFiles {
 /// The settings the interface binds to, backed by `settings.json`. Changes in the interface are written to the file;
 /// edits to the file by hand are picked up while the app runs.
 @MainActor final class DictationSettings: ObservableObject {
+    let modelCatalogs: CloudModelCatalogStore
+    @Published var failedTranscriptFolder: URL?
+    @Published var pendingUpdateVersion: String?
+
     @Published var configuration: DictationConfiguration {
-        didSet { if configuration != oldValue && !isReloading { save() } }
+        didSet {
+            guard configuration != oldValue else { return }
+            let repair = configuration.textRepair, oldRepair = oldValue.textRepair
+            if repair.mode != oldRepair.mode || repair.endpoint != oldRepair.endpoint { modelCatalogs.reset() }
+            else { modelCatalogs.clearFailures() }
+            if configuration.transcriptFolder != oldValue.transcriptFolder { failedTranscriptFolder = nil }
+            if !isReloading { save() }
+        }
     }
     @Published private(set) var lastFileError: String?
 
@@ -141,7 +159,8 @@ enum ApplicationFiles {
     private var directoryWatcher: DispatchSourceFileSystemObject?
     private var fileWatcher: DispatchSourceFileSystemObject?
 
-    init(fileURL: URL = ApplicationFiles.configurationURL) {
+    init(fileURL: URL = ApplicationFiles.configurationURL, modelCatalogs: CloudModelCatalogStore = .init()) {
+        self.modelCatalogs = modelCatalogs
         self.fileURL = fileURL
         configuration = DictationConfiguration()
         try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -149,11 +168,15 @@ enum ApplicationFiles {
         watchDirectory()
     }
 
-    /// Reads the file without watching it, for command-line use. Returns the defaults when the file is missing or does
-    /// not parse.
+    /// Reads without watching the file. Unreadable privacy settings suspend repair.
     nonisolated static func readConfiguration(fileURL: URL = ApplicationFiles.configurationURL) -> DictationConfiguration {
-        (try? Data(contentsOf: fileURL)).flatMap { try? JSONDecoder().decode(DictationConfiguration.self, from: $0) }
-            ?? DictationConfiguration()
+        do { return try JSONDecoder().decode(DictationConfiguration.self, from: Data(contentsOf: fileURL)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return DictationConfiguration() }
+        catch {
+            var restricted = DictationConfiguration()
+            restricted.textRepair.mode = .off
+            return restricted
+        }
     }
 
     private func save() {
@@ -167,10 +190,10 @@ enum ApplicationFiles {
         }
     }
 
-    /// Reads the file. A file that does not parse is left alone and reported; the running settings stay in effect.
+    /// Reads the file. An unreadable file is left untouched. Suspend repair until its privacy settings can be read.
     func reload() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
         do {
+            let data = try Data(contentsOf: fileURL)
             var loaded = try JSONDecoder().decode(DictationConfiguration.self, from: data)
             let invalid = loaded.invalidKeys
             loaded.invalidKeys = []
@@ -183,7 +206,14 @@ enum ApplicationFiles {
             isReloading = false
             dictationLog.notice("settings reloaded from file")
         } catch {
-            lastFileError = "settings.json could not be read: \(error.localizedDescription)"
+            if configuration.textRepair.mode != .off {
+                var restricted = configuration
+                restricted.textRepair.mode = .off
+                isReloading = true
+                configuration = restricted
+                isReloading = false
+            }
+            lastFileError = "settings.json could not be read."
         }
     }
 

@@ -81,15 +81,25 @@ public struct ProfileResolver: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey { case overrides, defaultProfile }
 
-    /// Lenient, for a hand-edited file. An unknown profile name drops only that override, and a missing or unknown
-    /// default falls back to verbatim, instead of the whole block failing. If `overrides` is not an object whose values
-    /// are all strings, or `defaultProfile` is not a string, that key counts as missing.
+    private struct ApplicationKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    /// Decode each override independently so an unrelated typo cannot remove a protected app.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let rawOverrides = (try? container.decodeIfPresent([String: String].self, forKey: .overrides)) ?? nil
-        overrides = (rawOverrides ?? [:]).compactMapValues(TranscriptProfile.init(rawValue:))
-        let rawDefault = (try? container.decodeIfPresent(String.self, forKey: .defaultProfile)) ?? nil
-        defaultProfile = rawDefault.flatMap(TranscriptProfile.init(rawValue:)) ?? .verbatim
+        overrides = [:]
+        if container.contains(.overrides) {
+            let entries = try container.nestedContainer(keyedBy: ApplicationKey.self, forKey: .overrides)
+            for key in entries.allKeys {
+                overrides[key.stringValue] = try? entries.decode(TranscriptProfile.self, forKey: key)
+            }
+        }
+        defaultProfile = container.contains(.defaultProfile)
+            ? (try? container.decode(TranscriptProfile.self, forKey: .defaultProfile)) ?? .suppressed : .verbatim
     }
 
     public static let builtInProfiles: [String: TranscriptProfile] = {

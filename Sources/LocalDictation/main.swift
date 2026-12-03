@@ -14,7 +14,7 @@ import SwiftUI
     private lazy var model = ModelController(computeTarget: settings.configuration.computeTarget)
     private lazy var controller = DictationController(settings: settings, permissions: permissions, model: model)
     private lazy var context = SettingsContext(settings: settings, permissions: permissions, model: model, controller: controller)
-    private lazy var settingsWindow = SettingsWindowController(context: context, showHistory: { [weak self] in self?.showHistory() })
+    private lazy var settingsWindow = SettingsWindowController(context: context, checkForUpdates: { [weak self] in self?.checkForUpdates() }, showHistory: { [weak self] in self?.showHistory() })
     private lazy var historyWindow = HistoryWindowController(pipeline: controller.pipeline)
     private let onboarding = OnboardingWindowController()
     private var statusItem: NSStatusItem!
@@ -26,7 +26,7 @@ import SwiftUI
     private var appNapActivity: NSObjectProtocol?
     private var commandServer: CommandServer?
     private var updaterController: SPUStandardUpdaterController?
-    private var hasPendingUpdate = false
+    private var hasPendingUpdate: Bool { settings.pendingUpdateVersion != nil }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The main menu exists before any window, including the Move alert, so the menu bar works in every window.
@@ -164,7 +164,7 @@ import SwiftUI
         _ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState
     ) {
         guard !handleShowingUpdate, !hasPendingUpdate else { return }
-        hasPendingUpdate = true
+        settings.pendingUpdateVersion = update.displayVersionString
         if menuIsOpen { menuNeedsUpdate(menu) }
         UserNotifications.postUpdateAvailable(displayVersion: update.displayVersionString)
     }
@@ -178,7 +178,7 @@ import SwiftUI
     }
 
     private func removeUpdateReminders() {
-        hasPendingUpdate = false
+        settings.pendingUpdateVersion = nil
         if menuIsOpen { menuNeedsUpdate(menu) }
         UserNotifications.removeUpdateAvailable()
     }
@@ -271,9 +271,9 @@ if commandLineArguments.first == "--render-park-sequence", commandLineArguments.
     }
     exit(0)
 }
-if commandLineArguments.first == "--render-interface", commandLineArguments.count == 2 {
+if ["--render-interface", "--render-settings"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
     MainActor.assumeIsolated {
-        do { try InterfaceDiagnostics.render(directory: URL(fileURLWithPath: commandLineArguments[1])) }
+        do { try InterfaceDiagnostics.render(directory: URL(fileURLWithPath: commandLineArguments[1]), settingsOnly: commandLineArguments.first == "--render-settings") }
         catch { print("Interface render failed: \(error)"); exit(1) }
     }
     exit(0)

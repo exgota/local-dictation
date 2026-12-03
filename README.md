@@ -3,14 +3,13 @@
 [![Continuous integration](https://github.com/exgota/local-dictation/actions/workflows/continuous-integration.yml/badge.svg)](https://github.com/exgota/local-dictation/actions/workflows/continuous-integration.yml)
 
 Free, open-source dictation for macOS, built for people who prompt AI tools by voice. Press Fn, talk, press Fn again,
-and your words are typed where the cursor is. Speech is recognized on your Mac, with no account. English only.
+and your words are typed where the cursor is. Speech is recognized on your Mac, with no account. The app's text cleanup rules are written for English.
 
 ![The moon indicator while recording](docs/screenshots/hud-listening.png)
 
 ## Install
 
-You need a Mac with Apple silicon, macOS 27 or later, and about 2.5 GB of free space while the speech model installs. It
-takes about 1.3 GB after that.
+You need a Mac with Apple silicon and macOS 27 or later. The speech and voice activity model files take about 633 MB.
 
 1. Download [`Local-Dictation.dmg`](https://github.com/exgota/local-dictation/releases/latest/download/Local-Dictation.dmg),
    open it, and drag Local Dictation onto the Applications folder in the window.
@@ -26,10 +25,11 @@ Setup then walks through four steps, one at a time:
 
 1. **Microphone**, so it can hear you.
 2. **Accessibility**, so it can notice the Fn key and type into other apps.
-3. **The speech model**, a one-time download of about 1.2 GB from
-   [Hugging Face](https://huggingface.co/ConwayResearch/Underdog-Bark-3.0-Pro). The download takes the percentage to
-   80%. Then "Preparing for this Mac" takes it the rest of the way, which takes about a minute. "Ready, 100%" means you
-   can start dictating. If the download stops, choose Try Again.
+3. **The speech model**, a one-time download from
+   [Hugging Face](https://huggingface.co/FluidInference/parakeet-ultra-coreml). The download takes the percentage to
+   80%. Then "Preparing for this Mac" takes it the rest of the way as Core ML loads the model. "Ready, 100%" means you
+   can start dictating. After an upgrade from Bark, the app removes the old model cache once Ultra and voice activity
+   detection have loaded. If the download stops, choose Try Again.
 4. **Try it.** Press Fn, say something, and press Fn again. Your words appear in the setup window.
 
 ![Setup downloading the speech model](docs/screenshots/setup-dark.png)
@@ -58,10 +58,14 @@ before 1.1 cannot check, so install the latest version by hand once.
 - **Cleanup depends on the app.** Most apps get the words as recognized. Slack, Discord, Telegram, WhatsApp and Messages
   get light cleanup: "um" and similar fillers go, "comma" and "new line" become punctuation, sentences are capitalized,
   and "scratch that" deletes the last sentence of the current dictation. Turn on Remove fillers and format text in
-  Settings for the same cleanup in other apps, or set any app under App Exceptions. Terminals and code editors stay
+  Settings for the same cleanup in other apps, or set an app’s style in Text & rules. Terminals and code editors stay
   unformatted, and known password managers receive nothing, unless you change them there.
 - **Corrections** are your own replacement rules for words it keeps getting wrong, for example "cloud code" to Claude
-  Code. Turn on Apply corrections and choose Edit Corrections….
+  Code. In Text & rules, turn on Apply corrections and choose Edit….
+- **Text repair** can fix misheard technical terms after formatting. Local repair uses Apple Intelligence when available.
+  In Models & repair, choose Cloud to use OpenAI, Anthropic, OpenRouter or a custom OpenAI-compatible server.
+  Saving a key loads the provider’s models. A local server can work without a key. Test sends a fixed sample sentence.
+  Hosted providers may charge for requests. To skip all repair in an app, add it to Excluded apps in Privacy & history.
 - **History and text files** are optional and off by default. History shows your dictations with Copy and Add
   Correction. Text files go in the Transcripts folder on your Desktop by default, in a folder for each day, as Markdown,
   a plain-text format.
@@ -74,20 +78,25 @@ before 1.1 cannot check, so install the latest version by hand once.
 
 ## Accuracy and speed
 
-It uses Underdog Bark 3.0 Pro, a Parakeet speech model, running on the Mac with Core ML. In tests of version 1.0.1 on
-one Mac, it measured a 0.8 to 2.1% word error rate on recorded test speech. It transcribes while you speak, so there is
-little to wait for when you stop. [docs/SPEC.md](docs/SPEC.md) has the measurements and how they were taken.
+Parakeet Ultra runs on the Mac with Core ML. The app transcribes while you speak, using a 14.5-second window
+with a two-second overlap. The published 0.8 to 2.1% word error rate was measured on one Mac with the older
+Bark model in version 1.0.1. [docs/SPEC.md](docs/SPEC.md) describes the current model and historical measurements.
 
 ## Privacy
 
-Local Dictation recognizes speech on your Mac and does not upload your audio or text. The app does not save recordings.
+Local Dictation recognizes speech on your Mac. Audio stays on the device and the app does not save recordings.
+With Cloud repair on, your chosen provider receives the dictated text. When Apply corrections is on, it also receives
+your saved canonical spellings and custom terms.
+Password fields, Secure Event Input, known password managers, Do Not Insert apps and apps excluded from repair bypass
+both repair models. Developer ID builds store each provider’s key in the macOS Keychain. Ad-hoc builds store keys in
+owner-only files excluded from backups so a rebuild can still read them. Settings shows where each key was saved.
 Transcripts are saved only if you turn on history (kept in `~/Library/Application Support/LocalDictation/`) or text
 files. Clearing history does not delete text files. Your last dictation stays in memory until a newer one with words
 replaces it or you quit, so you can paste it again. Once text is typed or pasted into another app, that app decides what
 happens to it.
 
-The app goes online only to download the speech and voice activity models from Hugging Face, and to check GitHub for
-updates and download them.
+With Cloud repair off, the app uses the network to download its speech and voice activity models from Hugging Face
+and to check GitHub for app updates and download them.
 
 ## Build from source
 
@@ -107,5 +116,5 @@ releases, tests and benchmarks. [docs/SPEC.md](docs/SPEC.md) covers the architec
 
 ## Licenses
 
-The code is under the [MIT License](LICENSE). Underdog Bark 3.0 Pro and the models it derives from are CC BY 4.0. Silero
+The code is under the [MIT License](LICENSE). Parakeet Ultra and its base model are CC BY 4.0. Silero
 VAD is MIT, FluidAudio is Apache 2.0 and Sparkle is MIT. See [Packaging/NOTICE](Packaging/NOTICE).

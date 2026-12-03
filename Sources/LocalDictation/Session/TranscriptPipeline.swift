@@ -12,13 +12,15 @@ import TranscriptHistory
     }
 
     private let settings: DictationSettings
+    private let vocabularyURL: URL
     private let processor = TranscriptProcessor()
     private var history: TranscriptHistoryStore?
     /// The parsed vocabulary file and the modification date it was read at, so a dictation parses the file only after
     /// it changes.
     private var cachedVocabulary: (modificationDate: Date, corrections: VocabularyCorrections)?
 
-    init(settings: DictationSettings) {
+    init(settings: DictationSettings, vocabularyURL: URL = ApplicationFiles.vocabularyURL) {
+        self.vocabularyURL = vocabularyURL
         self.settings = settings
     }
 
@@ -35,7 +37,7 @@ import TranscriptHistory
 
     /// Loads the vocabulary file, creating it from the seed if it does not exist. Throws if it exists but is unreadable.
     func loadVocabulary() throws -> VocabularyCorrections {
-        let url = ApplicationFiles.vocabularyURL
+        let url = vocabularyURL
         let attributes: [FileAttributeKey: Any]
         do {
             attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -60,6 +62,43 @@ import TranscriptHistory
         return Prepared(profile: profile, finalText: text)
     }
 
+    func repairRequest(for text: String) -> TranscriptRepairRequest {
+        let configuration = settings.configuration
+        guard configuration.vocabularyCorrectionsEnabled else { return .init(text: text, vocabulary: .init()) }
+        return .init(text: text, vocabulary: vocabulary, customTerms: configuration.textRepair.customTerms)
+    }
+
+    func repair(_ prepared: Prepared, target: InsertionTarget, permission: TranscriptRepairPermission,
+                recognizedAt: ContinuousClock.Instant) async -> String {
+        let configuration = settings.configuration
+        let context = TranscriptRepairPermission.context(for: target, configuration: configuration)
+        let currentPermission: @MainActor @Sendable () -> TranscriptRepairPermission = { [settings] in
+            permission.intersection(with: .current(for: target, configuration: settings.configuration))
+        }
+        let allowed = currentPermission()
+        guard allowed != .init(), context.permitsRepair else { return prepared.finalText }
+        let request = repairRequest(for: prepared.finalText)
+        let repair = configuration.textRepair
+        let catalogs = settings.modelCatalogs
+        let cloud: CloudRepairClient? = allowed.cloud.flatMap { destination in
+            guard let model = repair.resolvedModel(catalog: catalogs.models(for: destination.endpoint)) else { return nil }
+            return CloudRepairClient(endpoint: destination.endpoint, modelID: model, secrets: catalogs.secrets, session: catalogs.session,
+                report: { @MainActor [settings] failure in catalogs.record(failure, for: repair, in: settings) },
+                maySend: { @MainActor [settings] in
+                    currentPermission().cloud == destination && (request.glossary.isEmpty || settings.configuration.vocabularyCorrectionsEnabled)
+                })
+        }
+        let local = allowed.local ? FoundationModelsRepairer(mayRepair: { await currentPermission().local }) : nil
+        let coordinator = TranscriptRepairCoordinator { stage, failure in
+            dictationLog.notice("repair stage=\(stage.rawValue) failure=\(failure)")
+        }
+        let result = await coordinator.repair(request, context: context, cloud: cloud, local: local, recognizedAt: recognizedAt)
+        let finalPermission = currentPermission()
+        guard finalPermission != .init(), allowed.cloud == finalPermission.cloud,
+              request.glossary.isEmpty || settings.configuration.vocabularyCorrectionsEnabled else { return prepared.finalText }
+        return result
+    }
+
     /// Appends to the history and the transcript folder when they are turned on. Failures are logged and never block
     /// dictation.
     func record(
@@ -72,8 +111,10 @@ import TranscriptHistory
                 _ = try TranscriptArchive.write(
                     rawText: rawText, finalText: finalText, date: Date(), durationSeconds: durationSeconds,
                     applicationName: applicationName, bundleIdentifier: bundleIdentifier, style: style.rawValue, folder: folder.url)
+                settings.failedTranscriptFolder = nil
             } catch {
-                dictationLog.error("transcript file not written: \(error.localizedDescription)")
+                settings.failedTranscriptFolder = folder.url
+                dictationLog.error("transcript file not written")
             }
         }
         guard settings.configuration.keepsHistory else { return }
@@ -98,7 +139,7 @@ import TranscriptHistory
     /// "Fix this everywhere": adds a mishearing to the vocabulary file and turns corrections on.
     func addCorrection(canonical: String, mishearing: String) throws {
         // Strict load: an unreadable file is reported rather than replaced by the seed plus one entry.
-        try loadVocabulary().adding(canonical: canonical, mishearing: mishearing).save(to: ApplicationFiles.vocabularyURL)
+        try loadVocabulary().adding(canonical: canonical, mishearing: mishearing).save(to: vocabularyURL)
         settings.configuration.vocabularyCorrectionsEnabled = true
     }
 }
