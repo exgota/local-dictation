@@ -51,20 +51,45 @@ final class TranscriptRepairTests: XCTestCase {
 
     func testDeadlinesReleaseDictationEvenWhenTheProviderIgnoresCancellation() async {
         let calls = Calls()
-        // This independent task deliberately ignores cancellation of either repair provider.
-        let blocked = Task { try? await Task.sleep(for: .seconds(2)) }
-        defer { blocked.cancel() }
-        let started = ContinuousClock.now
-        let slow = Repairer { _ in await calls.append("slow"); _ = await blocked.value; return "Too late" }
+        let clock = ManualRepairClock()
+        let stageBudget = Duration.milliseconds(25)
+        let coordinator = TranscriptRepairCoordinator(cloudTimeout: stageBudget, localTimeout: stageBudget)
+        let (releaseEvents, releaseProviders) = AsyncStream<Void>.makeStream()
+        // Cancelling a provider does not cancel this independent task.
+        let blocked = Task { for await _ in releaseEvents {} }
+        func blockedProvider(_ name: String, advancing elapsed: Duration) -> Repairer {
+            Repairer { _ in
+                await calls.append(name)
+                clock.advance(by: elapsed)
+                await blocked.value
+                return "Too late"
+            }
+        }
+        let cloud = blockedProvider("cloud", advancing: stageBudget)
         let local = Repairer { [repaired] _ in await calls.append("local"); return repaired }
-        let coordinator = TranscriptRepairCoordinator(cloudTimeout: .milliseconds(25), localTimeout: .milliseconds(25))
-        let first = await coordinator.repair(request, context: context(), cloud: slow, local: local)
-        let second = await coordinator.repair(request, context: context(), cloud: slow, local: slow)
-        let all = await calls.all()
-        XCTAssertEqual(first, repaired)
-        XCTAssertEqual(second, request.text)
-        XCTAssertEqual(all, ["slow", "local", "slow", "slow"])
-        XCTAssertLessThan(started.duration(to: .now), .seconds(1))
+        let slowLocal = blockedProvider("local", advancing: stageBudget)
+        let delayedCloud = blockedProvider("cloud", advancing: stageBudget + stageBudget)
+
+        let finished = expectation(description: "All repairs return while the slow providers are still blocked")
+        let task = Task { [request, context = context(), repaired] in
+            func repair(cloud: Repairer, local: Repairer) async -> String {
+                await coordinator.repair(request, context: context, cloud: cloud, local: local,
+                                         recognizedAt: clock.now, clock: clock)
+            }
+            let fallback = await repair(cloud: cloud, local: local)
+            XCTAssertEqual(fallback, repaired)
+            let bothTimedOut = await repair(cloud: cloud, local: slowLocal)
+            XCTAssertEqual(bothTimedOut, request.text)
+            let sharedBudgetExpired = await repair(cloud: delayedCloud, local: local)
+            XCTAssertEqual(sharedBudgetExpired, request.text)
+            let order = await calls.all()
+            XCTAssertEqual(order, ["cloud", "local", "cloud", "local", "cloud"])
+            finished.fulfill()
+        }
+        // A watchdog for a hung test. Only explicit advances above expire repair deadlines.
+        await fulfillment(of: [finished], timeout: 10)
+        releaseProviders.finish()
+        await task.value
     }
 
     func testCancellationDuringCloudNeverStartsLocal() async {
@@ -244,5 +269,38 @@ final class TranscriptRepairTests: XCTestCase {
         let candidates = TranscriptRepairCandidates.propose(for: request)
         XCTAssertTrue(candidates.contains { $0.original == "ell kay unit" && $0.replacement == "LKUnit" })
         XCTAssertTrue(candidates.contains { $0.original == "Glacir" && $0.replacement == "Glacier" })
+    }
+}
+
+private final class ManualRepairClock: Clock {
+    typealias Instant = ContinuousClock.Instant
+    private struct State {
+        var now = Instant.now
+        var sleepers: [UUID: (deadline: Instant, signal: AsyncStream<Void>.Continuation)] = [:]
+    }
+    private let state = Mutex(State())
+    var now: Instant { state.withLock { $0.now } }
+    var minimumResolution: Duration { .nanoseconds(1) }
+
+    func advance(by duration: Duration) {
+        state.withLock { state in
+            state.now += duration
+            for sleeper in state.sleepers.values where sleeper.deadline <= state.now { sleeper.signal.finish() }
+        }
+    }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        let id = UUID()
+        let (stream, signal) = AsyncStream<Void>.makeStream()
+        let registered = state.withLock { state in
+            guard state.now < deadline else { return false }
+            state.sleepers[id] = (deadline, signal)
+            return true
+        }
+        if registered {
+            defer { state.withLock { $0.sleepers[id] = nil } }
+            for await _ in stream {}
+        }
+        try Task.checkCancellation()
     }
 }

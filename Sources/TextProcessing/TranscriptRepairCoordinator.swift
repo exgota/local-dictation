@@ -54,17 +54,23 @@ public struct TranscriptRepairCoordinator: Sendable {
     public func repair(_ request: TranscriptRepairRequest, context: TranscriptRepairContext,
                        cloud: (any TranscriptRepairing)?, local: (any TranscriptRepairing)?,
                        recognizedAt: ContinuousClock.Instant = .now) async -> String {
+        await repair(request, context: context, cloud: cloud, local: local, recognizedAt: recognizedAt, clock: ContinuousClock())
+    }
+
+    func repair<C: Clock>(_ request: TranscriptRepairRequest, context: TranscriptRepairContext,
+                          cloud: (any TranscriptRepairing)?, local: (any TranscriptRepairing)?,
+                          recognizedAt: C.Instant, clock: C) async -> String where C.Duration == Duration {
         guard context.permitsRepair, !request.text.isEmpty, cloud != nil || local != nil else { return request.text }
         let chunks = cloud == nil ? [] : Self.chunks(of: request.text)
         guard chunks.count > 1 else {
-            return await repairChunk(request, cloud: cloud, local: local, recognizedAt: recognizedAt)
+            return await repairChunk(request, cloud: cloud, local: local, recognizedAt: recognizedAt, clock: clock)
         }
         var results = chunks.map(\.text)
         await withTaskGroup(of: (Int, String).self) { group in
             var next = 0
             func enqueue(_ index: Int) {
                 let part = TranscriptRepairRequest(text: chunks[index].text, vocabulary: request.vocabulary, customTerms: request.glossary)
-                group.addTask { (index, await repairChunk(part, cloud: cloud, local: local, recognizedAt: recognizedAt)) }
+                group.addTask { (index, await repairChunk(part, cloud: cloud, local: local, recognizedAt: recognizedAt, clock: clock)) }
             }
             // Two finalized pieces can overlap network latency. Preserve order and share one deadline.
             while next < min(2, chunks.count) { enqueue(next); next += 1 }
@@ -102,18 +108,19 @@ public struct TranscriptRepairCoordinator: Sendable {
         return chunks
     }
 
-    private func repairChunk(_ request: TranscriptRepairRequest, cloud: (any TranscriptRepairing)?, local: (any TranscriptRepairing)?,
-                             recognizedAt: ContinuousClock.Instant) async -> String {
+    private func repairChunk<C: Clock>(_ request: TranscriptRepairRequest, cloud: (any TranscriptRepairing)?, local: (any TranscriptRepairing)?,
+                                       recognizedAt: C.Instant, clock: C) async -> String where C.Duration == Duration {
         // Time spent queued behind earlier insertions must not consume the rest of the delivery watchdog.
-        let deadline = recognizedAt + (cloud == nil ? .zero : cloudTimeout) + (local == nil ? .zero : localTimeout)
+        let cloudDeadline = recognizedAt.advanced(by: cloud == nil ? .zero : cloudTimeout)
+        let deadline = cloudDeadline.advanced(by: local == nil ? .zero : localTimeout)
         for (stage, repairer, timeout) in [(Stage.cloud, cloud, cloudTimeout), (.local, local, localTimeout)] {
             guard !Task.isCancelled else { break }
             guard let repairer else { continue }
-            let stageDeadline = stage == .cloud ? recognizedAt + cloudTimeout : deadline
-            let remaining = ContinuousClock.now.duration(to: stageDeadline)
+            let stageDeadline = stage == .cloud ? cloudDeadline : deadline
+            let remaining = clock.now.duration(to: stageDeadline)
             guard remaining > .zero else { continue }
             do {
-                let result = try await Self.withDeadline(min(timeout, remaining)) { try await repairer.repair(request) }
+                let result = try await Self.withDeadline(min(timeout, remaining), clock: clock) { try await repairer.repair(request) }
                 if let reason = TranscriptRepairValidator.rejection(of: result, for: request) {
                     report(stage, .rejected(reason))
                     return request.text
@@ -135,20 +142,26 @@ public struct TranscriptRepairCoordinator: Sendable {
     /// A structured task group would wait for a losing provider that ignored cancellation.
     public static func withDeadline<T: Sendable>(_ duration: Duration,
                                                   operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withDeadline(duration, clock: ContinuousClock(), operation: operation)
+    }
+
+    private static func withDeadline<C: Clock, T: Sendable>(_ duration: Duration, clock: C,
+                                                            operation: @escaping @Sendable () async throws -> T) async throws -> T
+        where C.Duration == Duration {
         try Task.checkCancellation()
         let (stream, continuation) = AsyncThrowingStream<T, Error>.makeStream(bufferingPolicy: .bufferingOldest(1))
-        let deadline = ContinuousClock.now.advanced(by: duration)
+        let deadline = clock.now.advanced(by: duration)
         let worker = Task {
             do {
                 try Task.checkCancellation()
                 let result = try await operation()
-                guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+                guard clock.now < deadline else { throw URLError(.timedOut) }
                 continuation.yield(result)
                 continuation.finish()
             } catch { continuation.finish(throwing: error) }
         }
         let timer = Task {
-            do { try await Task.sleep(until: deadline, tolerance: .zero, clock: .continuous) } catch { return }
+            do { try await clock.sleep(until: deadline, tolerance: .zero) } catch { return }
             continuation.finish(throwing: URLError(.timedOut))
         }
         defer { worker.cancel(); timer.cancel(); continuation.finish() }
