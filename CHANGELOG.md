@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2 (December 3, 2026)
+
+- Parakeet Ultra now recognizes speech on your Mac. On the first launch after upgrading from Bark, setup downloads
+  the new model. Once the app has checked the files and loaded the new model, it removes the old Bark files.
+- Apple Intelligence can fix misheard names and technical terms on your Mac when it’s available. Choose a repair
+  mode in Settings → Models & repair, or choose Off to skip repair.
+- Cloud repair is optional. Your chosen provider receives the dictated text and, when Apply corrections is on,
+  your saved spellings and custom terms. Audio stays on your Mac. Hosted providers may charge for requests.
+  You can exclude individual apps in Privacy & history.
+- Settings now has four tabs. General holds the dictation key and microphone. Models & repair holds the speech model
+  and text repair. Text & rules holds formatting, corrections and per-app rules. Privacy & history holds repair
+  exclusions and the options for saving transcripts.
+
 ## 1.1.2 (November 5, 2026)
 
 - When text cannot be typed, the moon folds into the copy icon in three clean steps: it becomes a page, a second page
