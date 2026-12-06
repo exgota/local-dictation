@@ -96,8 +96,9 @@ import MoonRendering
 
     func resumeListening() { showListening(on: screen ?? NSScreen.screenWithMouse()) }
 
-    func showTranscribing(waitingForResult: Bool = false, polishing: Bool = false) {
-        let label = polishing ? "Polishing…" : waitingForResult ? "Transcribing" : "Recording stopped"
+    func showTranscribing(waitingForResult: Bool = false, polishing: Bool = false, editing: Bool = false) {
+        let label = editing ? "Editing…" : polishing ? "Polishing…" : waitingForResult ? "Transcribing" : "Recording stopped"
+        let polishing = polishing || editing
         isAwaitingResult = waitingForResult
         if animation.state == .listening || animation.state == .silentMicrophone, let bitmap = canvas.currentBitmap {
             smoke = MoonSmoke(bitmap: bitmap)

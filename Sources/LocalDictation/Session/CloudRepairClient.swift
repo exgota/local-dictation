@@ -46,15 +46,25 @@ struct CloudRepairClient: TranscriptRepairing {
     }
 
     private func send(_ request: TranscriptRepairRequest) async throws -> String {
+        let maximumTokens = min(2048, max(256, request.text.split(whereSeparator: \.isWhitespace).count * 3))
+        return try await complete(request.text, instructions: { try Self.instructions(glossary: request.glossary) },
+                                  maximumTokens: maximumTokens, timeout: 3.5)
+    }
+
+    /// Sends `text` with `instructions` to the configured provider and returns its reply, retrying once per
+    /// unsupported option. Consent is checked before the key is read, before each request and after the reply.
+    func complete(_ text: String, instructions makeInstructions: () throws -> String, maximumTokens: Int,
+                  timeout: TimeInterval) async throws -> String {
         try Task.checkCancellation()
         guard await maySend() else { throw CancellationError() }
         let key = try secrets.key(for: endpoint.account)
         guard !modelID.isEmpty else { throw TranscriptRepairFailure.invalidResponse }
         guard provider == .custom || key?.isEmpty == false else { throw TranscriptRepairFailure.missingKey }
-        let instructions = try Self.instructions(glossary: request.glossary)
+        let instructions = try makeInstructions()
         var options = Options()
         while true {
-            let outgoing = try makeRequest(text: request.text, instructions: instructions, key: key, options: options)
+            let outgoing = try makeRequest(text: text, instructions: instructions, key: key, options: options,
+                                           maximumTokens: maximumTokens, timeout: timeout)
             // Keychain access and a compatibility retry can outlive the original consent or focus.
             guard await maySend() else { throw CancellationError() }
             try Task.checkCancellation()
@@ -108,8 +118,8 @@ struct CloudRepairClient: TranscriptRepairing {
             """
     }
 
-    private func makeRequest(text: String, instructions: String, key: String?, options: Options) throws -> URLRequest {
-        let maximumTokens = min(2048, max(256, text.split(whereSeparator: \.isWhitespace).count * 3))
+    private func makeRequest(text: String, instructions: String, key: String?, options: Options, maximumTokens: Int,
+                             timeout: TimeInterval) throws -> URLRequest {
         let path: String
         var body: [String: Any]
         switch provider {
@@ -128,7 +138,7 @@ struct CloudRepairClient: TranscriptRepairing {
             body = ["model": modelID, "messages": [["role": "system", "content": instructions], ["role": "user", "content": text]]]
             if options.tokenLimit { body["max_tokens"] = maximumTokens }
         }
-        var request = endpoint.request(path: path, key: key, timeout: 3.5)
+        var request = endpoint.request(path: path, key: key, timeout: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)

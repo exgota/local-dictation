@@ -27,6 +27,10 @@ public enum HotkeyAction: Equatable, Sendable {
     case escapePressed
     case repasteRequested
     case pauseToggled
+    /// The Edit Mode chord went down: start editing the selection, or finish the instruction being recorded.
+    case editRequested
+    /// The Edit Mode chord was released after being held at least `editHoldDuration`, so the press was a hold.
+    case editHoldEnded
     /// The caller feeds `.deadlineElapsed` at or after this time.
     case scheduleDeadline(TimeInterval)
 }
@@ -39,16 +43,19 @@ public struct HotkeyConfiguration: Equatable, Sendable {
     /// A second ordinary key that acts exactly like the trigger, so that a mouse button mapped to that key in the mouse's
     /// own software starts and stops dictation too.
     public var additionalTrigger: KeyChord?
+    /// Starts Edit Mode, which rewrites the selected text by a spoken instruction. Nil when unassigned.
+    public var editChord: KeyChord?
 
     public init(
         trigger: TriggerKey, mode: TriggerMode, repasteChord: KeyChord?, pauseChord: KeyChord?,
-        additionalTrigger: KeyChord? = nil
+        additionalTrigger: KeyChord? = nil, editChord: KeyChord? = nil
     ) {
         self.trigger = trigger
         self.mode = mode
         self.repasteChord = repasteChord
         self.pauseChord = pauseChord
         self.additionalTrigger = additionalTrigger
+        self.editChord = editChord
     }
 }
 
@@ -62,6 +69,8 @@ public struct HotkeyStateMachine: Sendable {
     public static let tapDuration: TimeInterval = 0.3
     /// Longest gap between the two taps of a double tap.
     public static let doubleTapInterval: TimeInterval = 0.35
+    /// Shortest press of the Edit Mode chord that counts as a hold, so its release finishes the instruction.
+    public static let editHoldDuration: TimeInterval = 0.5
 
     public var configuration: HotkeyConfiguration {
         didSet {
@@ -97,6 +106,8 @@ public struct HotkeyStateMachine: Sendable {
     private var pressedModifiers: Set<UInt16> = []
     private var triggerPress: TriggerPress = .released
     private var session: Session = .idle
+    /// When the Edit Mode chord went down, while it is held.
+    private var editPressStart: TimeInterval?
 
     public init(configuration: HotkeyConfiguration) {
         self.configuration = configuration
@@ -120,6 +131,10 @@ public struct HotkeyStateMachine: Sendable {
         case .keyDown(let keyCode, let flags, let isRepeat, let time):
             return handleKeyDown(keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: time)
         case .keyUp(let keyCode, _, let time):
+            if let start = editPressStart, keyCode == configuration.editChord?.keyCode {
+                editPressStart = nil
+                return !isPaused && time - start >= Self.editHoldDuration ? [.editHoldEnded] : []
+            }
             guard triggerChord(forKeyCode: keyCode) != nil, triggerPress.isDown else { return [] }
             return release(time: time)
         case .deadlineElapsed(let time):
@@ -162,6 +177,9 @@ public struct HotkeyStateMachine: Sendable {
             actions.append(.pauseToggled)
         } else if !isPaused && configuration.repasteChord?.matches(keyCode: keyCode, flags: flags) == true {
             actions.append(.repasteRequested)
+        } else if !isPaused && configuration.editChord?.matches(keyCode: keyCode, flags: flags) == true {
+            editPressStart = time
+            actions.append(.editRequested)
         }
         return actions
     }

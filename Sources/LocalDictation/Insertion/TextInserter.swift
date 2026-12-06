@@ -274,6 +274,20 @@ enum Accessibility {
         return await InjectionChain.run(prefixedForInsertionPoint(text, in: element), decision: decision, injector: inserter)
     }
 
+    /// Replaces the target's current selection with `text` by paste only, so the application records one change that its
+    /// own Undo reverts. No separating space is added. The caller has already checked that the selection is unchanged.
+    static func replaceSelection(_ text: String, in target: InsertionTarget, onLanded: @escaping @MainActor () -> Void = {})
+        async -> InjectionOutcome
+    {
+        guard !Task.isCancelled else { return .cancelled }
+        guard !target.wasSecure, target.setupTextTarget == nil else { return .refusedSecureField }
+        guard let element = target.resolvedFocusedElement() else { return .targetChanged }
+        guard !Accessibility.describe(element, processIdentifier: target.processIdentifier).isSecure else { return .refusedSecureField }
+        let inserter = TextInserter(target: target, element: element, clipboardChangeCount: NSPasteboard.general.changeCount,
+                                    onLanded: onLanded)
+        return await InjectionChain.run(text, decision: .paste, injector: inserter)
+    }
+
     /// Applications whose fields accepted an Accessibility insertion and read back unchanged during this session.
     private static var applicationsIgnoringAccessibilityInsertion: Set<String> = []
 

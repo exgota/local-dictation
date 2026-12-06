@@ -81,8 +81,8 @@ public final class TappedKeyEventQueue: @unchecked Sendable {
 /// key-downs it swallowed.
 ///
 /// The tap swallows these key-downs: the trigger key when it is an ordinary key (a modifier-only trigger has no chord),
-/// the additional trigger key, the re-paste chord, the pause chord, and Escape while a dictation is active. While paused, the trigger keys and the
-/// re-paste chord pass through. The tap also swallows the autorepeats and the key-up of every key-down it swallowed.
+/// the additional trigger key, the re-paste chord, the pause chord, the Edit Mode chord, and Escape while a dictation is active. While paused, the
+/// trigger keys, the re-paste chord and the Edit Mode chord pass through. The tap also swallows the autorepeats and the key-up of every key-down it swallowed.
 /// Modifier changes always pass through.
 public final class EventTapSharedState: Sendable {
     private static let activeBit: UInt64 = 1 << 0
@@ -94,6 +94,7 @@ public final class EventTapSharedState: Sendable {
     private let additionalTriggerChord = Atomic<UInt64>(0)
     private let repasteChord = Atomic<UInt64>(0)
     private let pauseChord = Atomic<UInt64>(0)
+    private let editChord = Atomic<UInt64>(0)
     /// One bit per virtual key code, 0 to 63 in the low word and 64 to 127 in the high word. A set bit means the tap
     /// swallowed the key-down, so it must swallow the key-up too.
     private let swallowedKeysLow = Atomic<UInt64>(0)
@@ -108,6 +109,7 @@ public final class EventTapSharedState: Sendable {
         additionalTriggerChord.store(configuration.additionalTrigger?.packed ?? 0, ordering: .releasing)
         repasteChord.store(configuration.repasteChord?.packed ?? 0, ordering: .releasing)
         pauseChord.store(configuration.pauseChord?.packed ?? 0, ordering: .releasing)
+        editChord.store(configuration.editChord?.packed ?? 0, ordering: .releasing)
     }
 
     public func publish(dictationActive: Bool, paused: Bool, suspended: Bool = false) {
@@ -129,6 +131,7 @@ public final class EventTapSharedState: Sendable {
                 (!paused && matchesTrigger(event))
                 || (event.keyCode == VirtualKey.escape && current & Self.activeBit != 0)
                 || (!paused && matches(repasteChord, event))
+                || (!paused && matches(editChord, event))
                 || matches(pauseChord, event)
             if swallow { setSwallowed(event.keyCode, true) }
             return swallow
