@@ -41,8 +41,9 @@ public struct CorrectionCandidate: Equatable, Sendable {
     public var mishearing: String
     public var canonical: String
     public var evidence: Evidence
-    /// True when one observation is not enough: the replacement does not sound like the original, or both sides are
-    /// made only of ordinary dictionary words and the edit could be a rewording.
+    /// True when one observation is not enough: the replacement does not sound like the original, or the original is
+    /// made of real words that the user may also mean. Such a rule waits for a second observation, and is dropped if
+    /// the user leaves the original standing in the meantime.
     public var needsExtraConfirmation: Bool
     /// False when the replacement started a sentence, where a capital letter is not evidence of a proper noun.
     public var hasReliableCapitalization: Bool
@@ -67,7 +68,7 @@ public enum CorrectionRejection: String, Error, Equatable, Sendable {
     case tooShort
     /// No unchanged word touches the replacement.
     case noContext
-    /// A web address, an e-mail address or a file path.
+    /// A web address, an e-mail address, a file path, a handle or a name written with underscores.
     case identifier
     /// A number, an amount of money, a percentage or a number word changed.
     case quantity
@@ -114,8 +115,11 @@ public struct CorrectionFinding: Equatable, Sendable {
 public enum CorrectionExtractor {
     /// The most words on either side of one replacement.
     public static let maximumWords = 3
-    /// More replacements and deletions than this in one edit make it a rewrite, and nothing is learned from it.
+    /// More replacements and deletions than this in one short edit make it a rewrite, and nothing is learned from it.
     public static let maximumChanges = 3
+    /// A longer passage may hold one more replacement or deletion for each this many words: fixing four names in a
+    /// long dictation is not a rewrite.
+    public static let wordsPerChange = 10
     static let maximumPhraseLength = 48
     static let maximumTextWords = 2048
 
@@ -146,7 +150,7 @@ public enum CorrectionExtractor {
         // Words typed around the passage are not a rewrite. Deleted and replaced words are.
         let changes = hunks.filter { !$0.old.isEmpty }
         let removedWords = changes.reduce(0) { $0 + $1.old.count }
-        guard changes.count <= maximumChanges, removedWords * 2 <= max(old.count, 6) else { return [] }
+        guard changes.count <= max(maximumChanges, old.count / wordsPerChange), removedWords * 2 <= max(old.count, 6) else { return [] }
         return changes.compactMap { hunk in
             guard !hunk.new.isEmpty, hunk.old.count <= maximumWords, hunk.new.count <= maximumWords,
                   hunk.old.dropFirst().allSatisfy({ !old[$0].followsBreak }),
@@ -201,13 +205,29 @@ public enum CorrectionExtractor {
         guard oldLetters.count >= 2, newLetters.count >= 2, oldLetters.contains(where: \.isLetter),
               newLetters.contains(where: \.isLetter) else { return .failure(.tooShort) }
 
+        // Words that only changed capitals say nothing about the rest. When what remains is articles and pronouns,
+        // as in "a gold" to "the Gold", the edit is a grammar fix.
+        var changedOld = old[...], changedNew = new[...]
+        func isSameWord(_ first: String, _ second: String) -> Bool { PhoneticSimilarity.letters(first) == PhoneticSimilarity.letters(second) }
+        while let first = changedOld.first, let second = changedNew.first, isSameWord(first, second) {
+            changedOld.removeFirst()
+            changedNew.removeFirst()
+        }
+        while let first = changedOld.last, let second = changedNew.last, isSameWord(first, second) {
+            changedOld.removeLast()
+            changedNew.removeLast()
+        }
+        if !(changedOld.isEmpty && changedNew.isEmpty), (changedOld + changedNew).allSatisfy(WordLexicon.isFunctionWord) {
+            return .failure(.functionWord)
+        }
+
         let evidence: CorrectionCandidate.Evidence
         if oldLetters == newLetters {
             let apostrophes: Set<Character> = ["'", "’", "‘", "\"", "“", "”", "`"]
-            if oldPhrase.filter({ !apostrophes.contains($0) }) == newPhrase.filter({ !apostrophes.contains($0) }) {
-                return .failure(.punctuationOnly)
-            }
-            if old.count == new.count, zip(old, new).allSatisfy({ $0.dropFirst() == $1.dropFirst() }) {
+            func withoutApostrophes(_ text: String) -> String { text.filter { !apostrophes.contains($0) } }
+            if withoutApostrophes(oldPhrase) == withoutApostrophes(newPhrase) { return .failure(.punctuationOnly) }
+            if old.count == new.count,
+               zip(old, new).allSatisfy({ withoutApostrophes($0).dropFirst() == withoutApostrophes($1).dropFirst() }) {
                 return .failure(.capitalizationOnly)
             }
             guard !new.allSatisfy(WordLexicon.isFunctionWord) else { return .failure(.functionWord) }
@@ -221,11 +241,26 @@ public enum CorrectionExtractor {
             guard min(oldLetters.count, newLetters.count) * 3 >= max(oldLetters.count, newLetters.count) else {
                 return .failure(.disproportionate)
             }
+            // "github.com" to "gitlab.com" and "main.swift" to "app.swift" name another thing. "node js" to "Node.js"
+            // above only respells the same letters.
+            guard !(old + new).contains(where: hasInnerPeriod) else { return .failure(.identifier) }
             evidence = PhoneticSimilarity.soundsAlike(oldPhrase, newPhrase) ? .soundsAlike : .unrelatedSound
         }
-        // Ordinary words on both sides are a rewording or a grammar fix more often than a mishearing.
-        let isOrdinaryExchange = old.allSatisfy(lexicon.isOrdinaryWord) && new.allSatisfy(lexicon.isOrdinaryWord)
-        if evidence == .unrelatedSound, isOrdinaryExchange { return .failure(.rewording) }
+        // Plain words on both sides that do not sound alike are a rewording or a grammar fix, not a mishearing.
+        // A hyphenated compound counts by its parts, so "on-call" is as plain as "on call".
+        func parts(_ word: String) -> [String] { word.split(separator: "-").map(String.init) }
+        func isRealWord(_ word: String) -> Bool { parts(word).allSatisfy(lexicon.isKnownWord) }
+        func isPlainWord(_ word: String) -> Bool { word == word.lowercased() && isRealWord(word) }
+        if evidence == .unrelatedSound, old.allSatisfy(isPlainWord), new.allSatisfy(isPlainWord) { return .failure(.rewording) }
+        // The recognizer wrote real words. The user may mean those words another time, so one fix is not proof. A
+        // respelling into a name or a term is the exception: "git hub" is not what anyone means by "GitHub".
+        let isMadeOfRealWords = old.allSatisfy(isRealWord)
+        let needsExtraConfirmation: Bool
+        switch evidence {
+        case .respelling: needsExtraConfirmation = isMadeOfRealWords && new.allSatisfy(isPlainWord)
+        case .soundsAlike: needsExtraConfirmation = isMadeOfRealWords
+        case .unrelatedSound: needsExtraConfirmation = true
+        }
 
         var mishearing = oldPhrase, canonical = newPhrase
         // A rule that rewrites one ordinary word everywhere is too broad. Tie it to the content word beside it.
@@ -242,7 +277,7 @@ public enum CorrectionExtractor {
         }
         return .success(CorrectionCandidate(
             mishearing: mishearing, canonical: canonical, evidence: evidence,
-            needsExtraConfirmation: evidence == .unrelatedSound || isOrdinaryExchange,
+            needsExtraConfirmation: needsExtraConfirmation,
             hasReliableCapitalization: !substitution.beginsSentence))
     }
 
@@ -336,7 +371,16 @@ public enum CorrectionExtractor {
     // MARK: Guards
 
     private static func isIdentifier(_ word: String) -> Bool {
-        word.count > 32 || word.contains("/") || word.contains("\\") || word.dropFirst().contains("@")
+        word.count > 32 || word.contains("/") || word.contains("\\") || word.contains("@") || word.contains("_")
+    }
+
+    /// A period with a letter or digit on both sides, as in a domain or a file name.
+    private static func hasInnerPeriod(_ word: String) -> Bool {
+        let characters = Array(word)
+        return characters.indices.contains { index in
+            characters[index] == "." && index > 0 && index + 1 < characters.count
+                && isWordCharacter(characters[index - 1]) && isWordCharacter(characters[index + 1])
+        }
     }
 
     private static func isAnchor(_ word: String) -> Bool {

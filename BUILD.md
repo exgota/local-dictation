@@ -218,6 +218,41 @@ ULTRA="$MODELS/95eaa59a39d4394f047a4dc5cce480388a60d1b6"
   Tests/fixtures/synthetic/06-quiet-long.wav Tests/fixtures/memory/long-15min.wav
 ```
 
+### Correction learning
+
+`swift test --filter CorrectionTrapTests` runs the edits that must never become a correction and prints how many of
+each kind were refused.
+
+The live check drives real applications with synthetic key presses. It needs Accessibility, Input Monitoring and
+event posting for the process that starts it, TextEdit, and for the other surfaces Google Chrome and an Electron
+distribution. It builds a bundle with its own identifier and never touches the installed app or its settings. It types
+into windows it opens itself: a TextEdit document, a Chrome window with a profile of its own, and an Electron window.
+
+```sh
+Tests/EndToEnd/build_learning_test_application.sh /tmp/learning-test
+swiftc -O Tests/EndToEnd/post_keyboard_events.swift -o Tests/EndToEnd/post_keyboard_events
+npm install --prefix /tmp/learning-test/electron electron
+Tests/EndToEnd/run_correction_learning.py \
+  --diagnostic "/tmp/learning-test/Local Dictation Learning Test.app/Contents/MacOS/LocalDictation" \
+  --keys Tests/EndToEnd/post_keyboard_events --work /tmp/learning-test/work \
+  --electron /tmp/learning-test/electron/node_modules/electron/dist/Electron.app
+```
+
+`--surfaces textedit,chrome,electron` and `--scenarios NAME,…` narrow the run. The TextEdit surface waits a full
+minute once, for the observation window to close.
+
+The benchmark replays recognizer output against references that a person wrote. Each line of its input is
+`{"clip_id", "slice", "system", "fold", "hypothesis", "reference", "terms"}`. It prints fixes, harm and the references
+that the learned rules would change, for four simulated users and for a learner without guards. The repository holds
+no recordings or transcripts, so you supply the file.
+
+```sh
+swift build -c release --product CorrectionLearningBenchmark
+.build/release/CorrectionLearningBenchmark PAIRS.jsonl --fold heldout --report report.json
+```
+
+`--word-list` measures the fallback without the spell checker, and `--confirmations N` another setting.
+
 ## Automatic updates and releases
 
 Sparkle 2.10.1 is pinned in `Package.swift`. The app carries the `com.apple.security.cs.disable-library-validation`

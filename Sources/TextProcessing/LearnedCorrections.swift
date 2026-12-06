@@ -53,11 +53,14 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
         public var activated = 0
         public var proposed = 0
         public var retired = 0
+        /// Proposals dropped because the user left their mishearing standing.
+        public var declined = 0
 
-        public init(activated: Int = 0, proposed: Int = 0, retired: Int = 0) {
+        public init(activated: Int = 0, proposed: Int = 0, retired: Int = 0, declined: Int = 0) {
             self.activated = activated
             self.proposed = proposed
             self.retired = retired
+            self.declined = declined
         }
     }
 
@@ -106,9 +109,14 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
     /// A replacement that exactly undoes an applied entry retires that entry: the rule produced text the user did not
     /// want. Every other candidate counts once, however often it occurs in the edit. A candidate is skipped when the
     /// vocabulary already covers it or when it would contradict a vocabulary entry or an applied entry.
+    ///
+    /// `keptText` is the dictated passage as the user left it, after they had the chance to correct it. A proposal
+    /// whose mishearing still stands there is dropped: the user means those words at least some of the time, so a
+    /// rule that replaces them everywhere would be wrong.
     public mutating func record(
-        _ findings: [CorrectionFinding], confirmationsRequired threshold: Int, vocabulary: VocabularyCorrections = .init(),
-        applicationName: String? = nil, applicationBundleIdentifier: String? = nil, at date: Date = Date()
+        _ findings: [CorrectionFinding], keptText: String? = nil, confirmationsRequired threshold: Int,
+        vocabulary: VocabularyCorrections = .init(), applicationName: String? = nil,
+        applicationBundleIdentifier: String? = nil, at date: Date = Date()
     ) -> Summary {
         var summary = Summary()
         // Whole seconds, which is what the file keeps.
@@ -150,6 +158,14 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
             } else {
                 summary.proposed += 1
             }
+        }
+        if let keptText {
+            let kept = " " + CorrectionExtractor.words(in: keptText, beginsField: false).map { Self.key($0.text) }.joined(separator: " ") + " "
+            let before = corrections.count
+            corrections.removeAll { entry in
+                !entry.isActive && !counted.contains(entry.id) && kept.contains(" " + Self.key(entry.mishearing) + " ")
+            }
+            summary.declined = before - corrections.count
         }
         removeProposalsBeyondCapacity()
         return summary

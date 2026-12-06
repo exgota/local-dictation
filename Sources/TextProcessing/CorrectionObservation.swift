@@ -85,6 +85,15 @@ public struct CorrectionObservation: Sendable {
         public let ending: Ending
         /// Nil when the passage is unchanged or the change cannot be trusted.
         public let edit: ObservedEdit?
+        /// The passage as the user left it, when that is known to be their finished text: after a trusted edit, or
+        /// unchanged when they sent it or let the whole window pass. Nil when they may still have meant to correct it.
+        public let keptPassage: String?
+
+        public init(ending: Ending, edit: ObservedEdit?, keptPassage: String? = nil) {
+            self.ending = ending
+            self.edit = edit
+            self.keptPassage = keptPassage
+        }
     }
 
     private struct Passage: Sendable {
@@ -186,29 +195,34 @@ public struct CorrectionObservation: Sendable {
     private mutating func finish(_ ending: Ending, at time: TimeInterval) -> Conclusion {
         var ending = ending
         var edit: ObservedEdit?
-        if let passage, let state, state.edited != passage.original {
-            // The user acted on the text as it stood, so every key press must have had time to show in the reading.
-            let showsEveryKey = lastEditKey.map { $0 <= state.lastSeen - limits.keystrokeLatency } ?? true
+        var keptPassage: String?
+        if let passage, let state {
+            if ending == .fieldLost, let commit = lastCommitKey, let lost = unrecognizedSince, commit >= lastEditKey ?? commit,
+               commit <= lost, lost - commit <= limits.commitInterval {
+                ending = .committed
+            }
             let isFinished: Bool
             switch ending {
             case .dictationStarted, .committed:
-                isFinished = showsEveryKey
-            case .fieldLost:
-                if let commit = lastCommitKey, let lost = unrecognizedSince, commit >= lastEditKey ?? commit, commit <= lost,
-                   lost - commit <= limits.commitInterval {
-                    ending = .committed
-                    isFinished = showsEveryKey
-                } else {
-                    isFinished = state.hasSettled
-                }
-            case .focusMoved, .windowExpired:
+                // The user acted on the text as it stood, so every key press must have had time to show in the reading.
+                isFinished = lastEditKey.map { $0 <= state.lastSeen - limits.keystrokeLatency } ?? true
+            case .fieldLost, .focusMoved, .windowExpired:
                 isFinished = state.hasSettled
             case .passageNotFound:
                 isFinished = false
             }
-            if isFinished { edit = Self.edit(passage: passage, edited: state.edited, contextLength: limits.contextLength) }
+            if state.edited != passage.original {
+                if isFinished {
+                    edit = Self.edit(passage: passage, edited: state.edited, contextLength: limits.contextLength)
+                    keptPassage = state.edited
+                }
+            } else if isFinished, ending == .committed || ending == .windowExpired {
+                // Sending the text, or leaving it for the whole window, is a decision to keep it. Dictating again,
+                // or moving away, is not: the user may come back to it.
+                keptPassage = passage.original
+            }
         }
-        let result = Conclusion(ending: ending, edit: edit)
+        let result = Conclusion(ending: ending, edit: edit, keptPassage: keptPassage)
         conclusion = result
         return result
     }

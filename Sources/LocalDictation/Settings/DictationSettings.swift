@@ -29,7 +29,7 @@ struct CorrectionLearningConfiguration: Codable, Equatable {
     /// Off until turned on, because learning reads the dictated field for a minute after each dictation.
     var isEnabled = false
     /// How many times the user must make the same correction before it is applied. A correction that does not sound
-    /// like the original, or that exchanges ordinary words, needs one more.
+    /// like the original, or whose mishearing is made of real words, needs one more.
     var confirmationsRequired = 1
 
     static let confirmationChoices = 1...3

@@ -51,7 +51,7 @@ Silero is the VAD model and Parakeet Ultra is the speech model.
 |---|---|---|
 | `DictationCore` | Pure logic with no AppKit dependency, unit tested | `HotkeyStateMachine.swift`, `EventTapSharedState.swift`, `TextInjection.swift`, `ClipboardPasteTransaction.swift`, `MicrophoneSilenceMonitor.swift`, `SpeechWindowBuffer.swift`, `TranscriptOverlapMerger.swift` |
 | `DictationEngine` | Model download, validation, local loading, transcription, VAD, streaming | `ModelManifest.swift`, `ModelStore.swift`, `SpeechTranscriber.swift`, `StreamingTranscription.swift` |
-| `TextProcessing` | Deterministic text cleanup and per-app profiles | `TranscriptProcessor.swift`, `VocabularyCorrections.swift`, `TranscriptProfile.swift`, `CorrectionObservation.swift`, `CorrectionExtractor.swift`, `LearnedCorrections.swift` |
+| `TextProcessing` | Deterministic text cleanup and per-app profiles | `TranscriptProcessor.swift`, `VocabularyCorrections.swift`, `TranscriptProfile.swift`, `CorrectionObservation.swift`, `CorrectionExtractor.swift`, `LearnedCorrections.swift`, `WordLexicon.swift` |
 | `TranscriptHistory` | SQLite history | `TranscriptHistoryStore.swift` |
 | `MoonRendering` | Shared Metal drawing, surface maps, native canvas and deterministic offscreen captures | `MoonRenderer.swift`, `MoonCanvasView.swift`, `Moon.metal` |
 | `LocalDictation` | The app: controller, event tap, audio capture, text insertion, interface | `Session/DictationController.swift`, `Hotkeys/HotkeyEventTap.swift`, `Recording/AudioRecorder.swift`, `Insertion/TextInserter.swift`, `Learning/CorrectionObserver.swift`, `Settings/SettingsWindow.swift`, `Display/HeadsUpDisplay.swift` |
@@ -294,7 +294,9 @@ how an observation ended and how many corrections it produced. It never records 
 field's length and selection once a second and 0.2 s after the last key press, and copies the text only when one of them
 moved or a key was pressed. Each of these calls waits at most 0.2 s for the other application, and an application that
 stops answering ends the observation within about a second. When the observation
-ends, the timers are invalidated and nothing is scheduled, so an idle app does no work for this feature. Key presses
+ends, the timers are invalidated and nothing is scheduled, so an idle app does no work for this feature. Measured in
+TextEdit, Chrome and Electron, the process used 0.13 % of one core while it followed a field and 0.01 % afterwards.
+Key presses
 come from the events the hotkey tap already forwards to the main thread. The tap callback is unchanged. Pressing the
 trigger stops the timers at once and takes the last reading on the next turn of the main run loop, so starting a
 recording never waits on another application.
@@ -324,11 +326,17 @@ ignored, which covers web views that report an empty value while they redraw.
 A correction that has stood for a second stays valid when the user later edits another part of the field. A fix typed
 less than about 0.2 s before Return is not learned, because no reading shows it.
 
+An observation also reports the passage the user kept, when that is known to be their finished text: after an edit
+that is reported, or unchanged when they sent it or left it for the whole window. Dictating again, moving focus away
+and a field that vanished without a Return are not decisions to keep the text, and report nothing. The kept passage
+withdraws proposals, as described under Storage.
+
 **What counts as a correction.** `CorrectionExtractor` compares the passage before and after, word by word, with
 surrounding punctuation removed. It considers only replacements of one to three words by one to three words that touch
 an unchanged word and do not cross clause punctuation or a line break. Words typed after the passage are ignored.
-Deleted words yield nothing. An edit with more than three replaced or deleted runs, or one that removes more than half
-of the words, is a rewrite and yields nothing. Each replacement must then pass every guard:
+Deleted words yield nothing. An edit with more than three replaced or deleted runs is a rewrite and yields nothing, and
+so is one that removes more than half of the words. A long passage may hold one run for every ten words, so four names
+fixed in a 60-word dictation are four corrections. Each replacement must then pass every guard:
 
 | Refused | Example |
 |---|---|
@@ -336,24 +344,34 @@ of the words, is a rewrite and yields nothing. Each replacement must then pass e
 | Weekdays, months and times of day that differ | “Monday” to “Tuesday” |
 | Negation added or removed | “can” to “can't”, “now” to “not” |
 | Opposites: a listed pair, a negating prefix, or opposed prefixes or suffixes on one stem | “online” to “offline”, “internal” to “external”, “able” to “unable” |
-| Function words on either side | “in” to “on” |
+| Function words on either side, also beside a word that only changed capitals | “in” to “on”, “a gold” to “the Gold” |
 | A grammatical ending, apostrophes or quotation marks, or the case of a first letter | “test” to “tests”, “lets” to “let's” |
 | The replacement is the beginning of the original, as while a word is being deleted | “codec” to “cod” |
-| Web addresses, e-mail addresses and paths | “docs/read me” |
+| Web addresses, e-mail addresses, paths, handles and names with underscores | “docs/read me”, “@alice” to “@alicia” |
+| A domain or file name changed into another | “github.com” to “gitlab.com”, “main.swift” to “app.swift” |
 | Fewer than two letters, or one side over three times as long as the other | “x” to “y” |
 | No unchanged word beside it, as when the whole field was retyped | |
 
-**How much evidence is needed.** A word is ordinary when it is written in lowercase letters and is found, itself or as a
-regular inflection, in `/usr/share/dict/words`, which is mapped and never loaded. Two phrases sound alike when their
-letters are at least 70 % similar by edit distance, or their consonant sounds are at least 66 % similar.
+**How much evidence is needed.** `WordLexicon` answers two questions. A word is everyday when it is written in
+lowercase letters and is found, itself or as a regular inflection, in `/usr/share/dict/words`, which is mapped and
+never loaded. A word is real when it is everyday in any capitals or when the system spell checker (`NSSpellChecker`,
+English) accepts it as written. The word list dates from 1934, so “email”, “online” and “codec” are real words that
+are not everyday words. Without a spell checker every word counts as real, which is the cautious answer. Two phrases
+sound alike when their letters are at least 70 % similar by edit distance, or their consonant sounds are at least 66 %
+similar. A plain word is a real word written in lowercase, and a hyphenated compound counts by its parts.
 
 | Replacement | Example | Observations needed |
 |---|---|---|
-| Same letters with other spacing, capitals or punctuation | “work tree” to “worktree” | `confirmationsRequired` |
-| Sounds alike, and one side holds a name, an acronym or a term outside the dictionary | “codec” to “codex”, “DVB” to “dev VM” | `confirmationsRequired` |
-| Sounds alike, ordinary words on both sides | “velvet tray” to “velvet trace” | one more |
-| Does not sound alike, and one side is outside the dictionary | | one more |
-| Does not sound alike, ordinary words on both sides | “meet” to “talk” | never: it is a rewording |
+| Same letters with other spacing, capitals or punctuation, into a name or a term | “git hub” to “GitHub” | `confirmationsRequired` |
+| Same letters, real words into plain words | “on call” to “on-call” | one more |
+| Sounds alike, and the recognizer wrote a spelling that is not a real word | “Toshiva” to “Toshiba”, “kodex” to “Codex” | `confirmationsRequired` |
+| Sounds alike, and the recognizer wrote real words | “codec” to “codex”, “email” to “Gmail”, “velvet tray” to “velvet trace” | one more |
+| Does not sound alike, and one side is not plain words | | one more |
+| Does not sound alike, plain words on both sides | “meet” to “talk” | never: it is a rewording |
+
+The rule behind the table: when the recognizer wrote real words, the user may mean those words another time, so one
+fix is not proof. Replaying recognizer output against human references showed the cost of ignoring this. One fix of
+“email” to “Gmail” taught a rule that then rewrote every correct “email”.
 
 A single ordinary word is never learned alone, because the rule would rewrite it everywhere. It is learned together
 with the content word beside it, so “tray” to “trace” after “velvet” becomes “velvet tray” to “velvet trace”. With
@@ -372,6 +390,8 @@ wrote, is never overwritten: nothing is learned or applied until it reads again.
 - One mishearing maps to one spelling. A second spelling stays a proposal until the first is removed, and learned
   corrections are never chained.
 - Changing an applied spelling back to its mishearing removes the entry.
+- A proposal is withdrawn when the user keeps its mishearing in a later dictation: they mean those words at least
+  some of the time. An applied entry is never withdrawn this way, and neither is the pair corrected in the same edit.
 - A proposal that is not confirmed within 30 days is dropped. The file holds at most 500 entries; proposals are dropped
   first, oldest first, and applied entries never.
 - `LearnedCorrections.boostingTerms` lists the applied spellings, most observed first, for a recognizer that accepts
@@ -805,6 +825,10 @@ scrolled its target row into view. Captures covered all four panes in light and 
   fast typing before Return, consecutive dictations and random timelines. Extractor tests cover every guard in both
   directions and random sentences. Store and observer tests cover confirmation, duplicates, reversal, conflicts with
   `vocabulary.json`, the file, and that no timer is scheduled before, after or without an observation.
+  `CorrectionTrapTests` holds 90 edits that are not corrections (rewordings, deletions, half-deleted words, numbers and
+  dates, negations and opposites, addresses and handles) and 12 timelines of rapid or unfinished edits. It asserts that
+  none of them proposes anything, with the word list alone and with the spell checker, and that eight real corrections
+  are still learned.
   Moon tests cover stop timing independent of text completion, rapid restart, silent fade, persistent transcription, level and
   warning smoothing, setup completion and permission changes, Reduce Motion, binary rendering, smoke expiry and hidden
   canvas scheduling. Recording readiness tests cover start during loading, stop before readiness, readiness before stop,
@@ -818,6 +842,23 @@ scrolled its target row into view. Captures covered all four panes in light and 
   marks their results @weak, because generated speech does not show how accurate the model is on a real voice.
 - `Tests/EndToEnd/run_scenarios.sh` plays speech from the speakers into the microphone and drives the installed app with
   synthetic key events. Results: [measurements/live-scenarios.txt](measurements/live-scenarios.txt).
+- `Tests/EndToEnd/run_correction_learning.py` checks correction learning in live applications. A build with
+  diagnostics runs as `LocalDictation --observe-corrections DIRECTORY` inside a bundle with its own identifier, takes
+  each dictation as text on standard input, and from there runs the app's own pipeline, inserter, observer, event tap
+  and store, with its settings in DIRECTORY. The script edits the field with synthetic key presses and reads what was
+  learned. It covers backspace and retype, an edit in mid-sentence by arrow keys, a learned rule rewriting the next
+  dictation, a fast edit before the next dictation, Return that sends, Return while a word is half typed, focus moving
+  away, deleting everything, four edits that are not corrections, a kept word withdrawing a proposal, a password field,
+  and focus moving into a password field. On macOS 27.2 it passed 23 of 23 checks in TextEdit, 63 of 63 in a Chrome
+  textarea and editable region, and 63 of 63 in an Electron 45 window with the same fields. Results:
+  [measurements/correction-learning-live.txt](measurements/correction-learning-live.txt).
+- `CorrectionLearningBenchmark` replays what recognizers wrote for recorded clips against human references. Each
+  recognizer is one user's dictation history: the rules learned so far are applied, a simulated user corrects the
+  result toward the reference, and the edit goes through `CorrectionExtractor` and `LearnedCorrections` as in the app.
+  A rule that later removes word errors from another clip is a fix, and one that adds word errors is harm. It also
+  applies the final rules to the references themselves, where any changed word is damage. Four users are simulated,
+  and a learner without guards runs beside the real one for comparison. The recordings and transcripts are not in the
+  repository.
 
 ## Known limits
 
@@ -825,11 +866,14 @@ scrolled its target row into view. Captures covered all four panes in light and 
 - Chrome and Electron apps build their accessibility tree only when an assistive client asks. The app asks when the
   trigger is pressed and, if it finds no focused element, again every 250 ms for 3 s. That covers later dictations. The
   first dictation after Chrome itself launches can still end with a parked moon, with the text on the clipboard.
-- Learning from corrections is verified by unit tests against scripted field readings, not yet against live
-  applications. It follows only fields whose text Accessibility can read, so terminals and canvas editors that expose
-  none are never followed. Consonant similarity cannot tell every pair of different words apart, which is why ordinary
-  words need a neighbor and a second observation. A learned rule matches the recognized text before repair, so it does
-  not fix a word that repair itself changed.
+- Learning from corrections follows only fields whose text Accessibility can read, so terminals and canvas editors
+  that expose none are never followed. The live check covers TextEdit, Chrome and Electron; a native password field
+  with Secure Event Input is covered by unit tests only. Consonant similarity cannot tell every pair of different
+  words apart, which is why real words need a second observation and everyday words a neighbor as well. A change of
+  mind between two terms that sound alike, such as “npm” to “pnpm”, cannot be told from a correction: it is learned,
+  and changing the word back removes the rule. A name shortened to its own beginning, such as “Gabrielle” to
+  “Gabriel”, is taken for a word being deleted and is not learned. A learned rule matches the recognized text before
+  repair, so it does not fix a word that repair itself changed.
 - Not yet tested: Bluetooth microphones, the 20-minute recording limit, recovery after sleep, and a model download interrupted and resumed across an app relaunch.
 
 ## Open questions for review

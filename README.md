@@ -63,7 +63,8 @@ before 1.1 cannot check, so install the latest version by hand once.
 - **Corrections** are your own replacement rules for words it keeps getting wrong, for example "cloud code" to Claude
   Code. In Text & rules, turn on Apply corrections and choose Edit….
 - **Learn from corrections** is optional and off by default. When you fix a dictated word right where it was typed,
-  the app can remember the fix and apply it next time. It watches only that text field, for up to a minute, and never
+  the app can remember the fix and apply it next time. A fix of a real word, such as "codec" to "codex", applies
+  after you make it twice. It watches only that text field, for up to a minute, and never
   a password field or an excluded app. It ignores rewrites, numbers, and changes of meaning such as "can" to "can't".
   Learned corrections in Text & rules shows every pair, where it was learned and how often, and lets you remove any.
 - **Text repair** can fix misheard technical terms after formatting. Local repair uses Apple Intelligence when available.

@@ -40,9 +40,79 @@ final class CorrectionExtractorTests: XCTestCase {
             mishearing: "velvet tray", canonical: "velvet trace", evidence: .soundsAlike, needsExtraConfirmation: true)])
     }
 
-    func testCapitalizedNameIsLearnedAtOnce() {
+    func testRealWordsReplacedByANameNeedOneMoreObservation() {
+        // "velvet tray" is something a person can mean, so one fix does not make a rule.
         let learned = candidates("we ordered from velvet tray last night", "we ordered from Velvet Trace last night")
-        XCTAssertEqual(learned, [CorrectionCandidate(mishearing: "velvet tray", canonical: "Velvet Trace", evidence: .soundsAlike)])
+        XCTAssertEqual(learned, [CorrectionCandidate(
+            mishearing: "velvet tray", canonical: "Velvet Trace", evidence: .soundsAlike, needsExtraConfirmation: true)])
+    }
+
+    /// Everyday words from the fixed list, and a spell checker that also knows a few recent words and names.
+    private let spellChecked = correctionTestLexicon.recognizing { word in
+        ["email", "Gmail", "codec", "codex", "Toshiba", "Kodak", "call", "on", "worktree"].contains(word)
+    }
+
+    private func spellCheckedCandidates(_ before: String, _ after: String) -> [CorrectionCandidate] {
+        CorrectionExtractor.findings(before: before, after: after, lexicon: spellChecked).compactMap(\.candidate)
+    }
+
+    func testMishearingMadeOfRealWordsNeedsOneMoreObservation() {
+        // Found by replaying recognizer output against references: one fix of "email" taught a rule that rewrote
+        // every later "email".
+        XCTAssertEqual(spellCheckedCandidates("send it by email today", "send it by Gmail today"), [CorrectionCandidate(
+            mishearing: "email", canonical: "Gmail", evidence: .soundsAlike, needsExtraConfirmation: true)])
+        XCTAssertEqual(spellCheckedCandidates("the Gmail thread is long", "the email thread is long"), [CorrectionCandidate(
+            mishearing: "Gmail", canonical: "email", evidence: .soundsAlike, needsExtraConfirmation: true)])
+        XCTAssertEqual(spellCheckedCandidates("please open codec and run it", "please open codex and run it"), [CorrectionCandidate(
+            mishearing: "codec", canonical: "codex", evidence: .soundsAlike, needsExtraConfirmation: true)])
+    }
+
+    func testSpellingTheRecognizerMadeUpIsLearnedAtOnce() {
+        XCTAssertEqual(spellCheckedCandidates("meeting with Toshiva tomorrow", "meeting with Toshiba tomorrow"),
+                       [CorrectionCandidate(mishearing: "Toshiva", canonical: "Toshiba", evidence: .soundsAlike)])
+        XCTAssertEqual(spellCheckedCandidates("please open kodex and run it", "please open codex and run it"),
+                       [CorrectionCandidate(mishearing: "kodex", canonical: "codex", evidence: .soundsAlike)])
+    }
+
+    func testRespellingIntoATermIsLearnedAtOnceAndIntoPlainWordsWaits() {
+        XCTAssertEqual(spellCheckedCandidates("push it to git hub today", "push it to GitHub today"),
+                       [CorrectionCandidate(mishearing: "git hub", canonical: "GitHub", evidence: .respelling)])
+        // "worktree" and "on-call" are plain words here, and so are "work tree" and "on call".
+        XCTAssertEqual(spellCheckedCandidates("open the work tree now", "open the worktree now"), [CorrectionCandidate(
+            mishearing: "work tree", canonical: "worktree", evidence: .respelling, needsExtraConfirmation: true)])
+        XCTAssertEqual(spellCheckedCandidates("who is on call tonight", "who is on-call tonight"), [CorrectionCandidate(
+            mishearing: "on call", canonical: "on-call", evidence: .respelling, needsExtraConfirmation: true)])
+    }
+
+    func testWithoutASpellCheckerEveryWordCountsAsReal() {
+        let wordListOnly = WordLexicon(contains: { ["meeting", "tomorrow"].contains($0) })
+        XCTAssertTrue(wordListOnly.isKnownWord("Toshiva"))
+        XCTAssertFalse(wordListOnly.isKnownWord("GPT-5"))
+        XCTAssertEqual(
+            CorrectionExtractor.findings(before: "meeting with Toshiva tomorrow", after: "meeting with Toshiba tomorrow", lexicon: wordListOnly)
+                .compactMap(\.candidate),
+            [CorrectionCandidate(mishearing: "Toshiva", canonical: "Toshiba", evidence: .soundsAlike, needsExtraConfirmation: true)])
+    }
+
+    func testKnownWordIsAnEverydayWordInAnyCapitalsOrAWordTheSpellCheckerKnows() {
+        XCTAssertTrue(spellChecked.isKnownWord("Velvet"))
+        XCTAssertTrue(spellChecked.isKnownWord("Gmail"))
+        XCTAssertTrue(spellChecked.isKnownWord("email"))
+        XCTAssertFalse(spellChecked.isKnownWord("gmail"))
+        XCTAssertFalse(spellChecked.isKnownWord("Toshiva"))
+        XCTAssertFalse(spellChecked.isKnownWord("code2"))
+        XCTAssertFalse(spellChecked.isOrdinaryWord("email"))
+    }
+
+    func testLongDictationMayHoldMoreCorrections() {
+        // Four names fixed in a long dictation are four corrections. In a short one they are a rewrite.
+        let names = [("Toshiva", "Toshiba"), ("Vorel", "Vorrel"), ("Vroff", "Vrough"), ("kodex", "Codex")]
+        let filler = "and then we looked at the plan for the next launch with the whole team"
+        let long = names.map { "we met " + $0.0 + " today " + filler }.joined(separator: " ")
+        var corrected = long
+        for (heard, meant) in names { corrected = corrected.replacingOccurrences(of: heard, with: meant) }
+        XCTAssertEqual(pairs(long, corrected), names.map { [$0.0, $0.1] })
+        XCTAssertEqual(pairs("ask Toshiva and Vorel and Vroff about kodex", "ask Toshiba and Vorrel and Vrough about Codex"), [])
     }
 
     func testTermOutsideTheDictionaryIsLearnedAlone() {
@@ -132,6 +202,15 @@ final class CorrectionExtractorTests: XCTestCase {
         XCTAssertEqual(rejections("hello world", "Message #general"), [.noContext])
     }
 
+    func testArticleChangedBesideARecapitalizedWordIsNotLearned() {
+        // Found on the held-out recordings: "a gold" became "the Gold" after two observations.
+        XCTAssertEqual(rejections("they won a gold cup that year", "they won the Gold cup that year"), [.functionWord])
+        XCTAssertEqual(rejections("they won a gold cup that year", "they won the Gold Cup that year"), [.functionWord])
+        XCTAssertEqual(rejections("we saw gold cup games", "we saw the Gold Cup games"), [.functionWord])
+        // Straight and curly apostrophes are the same letter, so this only changes a capital.
+        XCTAssertEqual(rejections("and i don't think so", "and I don’t think so"), [.capitalizationOnly])
+    }
+
     func testFunctionWordsAreNeverLearned() {
         XCTAssertEqual(rejections("put it in the box", "put it on the box"), [.functionWord])
         XCTAssertEqual(rejections("open codec today", "open the today"), [.functionWord])
@@ -196,6 +275,15 @@ final class CorrectionExtractorTests: XCTestCase {
         XCTAssertEqual(candidates("we order pizza for the team", "we order pasta for the team"), [CorrectionCandidate(
             mishearing: "order pizza", canonical: "order pasta", evidence: .soundsAlike, needsExtraConfirmation: true)])
         XCTAssertEqual(rejections("it is the pizza for them", "it is the pasta for them"), [.unanchoredOrdinaryWord])
+    }
+
+    func testHandlesDomainsAndUnderscoredNamesAreNotLearned() {
+        XCTAssertEqual(rejections("ping @alice about it", "ping @alicia about it"), [.identifier])
+        XCTAssertEqual(rejections("visit github.com today", "visit gitlab.com today"), [.identifier])
+        XCTAssertEqual(rejections("edit main.swift first", "edit app.swift first"), [.identifier])
+        XCTAssertEqual(rejections("set API_KEY in the file", "set API_TOKEN in the file"), [.identifier])
+        // The same letters with a period added is a respelling of a term.
+        XCTAssertEqual(pairs("we run it on node js", "we run it on Node.js"), [["node js", "Node.js"]])
     }
 
     func testAddressesAndPathsAreNotLearned() {

@@ -127,7 +127,41 @@ final class LearnedCorrectionsTests: XCTestCase {
         XCTAssertEqual(learned.record(findings("visit the tray store today", "visit the Trace Store today"), confirmationsRequired: 1, at: start),
                        .init(activated: 1))
         XCTAssertEqual(learned.corrections.map(\.canonical), ["Trace Store"])
-        XCTAssertEqual(learned.corrections.map(\.needsExtraConfirmation), [false])
+    }
+
+    // MARK: Kept text
+
+    func testProposalIsDroppedWhenTheUserLeavesItsMishearingStanding() {
+        var learned = LearnedCorrections()
+        let edit = findings("we ordered from velvet tray last night", "we ordered from velvet trace last night")
+        XCTAssertEqual(learned.record(edit, keptText: "we ordered from velvet trace last night", confirmationsRequired: 1, at: start),
+                       .init(proposed: 1))
+        // Other words, and the words apart from each other, leave it alone.
+        XCTAssertEqual(learned.record([], keptText: "the tray went to the velvet coast", confirmationsRequired: 1, at: start), .init())
+        XCTAssertEqual(learned.record([], keptText: "velvet trayful", confirmationsRequired: 1, at: start), .init())
+        XCTAssertEqual(learned.corrections.count, 1)
+        // Capitals and punctuation around the words do not hide them.
+        XCTAssertEqual(learned.record([], keptText: "The \"Velvet Tray\", again.", confirmationsRequired: 1, at: start), .init(declined: 1))
+        XCTAssertTrue(learned.corrections.isEmpty)
+    }
+
+    func testKeptTextNeverDropsAnAppliedCorrectionOrThePairJustCorrected() {
+        var learned = LearnedCorrections(corrections: [active("codec", "codex")])
+        XCTAssertEqual(learned.record([], keptText: "open codec today", confirmationsRequired: 1, at: start), .init())
+        XCTAssertEqual(learned.corrections.map(\.isActive), [true])
+        // The user fixed one "velvet tray" and left a second one in the same dictation. The fix still counts once.
+        let edit = findings("velvet tray and velvet tray again", "velvet trace and velvet tray again")
+        XCTAssertEqual(learned.record(edit, keptText: "velvet trace and velvet tray again", confirmationsRequired: 1, at: start),
+                       .init(proposed: 1))
+        XCTAssertEqual(learned.corrections.map(\.mishearing), ["codec", "velvet tray"])
+    }
+
+    func testProposalConfirmedBeforeItsMishearingIsKeptIsApplied() {
+        var learned = LearnedCorrections()
+        let edit = findings("we ordered from velvet tray last night", "we ordered from velvet trace last night")
+        _ = learned.record(edit, keptText: "we ordered from velvet trace last night", confirmationsRequired: 1, at: start)
+        XCTAssertEqual(learned.record(edit, keptText: "we ordered from velvet trace last night", confirmationsRequired: 1, at: start),
+                       .init(activated: 1))
     }
 
     // MARK: Undoing

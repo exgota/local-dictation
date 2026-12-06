@@ -1,0 +1,168 @@
+Correction learning in live applications, from Tests/EndToEnd/run_correction_learning.py.
+MacBook, macOS 27.2. The app binary ran with --observe-corrections inside a bundle with the identifier
+com.exgota.LocalDictation.LearningTest. Google Chrome ran with a profile of its own. Electron 45.6.1.
+Every dictated text and every key press is synthetic.
+
+== TextEdit: 23 of 23 checks passed
+pass  backspace_and_retype             plain text               learned
+pass  backspace_and_retype             plain text               stopped following, no timer
+pass  arrow_keys_mid_sentence          plain text               learned
+pass  arrow_keys_mid_sentence          plain text               next dictation is rewritten
+pass  arrow_keys_mid_sentence          plain text               nothing else learned
+pass  fast_edit_then_dictation         plain text               learned
+pass  dictation_before_keys_show       plain text               nothing learned
+pass  dictation_before_keys_show       plain text               stopped following, no timer
+pass  focus_moves_away                 plain text               ended as focus moved
+pass  focus_moves_away                 plain text               learned
+pass  focus_moves_away                 plain text               stopped following, no timer
+pass  full_deletion                    plain text               nothing learned
+pass  full_deletion                    plain text               stopped following, no timer
+pass  edits_that_are_not_corrections   plain text               rewording: nothing learned
+pass  edits_that_are_not_corrections   plain text               number: nothing learned
+pass  edits_that_are_not_corrections   plain text               negation: nothing learned
+pass  edits_that_are_not_corrections   plain text               partial backspace: nothing learned
+pass  kept_text_withdraws_proposal     plain text               one fix only proposes
+pass  kept_text_withdraws_proposal     plain text               proposal withdrawn when the word is kept
+pass  kept_text_withdraws_proposal     plain text               stopped following, no timer
+pass  idle_processor_time              plain text               stopped following, no timer
+pass  idle_processor_time              plain text               idle after observation ends
+pass  idle_processor_time              plain text               light while following
+processor time: 0.130 % of one core while following a field, 0.008 % after the observation ended
+
+== Google Chrome: 63 of 63 checks passed
+pass  backspace_and_retype             plain text               learned
+pass  backspace_and_retype             plain text               stopped following, no timer
+pass  backspace_and_retype             rich text                learned
+pass  backspace_and_retype             rich text                stopped following, no timer
+pass  arrow_keys_mid_sentence          plain text               learned
+pass  arrow_keys_mid_sentence          plain text               next dictation is rewritten
+pass  arrow_keys_mid_sentence          plain text               nothing else learned
+pass  arrow_keys_mid_sentence          rich text                learned
+pass  arrow_keys_mid_sentence          rich text                next dictation is rewritten
+pass  arrow_keys_mid_sentence          rich text                nothing else learned
+pass  fast_edit_then_dictation         plain text               learned
+pass  fast_edit_then_dictation         rich text                learned
+pass  dictation_before_keys_show       plain text               nothing learned
+pass  dictation_before_keys_show       plain text               stopped following, no timer
+pass  dictation_before_keys_show       rich text                nothing learned
+pass  dictation_before_keys_show       rich text                stopped following, no timer
+pass  return_sends_message             message composer         field emptied
+pass  return_sends_message             message composer         ended as sent
+pass  return_sends_message             message composer         learned
+pass  return_sends_message             message composer         stopped following, no timer
+pass  return_sends_message             rich message composer    field emptied
+pass  return_sends_message             rich message composer    ended as sent
+pass  return_sends_message             rich message composer    learned
+pass  return_sends_message             rich message composer    stopped following, no timer
+pass  return_while_typing              message composer         nothing learned
+pass  return_while_typing              message composer         stopped following, no timer
+pass  return_while_typing              rich message composer    nothing learned
+pass  return_while_typing              rich message composer    stopped following, no timer
+pass  focus_moves_away                 plain text               ended as focus moved
+pass  focus_moves_away                 plain text               learned
+pass  focus_moves_away                 plain text               stopped following, no timer
+pass  focus_moves_away                 rich text                ended as focus moved
+pass  focus_moves_away                 rich text                learned
+pass  focus_moves_away                 rich text                stopped following, no timer
+pass  full_deletion                    plain text               nothing learned
+pass  full_deletion                    plain text               stopped following, no timer
+pass  full_deletion                    rich text                nothing learned
+pass  full_deletion                    rich text                stopped following, no timer
+pass  edits_that_are_not_corrections   plain text               rewording: nothing learned
+pass  edits_that_are_not_corrections   plain text               number: nothing learned
+pass  edits_that_are_not_corrections   plain text               negation: nothing learned
+pass  edits_that_are_not_corrections   plain text               partial backspace: nothing learned
+pass  edits_that_are_not_corrections   rich text                rewording: nothing learned
+pass  edits_that_are_not_corrections   rich text                number: nothing learned
+pass  edits_that_are_not_corrections   rich text                negation: nothing learned
+pass  edits_that_are_not_corrections   rich text                partial backspace: nothing learned
+pass  kept_text_withdraws_proposal     plain text               one fix only proposes
+pass  kept_text_withdraws_proposal     plain text               proposal withdrawn when the word is kept
+pass  kept_text_withdraws_proposal     plain text               stopped following, no timer
+pass  kept_text_withdraws_proposal     message composer         one fix only proposes
+pass  kept_text_withdraws_proposal     message composer         proposal withdrawn when the word is kept
+pass  kept_text_withdraws_proposal     message composer         stopped following, no timer
+pass  kept_text_withdraws_proposal     rich message composer    one fix only proposes
+pass  kept_text_withdraws_proposal     rich message composer    proposal withdrawn when the word is kept
+pass  kept_text_withdraws_proposal     rich message composer    stopped following, no timer
+pass  password_field_is_refused        password                 nothing inserted
+pass  password_field_is_refused        password                 not followed
+pass  password_field_is_refused        password                 nothing learned
+pass  typing_moves_to_password_field   rich message composer    observation discarded
+pass  typing_moves_to_password_field   rich message composer    nothing learned
+pass  idle_processor_time              plain text               stopped following, no timer
+pass  idle_processor_time              plain text               idle after observation ends
+pass  idle_processor_time              plain text               light while following
+processor time: 0.135 % of one core while following a field, 0.008 % after the observation ended
+
+== Electron: 63 of 63 checks passed
+pass  backspace_and_retype             plain text               learned
+pass  backspace_and_retype             plain text               stopped following, no timer
+pass  backspace_and_retype             rich text                learned
+pass  backspace_and_retype             rich text                stopped following, no timer
+pass  arrow_keys_mid_sentence          plain text               learned
+pass  arrow_keys_mid_sentence          plain text               next dictation is rewritten
+pass  arrow_keys_mid_sentence          plain text               nothing else learned
+pass  arrow_keys_mid_sentence          rich text                learned
+pass  arrow_keys_mid_sentence          rich text                next dictation is rewritten
+pass  arrow_keys_mid_sentence          rich text                nothing else learned
+pass  fast_edit_then_dictation         plain text               learned
+pass  fast_edit_then_dictation         rich text                learned
+pass  dictation_before_keys_show       plain text               nothing learned
+pass  dictation_before_keys_show       plain text               stopped following, no timer
+pass  dictation_before_keys_show       rich text                nothing learned
+pass  dictation_before_keys_show       rich text                stopped following, no timer
+pass  return_sends_message             message composer         field emptied
+pass  return_sends_message             message composer         ended as sent
+pass  return_sends_message             message composer         learned
+pass  return_sends_message             message composer         stopped following, no timer
+pass  return_sends_message             rich message composer    field emptied
+pass  return_sends_message             rich message composer    ended as sent
+pass  return_sends_message             rich message composer    learned
+pass  return_sends_message             rich message composer    stopped following, no timer
+pass  return_while_typing              message composer         nothing learned
+pass  return_while_typing              message composer         stopped following, no timer
+pass  return_while_typing              rich message composer    nothing learned
+pass  return_while_typing              rich message composer    stopped following, no timer
+pass  focus_moves_away                 plain text               ended as focus moved
+pass  focus_moves_away                 plain text               learned
+pass  focus_moves_away                 plain text               stopped following, no timer
+pass  focus_moves_away                 rich text                ended as focus moved
+pass  focus_moves_away                 rich text                learned
+pass  focus_moves_away                 rich text                stopped following, no timer
+pass  full_deletion                    plain text               nothing learned
+pass  full_deletion                    plain text               stopped following, no timer
+pass  full_deletion                    rich text                nothing learned
+pass  full_deletion                    rich text                stopped following, no timer
+pass  edits_that_are_not_corrections   plain text               rewording: nothing learned
+pass  edits_that_are_not_corrections   plain text               number: nothing learned
+pass  edits_that_are_not_corrections   plain text               negation: nothing learned
+pass  edits_that_are_not_corrections   plain text               partial backspace: nothing learned
+pass  edits_that_are_not_corrections   rich text                rewording: nothing learned
+pass  edits_that_are_not_corrections   rich text                number: nothing learned
+pass  edits_that_are_not_corrections   rich text                negation: nothing learned
+pass  edits_that_are_not_corrections   rich text                partial backspace: nothing learned
+pass  kept_text_withdraws_proposal     plain text               one fix only proposes
+pass  kept_text_withdraws_proposal     plain text               proposal withdrawn when the word is kept
+pass  kept_text_withdraws_proposal     plain text               stopped following, no timer
+pass  kept_text_withdraws_proposal     message composer         one fix only proposes
+pass  kept_text_withdraws_proposal     message composer         proposal withdrawn when the word is kept
+pass  kept_text_withdraws_proposal     message composer         stopped following, no timer
+pass  kept_text_withdraws_proposal     rich message composer    one fix only proposes
+pass  kept_text_withdraws_proposal     rich message composer    proposal withdrawn when the word is kept
+pass  kept_text_withdraws_proposal     rich message composer    stopped following, no timer
+pass  password_field_is_refused        password                 nothing inserted
+pass  password_field_is_refused        password                 not followed
+pass  password_field_is_refused        password                 nothing learned
+pass  typing_moves_to_password_field   rich message composer    observation discarded
+pass  typing_moves_to_password_field   rich message composer    nothing learned
+pass  idle_processor_time              plain text               stopped following, no timer
+pass  idle_processor_time              plain text               idle after observation ends
+pass  idle_processor_time              plain text               light while following
+processor time: 0.126 % of one core while following a field, 0.010 % after the observation ended
+
+149 of 149 checks passed.
+
+An earlier Chrome run passed 61 of 62. Its first dictation, sent within a moment of a page reload, was not
+inserted: the inserter reported that the target changed, because Chrome was still replacing its accessibility
+objects. The script now waits 0.7 s after a reload, and the run above followed.

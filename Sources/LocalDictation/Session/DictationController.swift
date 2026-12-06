@@ -38,9 +38,10 @@ import os
     private let headsUpDisplay = HeadsUpDisplayController()
     private let cues = CuePlayer()
     lazy var pipeline = TranscriptPipeline(settings: settings)
-    private lazy var correctionObserver = CorrectionObserver { [weak self] edit, source in
-        guard let pipeline = self?.pipeline else { return }
-        Task { await pipeline.learnCorrections(from: edit, applicationName: source.applicationName, bundleIdentifier: source.bundleIdentifier) }
+    private lazy var correctionObserver = CorrectionObserver { [weak self] conclusion, source in
+        self?.pipeline.learnCorrections(
+            from: conclusion.edit, keptPassage: conclusion.keptPassage, applicationName: source.applicationName,
+            bundleIdentifier: source.bundleIdentifier)
     }
 
     /// The dictation being recorded.
@@ -181,10 +182,7 @@ import os
         default:
             break
         }
-        if event.kind == .keyDown, correctionObserver.isObserving, !isSwallowedKey(event) {
-            correctionObserver.keyPressed(
-                isCommit: event.keyCode == VirtualKey.carriageReturn || event.keyCode == VirtualKey.keypadEnter, at: event.time)
-        }
+        if event.kind == .keyDown, !isSwallowedKey(event) { correctionObserver.keyDown(event) }
         guard hotkeySuspensionReasons.isEmpty else { return }
         if event.kind == .keyDown && !event.isRepeat {
             if event.keyCode == VirtualKey.escape && headsUpDisplay.isParked { headsUpDisplay.dismissPark() }
@@ -582,7 +580,7 @@ import os
         switch outcome {
         case .inserted(let method):
             finishDelivery(delivery, outcome: .inserted(application: target.applicationName, method: method, profile: prepared.profile.rawValue))
-            observeCorrections(to: text, in: target)
+            correctionObserver.follow(text, in: target, configuration: settings.configuration)
         case .refusedSecureField:
             showMiss(text, reason: .secureField, clipboard: .preserve, delivery: delivery)
         case .noEditableFocus:
@@ -603,19 +601,6 @@ import os
             lastTranscript = text
             await record()
         }
-    }
-
-    /// Follows the field for corrections to the text just inserted. Learning must be turned on, and the target must
-    /// pass the protections that text repair observes: no password field, no Secure Event Input, no password manager,
-    /// no "Do not insert" profile and no excluded application.
-    private func observeCorrections(to text: String, in target: InsertionTarget) {
-        let configuration = settings.configuration
-        guard configuration.correctionLearning.isEnabled, configuration.vocabularyCorrectionsEnabled,
-              TranscriptRepairPermission.context(for: target, configuration: configuration).permitsRepair,
-              let field = AccessibilityCorrectionField(target: target) else { return }
-        correctionObserver.begin(
-            insertedText: text, field: field.field,
-            source: .init(applicationName: target.applicationName, bundleIdentifier: target.bundleIdentifier))
     }
 
     private func showMiss(_ text: String, reason: DictationMiss, clipboard: ClipboardFallback, delivery: UUID) {

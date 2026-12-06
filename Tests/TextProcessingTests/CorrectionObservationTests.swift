@@ -32,7 +32,7 @@ final class CorrectionObservationTests: XCTestCase {
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 5.25))
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 30))
         let conclusion = observation.record(reading("Hi. " + corrected), at: 60)
-        XCTAssertEqual(conclusion, .init(ending: .windowExpired, edit: edit))
+        XCTAssertEqual(conclusion, .init(ending: .windowExpired, edit: edit, keptPassage: corrected))
         XCTAssertEqual(observation.conclusion, conclusion)
         XCTAssertFalse(observation.isFollowingPassage)
         // A concluded observation ignores everything after.
@@ -44,7 +44,7 @@ final class CorrectionObservationTests: XCTestCase {
     func testUnchangedPassageReportsNoEdit() {
         var observation = following()
         XCTAssertNil(observation.record(reading("Hi. " + dictated), at: 59.75))
-        XCTAssertEqual(observation.record(reading("Hi. " + dictated), at: 60), .init(ending: .windowExpired, edit: nil))
+        XCTAssertEqual(observation.record(reading("Hi. " + dictated), at: 60), .init(ending: .windowExpired, edit: nil, keptPassage: dictated))
     }
 
     func testNewDictationReportsTheCorrectionWithoutWaiting() {
@@ -52,14 +52,14 @@ final class CorrectionObservationTests: XCTestCase {
         observation.keyPressed(isCommit: false, at: 3)
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 3.25))
         XCTAssertEqual(observation.concludeForDictation(reading: reading("Hi. " + corrected), at: 3.5),
-                       .init(ending: .dictationStarted, edit: edit))
+                       .init(ending: .dictationStarted, edit: edit, keptPassage: corrected))
     }
 
     func testNewDictationWithoutAFreshReadingUsesTheLastOne() {
         var observation = following()
         observation.keyPressed(isCommit: false, at: 3)
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 3.25))
-        XCTAssertEqual(observation.concludeForDictation(reading: nil, at: 3.5), .init(ending: .dictationStarted, edit: edit))
+        XCTAssertEqual(observation.concludeForDictation(reading: nil, at: 3.5), .init(ending: .dictationStarted, edit: edit, keptPassage: corrected))
     }
 
     func testNewDictationRightAfterAKeyPressReportsNothing() {
@@ -88,7 +88,7 @@ final class CorrectionObservationTests: XCTestCase {
         settled.keyPressed(isCommit: false, at: 3)
         XCTAssertNil(settled.record(reading("Hi. " + corrected), at: 3.25))
         XCTAssertNil(settled.record(reading("Hi. " + corrected), at: 4.5))
-        XCTAssertEqual(settled.concludeForDictation(reading: reading(nil), at: 5), .init(ending: .fieldLost, edit: edit))
+        XCTAssertEqual(settled.concludeForDictation(reading: reading(nil), at: 5), .init(ending: .fieldLost, edit: edit, keptPassage: corrected))
     }
 
     func testReturnThatClearsTheFieldReportsTheCorrection() {
@@ -97,7 +97,7 @@ final class CorrectionObservationTests: XCTestCase {
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 3.25))
         observation.keyPressed(isCommit: true, at: 3.5)
         XCTAssertNil(observation.record(reading(""), at: 3.75))
-        XCTAssertEqual(observation.record(reading(""), at: 4.75), .init(ending: .committed, edit: edit))
+        XCTAssertEqual(observation.record(reading(""), at: 4.75), .init(ending: .committed, edit: edit, keptPassage: corrected))
     }
 
     func testReturnThatReplacesTheFieldWithAPlaceholderReportsTheCorrection() {
@@ -106,7 +106,26 @@ final class CorrectionObservationTests: XCTestCase {
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 3.25))
         observation.keyPressed(isCommit: true, at: 3.5)
         XCTAssertNil(observation.record(reading("Message #general"), at: 3.75))
-        XCTAssertEqual(observation.record(reading("Message #general"), at: 5), .init(ending: .committed, edit: edit))
+        XCTAssertEqual(observation.record(reading("Message #general"), at: 5), .init(ending: .committed, edit: edit, keptPassage: corrected))
+    }
+
+    func testPassageSentUnchangedIsKept() {
+        var observation = following()
+        observation.keyPressed(isCommit: true, at: 3)
+        XCTAssertNil(observation.record(reading(""), at: 3.25))
+        XCTAssertEqual(observation.record(reading(""), at: 4.5), .init(ending: .committed, edit: nil, keptPassage: dictated))
+    }
+
+    func testUnchangedPassageIsNotKeptWhenTheUserMayComeBackToIt() {
+        // Another dictation, a field that vanished without a Return, and focus elsewhere are not decisions to keep it.
+        var dictatedAgain = following()
+        XCTAssertEqual(dictatedAgain.concludeForDictation(reading: reading("Hi. " + dictated), at: 5), .init(ending: .dictationStarted, edit: nil))
+        var lost = following()
+        XCTAssertNil(lost.record(reading(""), at: 3))
+        XCTAssertEqual(lost.record(reading(""), at: 4.25), .init(ending: .fieldLost, edit: nil))
+        var left = following()
+        XCTAssertNil(left.record(reading("Hi. " + dictated, focused: false), at: 3))
+        XCTAssertEqual(left.record(reading("Hi. " + dictated, focused: false), at: 8.25), .init(ending: .focusMoved, edit: nil))
     }
 
     func testFastTypingThenReturnIsNotLearned() {
@@ -154,7 +173,7 @@ final class CorrectionObservationTests: XCTestCase {
         XCTAssertNil(settled.record(reading("Hi. " + corrected), at: 3.25))
         XCTAssertNil(settled.record(reading("Hi. " + corrected), at: 4.5))
         XCTAssertNil(settled.record(reading(nil), at: 6))
-        XCTAssertEqual(settled.record(reading(nil), at: 7.25), .init(ending: .fieldLost, edit: edit))
+        XCTAssertEqual(settled.record(reading(nil), at: 7.25), .init(ending: .fieldLost, edit: edit, keptPassage: corrected))
     }
 
     func testFocusMovedElsewhere() {
@@ -163,7 +182,7 @@ final class CorrectionObservationTests: XCTestCase {
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 3.25))
         XCTAssertNil(observation.record(reading("Hi. " + corrected, focused: false), at: 10))
         XCTAssertNil(observation.record(reading("Hi. " + corrected, focused: false), at: 14.75))
-        XCTAssertEqual(observation.record(reading("Hi. " + corrected, focused: false), at: 15), .init(ending: .focusMoved, edit: edit))
+        XCTAssertEqual(observation.record(reading("Hi. " + corrected, focused: false), at: 15), .init(ending: .focusMoved, edit: edit, keptPassage: corrected))
     }
 
     func testFocusThatComesBackKeepsTheObservation() {
@@ -182,7 +201,7 @@ final class CorrectionObservationTests: XCTestCase {
         XCTAssertNil(observation.record(reading("Hi. please open cod today"), at: 60.25))
         observation.keyPressed(isCommit: false, at: 60.5)
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 60.75))
-        XCTAssertEqual(observation.record(reading("Hi. " + corrected), at: 62), .init(ending: .windowExpired, edit: edit))
+        XCTAssertEqual(observation.record(reading("Hi. " + corrected), at: 62), .init(ending: .windowExpired, edit: edit, keptPassage: corrected))
     }
 
     func testWindowExtensionEndsWhileTheUserKeepsTyping() {
@@ -300,7 +319,7 @@ final class CorrectionObservationTests: XCTestCase {
         observation.keyPressed(isCommit: false, at: 3)
         XCTAssertNil(observation.record(reading("Hi. please\u{00A0}open\u{00A0}codex today\n\n"), at: 3.25))
         XCTAssertEqual(observation.concludeForDictation(reading: reading("Hi. please open\u{00A0}codex today"), at: 5),
-                       .init(ending: .dictationStarted, edit: edit))
+                       .init(ending: .dictationStarted, edit: edit, keptPassage: corrected))
     }
 
     func testTransientEmptyOrUnreadableValueIsTolerated() {
@@ -312,7 +331,7 @@ final class CorrectionObservationTests: XCTestCase {
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 5.75))
         XCTAssertNil(observation.record(reading(""), at: 20))
         XCTAssertNil(observation.record(reading("Hi. " + corrected), at: 20.75))
-        XCTAssertEqual(observation.record(reading("Hi. " + corrected), at: 60), .init(ending: .windowExpired, edit: edit))
+        XCTAssertEqual(observation.record(reading("Hi. " + corrected), at: 60), .init(ending: .windowExpired, edit: edit, keptPassage: corrected))
     }
 
     func testValueCutShortInsideThePassageIsNotAnEdit() {
@@ -381,7 +400,7 @@ final class CorrectionObservationTests: XCTestCase {
         observation.keyPressed(isCommit: false, at: 8)
         XCTAssertNil(observation.record(reading("Hello. " + corrected + " Bye."), at: 8.25))
         XCTAssertEqual(observation.record(reading("Hello. " + corrected + " Bye."), at: 9.5), .init(
-            ending: .fieldLost, edit: ObservedEdit(before: "Hi. " + dictated + " Bye.", after: "Hi. " + corrected + " Bye.", beginsField: true)))
+            ending: .fieldLost, edit: ObservedEdit(before: "Hi. " + dictated + " Bye.", after: "Hi. " + corrected + " Bye.", beginsField: true), keptPassage: corrected))
     }
 
     func testUnsettledCorrectionDoesNotSurviveAnEditElsewhere() {

@@ -1,21 +1,33 @@
 import Foundation
 
-/// Tells ordinary dictionary words from names, jargon and acronyms. Correction learning trusts a replacement made of
-/// ordinary words less, because the user may have reworded the sentence instead of fixing a mishearing.
+/// Answers two questions about a word for correction learning. Is it an everyday word, so that a rule on it alone
+/// would rewrite it everywhere? And is it a real word at all, so that the user may have meant it?
 public struct WordLexicon: Sendable {
     private let lookup: @Sendable (String) -> Bool
+    private let recognizes: @Sendable (String) -> Bool
 
-    /// `contains` receives one lowercase word.
-    public init(contains: @escaping @Sendable (String) -> Bool) {
+    /// `contains` receives one lowercase word and answers whether it is an everyday word. `recognizes` receives a
+    /// word as written and answers whether it is a correctly spelled word of any kind, including names, acronyms and
+    /// recent words. Without `recognizes`, every word counts as real, which is the cautious answer: nothing is then
+    /// taken for a spelling the recognizer made up.
+    public init(contains: @escaping @Sendable (String) -> Bool, recognizes: (@Sendable (String) -> Bool)? = nil) {
         lookup = contains
+        self.recognizes = recognizes ?? { _ in true }
     }
 
+    /// Both questions are answered from `words`.
     public init(words: Set<String>) {
         lookup = { words.contains($0) }
+        recognizes = { words.contains($0) || words.contains($0.lowercased()) }
     }
 
-    /// The word list that ships with macOS. When the list cannot be read every lowercase word counts as ordinary, which
-    /// is the cautious answer.
+    /// The same everyday words with another answer to "is this a real word", such as the system spell checker's.
+    public func recognizing(_ recognizes: @escaping @Sendable (String) -> Bool) -> WordLexicon {
+        WordLexicon(contains: lookup, recognizes: recognizes)
+    }
+
+    /// The word list that ships with macOS. It dates from 1934, so it holds no recent words such as "email". When the
+    /// list cannot be read every lowercase word counts as ordinary, which is the cautious answer.
     public static let system = WordLexicon(contains: SystemWordList.contains)
 
     /// True when `token` is written in lowercase letters and is a function word, a listed word or a regular inflection
@@ -30,6 +42,14 @@ public struct WordLexicon: Sendable {
             if lookup(stem) || ((suffix == "ing" || suffix == "ed") && lookup(stem + "e")) { return true }
         }
         return false
+    }
+
+    /// True when `token` is a real word: an everyday word in any capitalization, or a word the lexicon recognizes as
+    /// written. "email", "Gmail" and "codec" are real words. "Toshiva" is a spelling the recognizer made up.
+    public func isKnownWord(_ token: String) -> Bool {
+        let word = token.filter { $0 != "'" && $0 != "’" }
+        guard !word.isEmpty, word.allSatisfy(\.isLetter) else { return false }
+        return isOrdinaryWord(word.lowercased()) || recognizes(word)
     }
 
     /// True for articles, pronouns, prepositions, conjunctions and auxiliaries, ignoring case.

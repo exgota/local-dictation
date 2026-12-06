@@ -35,15 +35,17 @@ import XCTest
     private final class Recorder {
         var time: TimeInterval = 0
         var edits: [ObservedEdit] = []
+        /// The passages reported as kept without an edit.
+        var keptPassages: [String] = []
         var sources: [CorrectionObserver.Source] = []
     }
 
     private let source = CorrectionObserver.Source(applicationName: "Notes", bundleIdentifier: "com.apple.Notes")
 
     private func observer(_ recorder: Recorder, maximumFieldLength: Int = 50_000) -> CorrectionObserver {
-        CorrectionObserver(clock: { recorder.time }, maximumFieldLength: maximumFieldLength) { edit, source in
-            recorder.edits.append(edit)
-            recorder.sources.append(source)
+        CorrectionObserver(clock: { recorder.time }, maximumFieldLength: maximumFieldLength) { conclusion, source in
+            if let edit = conclusion.edit { recorder.edits.append(edit) } else if let kept = conclusion.keptPassage { recorder.keptPassages.append(kept) }
+            if conclusion.edit != nil || conclusion.keptPassage != nil { recorder.sources.append(source) }
         }
     }
 
@@ -90,7 +92,7 @@ import XCTest
         XCTAssertEqual(recorder.edits.count, 1)
     }
 
-    func testUnchangedFieldEndsWithoutReportingAndWithoutTimers() {
+    func testUnchangedFieldEndsWithoutTimersAndReportsThePassageAsKept() {
         let recorder = Recorder(), field = Field()
         let observer = observer(recorder)
         field.value = dictated
@@ -100,6 +102,45 @@ import XCTest
         XCTAssertFalse(observer.isObserving)
         XCTAssertFalse(observer.hasScheduledTimer)
         XCTAssertTrue(recorder.edits.isEmpty)
+        XCTAssertEqual(recorder.keptPassages, [dictated])
+    }
+
+    func testUnchangedPassageIsNotKeptWhenTheUserDictatesAgainOrLeaves() {
+        let recorder = Recorder(), field = Field()
+        let observer = observer(recorder)
+        field.value = dictated
+        observer.begin(insertedText: dictated, field: field.accessors, source: source)
+        recorder.time = 10
+        observer.concludeBeforeInsertion()
+        XCTAssertFalse(observer.isObserving)
+
+        observer.begin(insertedText: dictated, field: field.accessors, source: source)
+        field.isFocused = false
+        for time in stride(from: 11.0, through: 17, by: 1) {
+            recorder.time = time
+            observer.sample()
+        }
+        XCTAssertFalse(observer.isObserving)
+        XCTAssertTrue(recorder.edits.isEmpty)
+        XCTAssertTrue(recorder.keptPassages.isEmpty)
+        XCTAssertTrue(recorder.sources.isEmpty)
+    }
+
+    func testMessageSentUnchangedReportsThePassageAsKept() {
+        let recorder = Recorder(), field = Field()
+        let observer = observer(recorder)
+        field.value = dictated
+        observer.begin(insertedText: dictated, field: field.accessors, source: source)
+        recorder.time = 4
+        observer.keyPressed(isCommit: true, at: 4)
+        field.value = ""
+        for time in [4.25, 5.5] {
+            recorder.time = time
+            observer.sample()
+        }
+        XCTAssertFalse(observer.isObserving)
+        XCTAssertTrue(recorder.edits.isEmpty)
+        XCTAssertEqual(recorder.keptPassages, [dictated])
     }
 
     func testCancelStopsEverythingAndReportsNothing() {
@@ -318,8 +359,8 @@ import XCTest
 
     func testScheduledTimersTakeTheReadings() {
         let recorder = Recorder(), field = Field()
-        let observer = CorrectionObserver(clock: { recorder.time }, pollInterval: 0.02, keystrokeDelay: 0.01) { edit, _ in
-            recorder.edits.append(edit)
+        let observer = CorrectionObserver(clock: { recorder.time }, pollInterval: 0.02, keystrokeDelay: 0.01) { conclusion, _ in
+            if let edit = conclusion.edit { recorder.edits.append(edit) }
         }
         field.value = dictated
         observer.begin(insertedText: dictated, field: field.accessors, source: source)
@@ -469,22 +510,22 @@ import XCTest
         XCTAssertEqual(request.vocabulary.corrections.map(\.canonical), ["Codex"])
     }
 
-    func testEditIsLearnedOnlyWhileBothTogglesAreOn() async throws {
+    func testEditIsLearnedOnlyWhileBothTogglesAreOn() throws {
         let (pipeline, settings) = try pipeline()
         let edit = ObservedEdit(before: dictated, after: corrected, beginsField: true)
-        func learn() async -> LearnedCorrections.Summary? {
-            await pipeline.learnCorrections(from: edit, applicationName: "Notes", bundleIdentifier: "com.apple.Notes", lexicon: lexicon)
+        func learn() -> LearnedCorrections.Summary? {
+            pipeline.learnCorrections(from: edit, applicationName: "Notes", bundleIdentifier: "com.apple.Notes", lexicon: lexicon)
         }
         for (corrections, learning) in [(false, false), (true, false), (false, true)] {
             settings.configuration.vocabularyCorrectionsEnabled = corrections
             settings.configuration.correctionLearning.isEnabled = learning
-            let summary = await learn()
+            let summary = learn()
             XCTAssertNil(summary)
             XCTAssertFalse(FileManager.default.fileExists(atPath: settings.learnedCorrections.fileURL.path))
         }
         settings.configuration.vocabularyCorrectionsEnabled = true
         settings.configuration.correctionLearning.isEnabled = true
-        let summary = await learn()
+        let summary = learn()
         XCTAssertEqual(summary, .init(activated: 1))
         let learned = try XCTUnwrap(settings.learnedCorrections.corrections.corrections.first)
         XCTAssertEqual([learned.mishearing, learned.canonical, learned.applicationName, learned.applicationBundleIdentifier],
@@ -492,30 +533,64 @@ import XCTest
         XCTAssertEqual(pipeline.prepare("then open codec again", bundleIdentifier: nil).finalText, "then open codex again")
     }
 
-    func testConfirmationSettingDelaysTheCorrection() async throws {
+    func testConfirmationSettingDelaysTheCorrection() throws {
         let (pipeline, settings) = try pipeline()
         settings.configuration.vocabularyCorrectionsEnabled = true
         settings.configuration.correctionLearning.isEnabled = true
         settings.configuration.correctionLearning.confirmationsRequired = 2
         let edit = ObservedEdit(before: dictated, after: corrected, beginsField: true)
-        let first = await pipeline.learnCorrections(from: edit, applicationName: nil, bundleIdentifier: nil, lexicon: lexicon)
+        let first = pipeline.learnCorrections(from: edit, applicationName: nil, bundleIdentifier: nil, lexicon: lexicon)
         XCTAssertEqual(first, .init(proposed: 1))
         XCTAssertEqual(pipeline.prepare("then open codec again", bundleIdentifier: nil).finalText, "then open codec again")
-        let second = await pipeline.learnCorrections(from: edit, applicationName: nil, bundleIdentifier: nil, lexicon: lexicon)
+        let second = pipeline.learnCorrections(from: edit, applicationName: nil, bundleIdentifier: nil, lexicon: lexicon)
         XCTAssertEqual(second, .init(activated: 1))
         XCTAssertEqual(pipeline.prepare("then open codec again", bundleIdentifier: nil).finalText, "then open codex again")
     }
 
-    func testEditThatHoldsNoCorrectionWritesNothing() async throws {
+    func testEditThatHoldsNoCorrectionWritesNothing() throws {
         let (pipeline, settings) = try pipeline(vocabulary: .init(corrections: [.init(canonical: "Codex", mishearings: ["codec"])]))
         settings.configuration.vocabularyCorrectionsEnabled = true
         settings.configuration.correctionLearning.isEnabled = true
         for (before, after) in [("we can ship today", "we can't ship today"), (dictated, dictated + " and then some"), (dictated, corrected)] {
-            let summary = await pipeline.learnCorrections(
+            let summary = pipeline.learnCorrections(
                 from: .init(before: before, after: after, beginsField: true), applicationName: nil, bundleIdentifier: nil, lexicon: lexicon)
             XCTAssertTrue(summary == nil || summary == .init(), before)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: settings.learnedCorrections.fileURL.path))
+    }
+
+    func testPassageTheUserKeepsDropsTheProposalForItsWords() throws {
+        let (pipeline, settings) = try pipeline()
+        settings.configuration.vocabularyCorrectionsEnabled = true
+        settings.configuration.correctionLearning.isEnabled = true
+        settings.configuration.correctionLearning.confirmationsRequired = 2
+        let edit = ObservedEdit(before: dictated, after: corrected, beginsField: true)
+        XCTAssertEqual(pipeline.learnCorrections(from: edit, keptPassage: corrected, applicationName: nil, bundleIdentifier: nil, lexicon: lexicon),
+                       .init(proposed: 1))
+        // A passage with other words changes nothing.
+        XCTAssertEqual(pipeline.learnCorrections(from: nil, keptPassage: "then open the door", applicationName: nil, bundleIdentifier: nil),
+                       .init())
+        XCTAssertEqual(settings.learnedCorrections.corrections.corrections.map(\.mishearing), ["codec"])
+        // The user dictated "codec" again and sent it as it was: they mean that word some of the time.
+        XCTAssertEqual(pipeline.learnCorrections(from: nil, keptPassage: "Then open Codec, again.", applicationName: nil, bundleIdentifier: nil),
+                       .init(declined: 1))
+        XCTAssertTrue(settings.learnedCorrections.corrections.corrections.isEmpty)
+
+        // An applied correction is never dropped this way: its mishearing cannot stand in a dictation it rewrote.
+        settings.configuration.correctionLearning.confirmationsRequired = 1
+        XCTAssertEqual(pipeline.learnCorrections(from: edit, keptPassage: corrected, applicationName: nil, bundleIdentifier: nil, lexicon: lexicon),
+                       .init(activated: 1))
+        XCTAssertEqual(pipeline.learnCorrections(from: nil, keptPassage: "then open codec again", applicationName: nil, bundleIdentifier: nil),
+                       .init())
+        XCTAssertEqual(settings.learnedCorrections.corrections.corrections.map(\.isActive), [true])
+    }
+
+    func testKeptPassageIsIgnoredWhileLearningIsOff() throws {
+        let (pipeline, settings) = try pipeline()
+        settings.configuration.vocabularyCorrectionsEnabled = true
+        settings.learnedCorrections.update { $0.corrections = [self.entry("codec", "codex", isActive: false)] }
+        XCTAssertNil(pipeline.learnCorrections(from: nil, keptPassage: "open codec", applicationName: nil, bundleIdentifier: nil))
+        XCTAssertEqual(settings.learnedCorrections.corrections.corrections.count, 1)
     }
 
     // MARK: Interface

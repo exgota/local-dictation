@@ -58,22 +58,25 @@ import TranscriptHistory
         vocabulary.merging(settings.learnedCorrections.activeVocabulary)
     }
 
-    /// Records what the user changed in a dictation after it was inserted. The comparison runs off the main thread.
-    /// Returns nil when learning is off or the edit holds nothing to record.
+    /// Records what the user did with a dictation after it was inserted: the words they changed, and the passage they
+    /// kept, which drops a proposal whose mishearing still stands in it. The lexicon defaults to the system spell
+    /// checker, which answers on the main thread. Returns nil when learning is off or there is nothing to record.
     @discardableResult func learnCorrections(
-        from edit: ObservedEdit, applicationName: String?, bundleIdentifier: String?, lexicon: WordLexicon = .system
-    ) async -> LearnedCorrections.Summary? {
-        let findings = await Task.detached(priority: .utility) { CorrectionExtractor.findings(in: edit, lexicon: lexicon) }.value
+        from edit: ObservedEdit?, keptPassage: String? = nil, applicationName: String?, bundleIdentifier: String?,
+        lexicon: WordLexicon? = nil
+    ) -> LearnedCorrections.Summary? {
         let configuration = settings.configuration
-        guard configuration.correctionLearning.isEnabled, configuration.vocabularyCorrectionsEnabled, !findings.isEmpty else { return nil }
+        guard configuration.correctionLearning.isEnabled, configuration.vocabularyCorrectionsEnabled else { return nil }
+        let findings = edit.map { CorrectionExtractor.findings(in: $0, lexicon: lexicon ?? .spellChecked) } ?? []
+        guard !findings.isEmpty || keptPassage != nil else { return nil }
         let vocabulary = self.vocabulary
         let summary = settings.learnedCorrections.update {
-            $0.record(findings, confirmationsRequired: configuration.correctionLearning.confirmationsRequired, vocabulary: vocabulary,
-                      applicationName: applicationName, applicationBundleIdentifier: bundleIdentifier)
+            $0.record(findings, keptText: keptPassage, confirmationsRequired: configuration.correctionLearning.confirmationsRequired,
+                      vocabulary: vocabulary, applicationName: applicationName, applicationBundleIdentifier: bundleIdentifier)
         }
         // Counts only. The log never holds dictated or typed words.
         if let summary, summary != .init() {
-            dictationLog.notice("corrections learned: \(summary.activated) applied, \(summary.proposed) awaiting confirmation, \(summary.retired) retired")
+            dictationLog.notice("corrections learned: \(summary.activated) applied, \(summary.proposed) awaiting confirmation, \(summary.retired) retired, \(summary.declined) declined")
         }
         return summary
     }

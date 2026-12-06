@@ -1,14 +1,16 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import DictationCore
 import TextProcessing
 
 /// Follows the field a dictation was inserted into, for about a minute, to see whether the user corrects a word.
 ///
 /// The observer holds one timer while it follows a field and none otherwise. It reads the field once a second and
 /// shortly after each key press, and stops when `CorrectionObservation` concludes, when another dictation starts, or
-/// when it is cancelled. It never reads a field other than the one the text went into, and it reports nothing once
-/// another application holds Secure Event Input.
+/// when it is cancelled. It reports each conclusion, which may hold an edit or a passage the user chose to keep. It
+/// never reads a field other than the one the text went into, and it reports nothing once another application holds
+/// Secure Event Input.
 @MainActor final class CorrectionObserver {
     /// Access to the dictated field. The accessors cross process boundaries, so each returns nil instead of waiting on
     /// an application that does not answer.
@@ -43,7 +45,7 @@ import TextProcessing
     private let pollInterval: TimeInterval
     private let keystrokeDelay: TimeInterval
     private let maximumFieldLength: Int
-    private let onEdit: @MainActor (ObservedEdit, Source) -> Void
+    private let onConclusion: @MainActor (CorrectionObservation.Conclusion, Source) -> Void
     private var session: Session?
     private var pollTimer: Timer?
     private var keystrokeTimer: Timer?
@@ -53,13 +55,13 @@ import TextProcessing
     init(
         clock: @escaping @MainActor () -> TimeInterval = monotonicSeconds, pollInterval: TimeInterval = 1,
         keystrokeDelay: TimeInterval = 0.2, maximumFieldLength: Int = CorrectionObservation.Limits().maximumFieldLength,
-        onEdit: @escaping @MainActor (ObservedEdit, Source) -> Void
+        onConclusion: @escaping @MainActor (CorrectionObservation.Conclusion, Source) -> Void
     ) {
         self.clock = clock
         self.pollInterval = pollInterval
         self.keystrokeDelay = keystrokeDelay
         self.maximumFieldLength = maximumFieldLength
-        self.onEdit = onEdit
+        self.onConclusion = onConclusion
     }
 
     isolated deinit {
@@ -142,8 +144,9 @@ import TextProcessing
 
     private func finish(_ conclusion: CorrectionObservation.Conclusion, source: Source) {
         cancel()
-        dictationLog.notice("correction observation ended: \(conclusion.ending.rawValue), \(conclusion.edit == nil ? "no edit" : "edit found")")
-        if let edit = conclusion.edit { onEdit(edit, source) }
+        let finding = conclusion.edit != nil ? "edit found" : conclusion.keptPassage != nil ? "text kept" : "no edit"
+        dictationLog.notice("correction observation ended: \(conclusion.ending.rawValue), \(finding)")
+        onConclusion(conclusion, source)
     }
 
     private func invalidateTimers() {
@@ -171,6 +174,25 @@ import TextProcessing
         session.characterCount = measurement.characterCount
         session.selection = measurement.selection
         return FieldReading(isFocused: isFocused, value: session.value, insertionPoint: measurement.selection?.upperBound)
+    }
+}
+
+extension CorrectionObserver {
+    /// Follows the field for corrections to the text just inserted into `target`. Learning must be turned on, and the
+    /// target must pass the protections that text repair observes: no password field, no Secure Event Input, no
+    /// password manager, no "Do not insert" profile and no excluded application.
+    func follow(_ text: String, in target: InsertionTarget, configuration: DictationConfiguration) {
+        guard configuration.correctionLearning.isEnabled, configuration.vocabularyCorrectionsEnabled,
+              TranscriptRepairPermission.context(for: target, configuration: configuration).permitsRepair,
+              let field = AccessibilityCorrectionField(target: target) else { return }
+        begin(insertedText: text, field: field.field,
+              source: .init(applicationName: target.applicationName, bundleIdentifier: target.bundleIdentifier))
+    }
+
+    /// A key went down and reached the focused application. Return and Enter may send the text.
+    func keyDown(_ event: TappedKeyEvent) {
+        guard isObserving else { return }
+        keyPressed(isCommit: event.keyCode == VirtualKey.carriageReturn || event.keyCode == VirtualKey.keypadEnter, at: event.time)
     }
 }
 
