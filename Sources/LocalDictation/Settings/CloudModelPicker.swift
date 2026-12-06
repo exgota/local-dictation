@@ -3,12 +3,15 @@ import SwiftUI
 struct CloudModelPicker: View {
     @ObservedObject var settings: DictationSettings
     @ObservedObject var catalogs: CloudModelCatalogStore
+    let purpose: TextModelPurpose
     let endpoint: RepairEndpoint?
     let focused: FocusState<SettingsAnchor?>.Binding
     @State private var enteringID = false
     @State private var draft = ""
 
-    private var repair: TextRepairConfiguration { settings.configuration.textRepair }
+    private var repair: TextRepairConfiguration { settings.configuration[keyPath: purpose.configuration] }
+    private var anchors: RepairFieldAnchors { .init(purpose) }
+    private var catalogState: CloudModelCatalogStore.State { catalogs.state(for: purpose) }
     private var models: [CloudModel]? { catalogs.models(for: repair.endpoint) }
     private var recommended: String? {
         var automatic = repair
@@ -16,18 +19,18 @@ struct CloudModelPicker: View {
         return automatic.resolvedModel(catalog: models)
     }
     private var manual: Bool {
-        enteringID || catalogs.status == .unlisted || (!repair.modelID.isEmpty && !(models ?? []).contains { $0.id == repair.modelID })
+        enteringID || catalogState.status == .unlisted || (!repair.modelID.isEmpty && !(models ?? []).contains { $0.id == repair.modelID })
     }
     private var placeholder: String? {
         if repair.endpoint == nil { return "Enter base URL to load models" }
-        if repair.provider != .custom && catalogs.location == nil { return "Save API key to load models" }
-        if catalogs.status == .loading && models == nil { return "Loading models…" }
+        if repair.provider != .custom && catalogState.location == nil { return "Save API key to load models" }
+        if catalogState.status == .loading && models == nil { return "Loading models…" }
         return nil
     }
     private var note: String? {
-        if catalogs.status == .unlisted { return "This server doesn’t list models. Enter a model ID." }
-        if catalogs.status == .failed { return models == nil ? "Couldn’t load models." : "Couldn’t refresh models." }
-        if catalogs.status == .loaded, manual, !repair.modelID.isEmpty {
+        if catalogState.status == .unlisted { return "This server doesn’t list models. Enter a model ID." }
+        if catalogState.status == .failed { return models == nil ? "Couldn’t load models." : "Couldn’t refresh models." }
+        if catalogState.status == .loaded, manual, !repair.modelID.isEmpty {
             return "Not listed by \(repair.provider == .custom ? "this server" : repair.provider.shortName). Use Test to check it."
         }
         return nil
@@ -41,9 +44,9 @@ struct CloudModelPicker: View {
             return recommended == nil ? .none : .automatic
         }, set: { selected in
             switch selected {
-            case .custom: enteringID = true; draft = repair.modelID; focused.wrappedValue = .model
-            case .automatic: enteringID = false; settings.configuration.textRepair.modelID = ""
-            case .model(let id): enteringID = false; settings.configuration.textRepair.modelID = id
+            case .custom: enteringID = true; draft = repair.modelID; focused.wrappedValue = anchors.model
+            case .automatic: enteringID = false; settings.configuration[keyPath: purpose.configuration].modelID = ""
+            case .model(let id): enteringID = false; settings.configuration[keyPath: purpose.configuration].modelID = id
             case .none: break
             }
         })
@@ -54,6 +57,7 @@ struct CloudModelPicker: View {
             HStack(spacing: 6) {
                 if let placeholder {
                     Picker("Model", selection: .constant(0)) { Text(placeholder).tag(0) }.labelsHidden().disabled(true)
+                        .frame(maxWidth: 260, alignment: .leading)
                 } else {
                     let remaining = (models ?? []).filter { $0.id != recommended }
                     if repair.provider == .openrouter, (models?.count ?? 0) > 30 {
@@ -70,7 +74,7 @@ struct CloudModelPicker: View {
                         } label: {
                             Text(manual ? "Custom…" : (models?.first { $0.id == repair.resolvedModel(catalog: models) }?.title
                                 ?? repair.resolvedModel(catalog: models) ?? "Choose a model")).lineLimit(1)
-                        }.accessibilityLabel("Model")
+                        }.frame(maxWidth: 260, alignment: .leading).accessibilityLabel("Model")
                     } else {
                         Picker("Model", selection: choice) {
                             if choice.wrappedValue == .none { Text("Choose a model").tag(Choice.none).disabled(true) }
@@ -78,25 +82,26 @@ struct CloudModelPicker: View {
                             ForEach(remaining) { Text($0.title).tag(Choice.model($0.id)) }
                             Divider()
                             Text("Custom…").tag(Choice.custom)
-                        }.labelsHidden()
+                        }.labelsHidden().frame(maxWidth: 260, alignment: .leading)
                     }
                 }
-                if catalogs.status == .loading { ProgressView().controlSize(.small).frame(width: 22) }
+                if catalogState.status == .loading { ProgressView().controlSize(.small).frame(width: 22) }
                 else {
-                    Button { catalogs.load(settings, force: true) } label: { Image(systemName: "arrow.clockwise") }
+                    Button { catalogs.load(settings, force: true, purpose: purpose) } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless).frame(width: 22).help("Refresh models").accessibilityLabel("Refresh models")
-                        .disabled(placeholder != nil || catalogs.status == .unreadableKey)
+                        .disabled(placeholder != nil || catalogState.status == .unreadableKey)
                 }
             }.fixedSize()
             if placeholder == nil && manual {
                 TextField("Model ID", text: $draft, prompt: Text(recommended ?? "Model ID")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 260)
-                    .accessibilityLabel("Model ID").autocorrectionDisabled().focused(focused, equals: .model)
+                    .accessibilityLabel("Model ID").autocorrectionDisabled().focused(focused, equals: anchors.model)
                     .onAppear { draft = repair.modelID }
                     .onSubmit { commit(); focused.wrappedValue = nil }
-                    .onChange(of: focused.wrappedValue) { old, new in if old == .model && new != .model { commit() } }
+                    .onChange(of: focused.wrappedValue) { old, new in if old == anchors.model && new != anchors.model { commit() } }
             }
             if let note, placeholder == nil {
-                Text(note).font(.caption).foregroundStyle(catalogs.status == .failed ? Color.red : .secondary)
+                Text(note).font(.caption).foregroundStyle(catalogState.status == .failed ? Color.red : .secondary)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .leading)
                     .accessibilityAddTraits(.updatesFrequently)
             }
         } }
@@ -115,7 +120,7 @@ struct CloudModelPicker: View {
 
     private func commit() {
         guard repair.mode == .cloud, repair.endpoint == endpoint else { return }
-        settings.configuration.textRepair.modelID = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.configuration[keyPath: purpose.configuration].modelID = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         enteringID = false
     }
 }

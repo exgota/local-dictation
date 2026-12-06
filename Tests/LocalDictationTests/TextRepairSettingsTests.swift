@@ -185,6 +185,13 @@ final class TextRepairSettingsTests: XCTestCase {
         settle()
         XCTAssertFalse(descendants(tabs.view).contains { $0 is NSSecureTextField })
         XCTAssertEqual(window.frame.height, offHeight, accuracy: 1)
+        settings.configuration.selectionEdit.mode = .cloud
+        settle()
+        XCTAssertEqual(descendants(tabs.view).filter { $0 is NSSecureTextField }.count, 1)
+        settings.configuration.textRepair.mode = .cloud
+        settle()
+        XCTAssertEqual(descendants(tabs.view).filter { $0 is NSSecureTextField }.count, 2)
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).height, SettingsPaneRoot.maximumHeight, accuracy: 1)
     }
 
     @MainActor func testEveryTabTitlesTheWindowAndKeepsOneHeight() throws {

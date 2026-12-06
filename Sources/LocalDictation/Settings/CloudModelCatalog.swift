@@ -92,16 +92,24 @@ enum CloudModelCatalog {
         let baseURL: URL
     }
 
-    @Published private(set) var status = Status.idle
-    @Published private(set) var location: RepairCredentialLocation?
-    @Published private(set) var problem: Problem?
+    struct State {
+        var status = Status.idle
+        var location: RepairCredentialLocation?
+        var problem: Problem?
+        fileprivate var consecutiveFailure: Problem?
+    }
+
+    @Published private var states: [TextModelPurpose: State] = [:]
+    func state(for purpose: TextModelPurpose) -> State { states[purpose] ?? State() }
     @Published private var cache: [String: Cached]
     private let fileURL: URL?
     let secrets: any RepairSecretStoring
     let session: URLSession
-    private var loadTask: Task<Void, Never>?
-    private var generation = UUID()
-    private var consecutiveFailure: Problem?
+    private struct Load {
+        let identifier: UUID
+        let task: Task<Void, Never>
+    }
+    private var loads: [TextModelPurpose: Load] = [:]
 
     static var cacheURL: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -118,92 +126,124 @@ enum CloudModelCatalog {
     }
 
     func models(for endpoint: RepairEndpoint?) -> [CloudModel]? {
-        guard let endpoint, let saved = cache[endpoint.account.rawValue], saved.baseURL == endpoint.baseURL else { return nil }
-        return saved.models
+        endpoint.flatMap { cachedCatalog(for: $0)?.models }
     }
 
-    func reset() {
-        loadTask?.cancel()
-        loadTask = nil
-        generation = UUID()
-        status = .idle
-        location = nil
-        clearFailures()
+    private func cacheKey(for endpoint: RepairEndpoint) -> String {
+        endpoint.account.rawValue + "\n" + endpoint.baseURL.absoluteString
     }
 
-    func clearFailures() {
-        consecutiveFailure = nil
-        problem = nil
+    private func cachedCatalog(for endpoint: RepairEndpoint) -> Cached? {
+        // Older caches stored one value per credential account; the two features can use different paths.
+        let saved = cache[cacheKey(for: endpoint)] ?? cache[endpoint.account.rawValue]
+        return saved?.baseURL == endpoint.baseURL ? saved : nil
     }
 
-    func record(_ failure: TranscriptRepairFailure?, for repair: TextRepairConfiguration, in settings: DictationSettings, test: Bool = false) {
-        guard settings.configuration.textRepair == repair, repair.mode == .cloud else { return }
+    func reset(_ purpose: TextModelPurpose) {
+        loads.removeValue(forKey: purpose)?.task.cancel()
+        states[purpose] = nil
+    }
+
+    func clearFailures(_ purpose: TextModelPurpose) {
+        states[purpose]?.consecutiveFailure = nil
+        states[purpose]?.problem = nil
+    }
+
+    func record(_ failure: TranscriptRepairFailure?, for repair: TextRepairConfiguration, in settings: DictationSettings,
+                test: Bool = false, purpose: TextModelPurpose = .repair) {
+        guard !settings.configuration.modelProcessingRestricted,
+              settings.configuration[keyPath: purpose.configuration] == repair, repair.mode == .cloud else { return }
         let candidate: Problem?
         switch failure {
         case .http(401), .http(403): candidate = .rejectedKey
         case .http(404): candidate = .missingModel
         default: candidate = nil
         }
-        if failure == nil { clearFailures(); return }
-        if let candidate, test || consecutiveFailure == candidate { problem = candidate }
-        consecutiveFailure = candidate
-        if candidate == .missingModel && !test && status != .loading { load(settings, force: true) }
+        if failure == nil { clearFailures(purpose); return }
+        var state = state(for: purpose)
+        if let candidate, test || state.consecutiveFailure == candidate { state.problem = candidate }
+        state.consecutiveFailure = candidate
+        states[purpose] = state
+        if candidate == .missingModel && !test && state.status != .loading { load(settings, force: true, purpose: purpose) }
     }
 
-    func load(_ settings: DictationSettings, force: Bool = false) {
-        let repair = settings.configuration.textRepair
-        guard repair.mode == .cloud, let endpoint = repair.endpoint else { reset(); return }
-        do { location = try secrets.location(for: endpoint.account) }
-        catch { reset(); status = .unreadableKey; return }
-        guard endpoint.provider == .custom || location != nil else { reset(); status = .needsKey; return }
+    func load(_ settings: DictationSettings, force: Bool = false, purpose: TextModelPurpose = .repair) {
+        let repair = settings.configuration[keyPath: purpose.configuration]
+        guard !settings.configuration.modelProcessingRestricted, repair.mode == .cloud, let endpoint = repair.endpoint
+        else { reset(purpose); return }
+
+        var state = state(for: purpose)
+        do { state.location = try secrets.location(for: endpoint.account) }
+        catch { reset(purpose); states[purpose] = State(status: .unreadableKey); return }
+        guard endpoint.provider == .custom || state.location != nil
+        else { reset(purpose); states[purpose] = State(status: .needsKey); return }
         if !force {
-            if loadTask != nil { return }
-            if let saved = cache[endpoint.account.rawValue], saved.baseURL == endpoint.baseURL,
+            if loads[purpose] != nil { return }
+            if let saved = cachedCatalog(for: endpoint),
                Date().timeIntervalSince(saved.loadedAt) < 86_400 {
-                if status == .idle { status = .loaded }
+                if state.status == .idle { state.status = .loaded }
+                states[purpose] = state
                 return
             }
         }
-        loadTask?.cancel()
-        let id = UUID()
-        generation = id
-        status = .loading
-        loadTask = Task {
-            defer { if generation == id { loadTask = nil } }
+        loads[purpose]?.task.cancel()
+        let identifier = UUID()
+        state.status = .loading
+        states[purpose] = state
+        let task = Task {
+            defer { if loads[purpose]?.identifier == identifier { loads[purpose] = nil } }
             let permitted: @MainActor @Sendable () -> Bool = { [self, settings] in
-                let current = settings.configuration.textRepair
-                return generation == id && current.mode == .cloud && current.endpoint == endpoint
+                let current = settings.configuration[keyPath: purpose.configuration]
+                return loads[purpose]?.identifier == identifier && !settings.configuration.modelProcessingRestricted
+                    && current.mode == .cloud && current.endpoint == endpoint
             }
             guard permitted() else { return }
             do {
                 let key = try secrets.key(for: endpoint.account)
-                guard key?.isEmpty == false || endpoint.provider == .custom else { status = .needsKey; return }
+                guard key?.isEmpty == false || endpoint.provider == .custom else {
+                    states[purpose]?.status = .needsKey
+                    return
+                }
                 let models = try await CloudModelCatalog.fetch(endpoint: endpoint, key: key, session: session, mayLoad: permitted)
                 guard permitted() else { return }
-                cache[endpoint.account.rawValue] = Cached(models: models, loadedAt: Date(), baseURL: endpoint.baseURL)
+                cache[cacheKey(for: endpoint)] = Cached(models: models, loadedAt: Date(), baseURL: endpoint.baseURL)
                 persist()
-                status = .loaded
-                if problem == .rejectedKey { clearFailures() }
+                states[purpose]?.status = .loaded
+                if states[purpose]?.problem == .rejectedKey { clearFailures(purpose) }
             } catch {
                 guard permitted() else { return }
                 switch error {
                 case TranscriptRepairFailure.http(401), TranscriptRepairFailure.http(403):
-                    status = .rejected
-                    problem = .rejectedKey
+                    states[purpose]?.status = .rejected
+                    states[purpose]?.problem = .rejectedKey
                 case TranscriptRepairFailure.http(404) where endpoint.provider == .custom:
-                    cache[endpoint.account.rawValue] = nil
+                    cache[cacheKey(for: endpoint)] = nil
+                    if cache[endpoint.account.rawValue]?.baseURL == endpoint.baseURL { cache[endpoint.account.rawValue] = nil }
                     persist()
-                    status = .unlisted
-                default: status = .failed
+                    states[purpose]?.status = .unlisted
+                default: states[purpose]?.status = .failed
                 }
             }
         }
+        loads[purpose] = Load(identifier: identifier, task: task)
     }
 
-    func removeCatalog(for account: RepairCredentialAccount) {
-        reset()
-        cache[account.rawValue] = nil
-        persist()
+    /// Both features share one credential for the provider account. Discard stale connection state in both.
+    func credentialChanged(for account: RepairCredentialAccount, in settings: DictationSettings, removed: Bool = false) {
+        if removed {
+            cache = cache.filter { $0.key != account.rawValue && !$0.key.hasPrefix(account.rawValue + "\n") }
+            persist()
+        }
+        for purpose in TextModelPurpose.allCases {
+            let configuration = settings.configuration[keyPath: purpose.configuration]
+            guard configuration.mode == .cloud, configuration.endpoint?.account == account else { continue }
+            reset(purpose)
+            if removed && configuration.provider != .custom {
+                states[purpose] = State(status: .needsKey)
+            } else {
+                load(settings, force: !removed, purpose: purpose)
+            }
+        }
     }
 
     private func persist() {

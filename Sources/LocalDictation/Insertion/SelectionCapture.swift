@@ -45,13 +45,19 @@ import TextProcessing
     static let copyTimeout: TimeInterval = 0.35
 
     /// Whether Edit Mode may run in `target` at all, before anything is read from it.
-    static func gate(_ target: InsertionTarget, configuration: DictationConfiguration) -> Failure? {
+    static func gate(_ target: InsertionTarget, configuration: DictationConfiguration,
+                     secureInput: Bool = IsSecureEventInputEnabled()) -> Failure? {
         guard target.processIdentifier != getpid(), target.setupTextTarget == nil else { return .noFocusedField }
-        if target.wasSecure || IsSecureEventInputEnabled() { return .protectedField }
+        if target.wasSecure || secureInput { return .protectedField }
         let profile = configuration.profiles.profile(forBundleIdentifier: target.bundleIdentifier)
-        // A per-application override cannot opt a known password manager into reading its fields.
-        guard SelectionEditGate.permitsEditing(profile: profile),
-              ProfileResolver().profile(forBundleIdentifier: target.bundleIdentifier).producesText
+        // Overrides cannot opt terminals or password managers into Edit selection.
+        guard !configuration.modelProcessingRestricted,
+              let bundleIdentifier = target.bundleIdentifier, !bundleIdentifier.isEmpty,
+              SelectionEditGate.permitsEditing(profile: profile),
+              SelectionEditGate.permitsEditing(profile: ProfileResolver().profile(forBundleIdentifier: bundleIdentifier)),
+              !configuration.textRepair.excludedApplications.contains(where: {
+                  $0.caseInsensitiveCompare(bundleIdentifier) == .orderedSame
+              })
         else { return .disabledInApplication(target.applicationName) }
         return nil
     }

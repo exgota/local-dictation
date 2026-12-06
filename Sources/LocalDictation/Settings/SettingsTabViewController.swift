@@ -41,8 +41,9 @@ struct SettingsActions {
 
     var attention: [SettingsAttention] {
         let configuration = settings.configuration, catalogs = settings.modelCatalogs, repair = configuration.textRepair
+        let catalogState = catalogs.state(for: .repair)
         return SettingsAttention.items(configuration: configuration, notices: notices, availability: availability,
-            status: catalogs.status, problem: catalogs.problem, hasKey: catalogs.location != nil,
+            status: catalogState.status, problem: catalogState.problem, hasKey: catalogState.location != nil,
             modelID: repair.resolvedModel(catalog: catalogs.models(for: repair.endpoint)),
             folderFailed: settings.failedTranscriptFolder == configuration.transcriptFolder.url, update: settings.pendingUpdateVersion)
     }

@@ -22,16 +22,36 @@ struct TranscriptRepairPermission: Equatable {
     }
 
     @MainActor static func consent(for target: InsertionTarget?, configuration: DictationConfiguration,
+                                   purpose: TextModelPurpose = .repair,
                                    availability: AppleIntelligenceAvailability = FoundationModelsRepairer.availability) -> Self {
-        guard let target, context(for: target, configuration: configuration).permitsRepair else { return .init() }
-        let settings = configuration.textRepair
+        guard let target, !configuration.modelProcessingRestricted else { return .init() }
+        let settings: TextRepairConfiguration
+        switch purpose {
+        case .repair:
+            guard context(for: target, configuration: configuration).permitsRepair else { return .init() }
+            settings = configuration.textRepair
+        case .selectionEdit:
+            guard SelectionCapture.gate(target, configuration: configuration) == nil else { return .init() }
+            switch configuration.selectionEdit.mode {
+            case .followRepair:
+                // Existing Edit shortcuts always use Apple Intelligence when no cloud edit is available.
+                return .init(local: availability == .available, cloud: destination(for: configuration.textRepair))
+            case .appleIntelligence: return .init(local: availability == .available)
+            case .cloud: settings = configuration.selectionEdit.cloudConfiguration
+            }
+        }
         switch settings.mode {
         case .off: return .init()
         case .appleIntelligence: return .init(local: availability != .unsupported)
         case .cloud:
-            return .init(local: settings.offlineFallback && availability != .unsupported,
-                         cloud: settings.endpoint.map { Destination(endpoint: $0, modelPreference: settings.modelID) })
+            let mayUseLocal = purpose == .selectionEdit ? availability == .available : availability != .unsupported
+            return .init(local: settings.offlineFallback && mayUseLocal, cloud: destination(for: settings))
         }
+    }
+
+    private static func destination(for settings: TextRepairConfiguration) -> Destination? {
+        guard settings.mode == .cloud else { return nil }
+        return settings.endpoint.map { Destination(endpoint: $0, modelPreference: settings.modelID) }
     }
 
     /// An external app may not have built its AX tree at press time. Remember only the original policy
@@ -45,9 +65,11 @@ struct TranscriptRepairPermission: Equatable {
     }
 
     @MainActor static func current(for target: InsertionTarget?, configuration: DictationConfiguration,
+                                   purpose: TextModelPurpose = .repair,
+                                   availability: AppleIntelligenceAvailability = FoundationModelsRepairer.availability,
                                    resolve: @MainActor (InsertionTarget) -> AXUIElement? = { $0.resolvedFocusedElement() },
                                    isUnprotected: @MainActor (AXUIElement) -> Bool = hasUnprotectedSubrole) -> Self {
-        let allowed = consent(for: target, configuration: configuration)
+        let allowed = consent(for: target, configuration: configuration, purpose: purpose, availability: availability)
         guard allowed != .init(), let target else { return .init() }
         if let setup = target.setupTextTarget {
             guard setup.isStillFocused else { return .init() }

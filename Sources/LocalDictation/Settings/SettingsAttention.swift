@@ -15,10 +15,11 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
 enum SettingsAnchor: Hashable {
     case microphone, speechModel, accessibility, functionKey, baseURL, key, model, appleIntelligence, folder, update
+    case selectionBaseURL, selectionKey, selectionModel
     var pane: SettingsPane {
         switch self {
         case .microphone, .speechModel, .accessibility, .functionKey, .update: .general
-        case .baseURL, .key, .model, .appleIntelligence: .repair
+        case .baseURL, .key, .model, .appleIntelligence, .selectionBaseURL, .selectionKey, .selectionModel: .repair
         case .folder: .history
         }
     }

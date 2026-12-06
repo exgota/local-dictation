@@ -43,14 +43,10 @@ struct RepairPane: View {
     @ObservedObject var catalogs: CloudModelCatalogStore
     let availability: AppleIntelligenceAvailability
     let focused: FocusState<SettingsAnchor?>.Binding
-    private struct EditorIdentity: Hashable {
-        let field: SettingsAnchor
-        let endpoint: RepairEndpoint?
-    }
-    @State private var editingEndpoint = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
     private var repair: TextRepairConfiguration { settings.configuration.textRepair }
+    private var selection: SelectionEditConfiguration { settings.configuration.selectionEdit }
 
     var body: some View {
         Form {
@@ -61,39 +57,37 @@ struct RepairPane: View {
                 availabilityRow
                 if repair.mode == .cloud {
                     Text(RepairModeControl.disclosure + ". Audio stays on this Mac.").font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 300, alignment: .leading)
                 }
             }
             if repair.mode == .cloud {
                 SettingsGroupSeparator()
                 Section {
-                    Picker("Provider:", selection: Binding(get: { repair.provider }, set: { provider in
-                        var updated = repair
-                        updated.provider = provider
-                        updated.modelID = ""
-                        settings.configuration.textRepair = updated
-                    })) {
-                        ForEach(CloudRepairProvider.allCases.filter { $0 != .custom }, id: \.self) {
-                            Text($0.displayName).tag($0)
+                    CloudRepairFields(settings: settings, catalogs: catalogs, purpose: .repair,
+                                      availability: availability, focused: focused)
+                }
+            }
+            SettingsGroupSeparator()
+            Section {
+                Picker("Edit selection:", selection: $settings.configuration.selectionEdit.mode) {
+                    ForEach(SelectionEditMode.allCases, id: \.self) { mode in
+                        if mode != .appleIntelligence || availability != .unsupported || selection.mode == .appleIntelligence {
+                            Text(mode.title).tag(mode)
                         }
-                        Divider()
-                        Text(CloudRepairProvider.custom.displayName).tag(CloudRepairProvider.custom)
-                    }.fixedSize()
-                    if repair.provider == .custom {
-                        RepairBaseURLField(settings: settings, editingEndpoint: $editingEndpoint, focused: focused).settingsAnchor(.baseURL)
                     }
-                    RepairKeyControls(settings: settings, catalogs: catalogs, endpoint: repair.endpoint, focused: focused)
-                        .id(EditorIdentity(field: .key, endpoint: repair.endpoint))
-                        .disabled(editingEndpoint).settingsAnchor(.key)
-                    CloudModelPicker(settings: settings, catalogs: catalogs, endpoint: repair.endpoint, focused: focused)
-                        .id(EditorIdentity(field: .model, endpoint: repair.endpoint))
-                        .disabled(editingEndpoint).settingsAnchor(.model)
-                    if availability != .unsupported {
-                        Toggle("Fall back to Apple Intelligence offline", isOn: Binding(get: {
-                            repair.offlineFallback && availability != .disabledInSystemSettings
-                        }, set: { settings.configuration.textRepair.offlineFallback = $0 }))
-                        .disabled(availability == .disabledInSystemSettings)
-                    }
+                }.fixedSize()
+                if selection.mode == .cloud {
+                    Text("Sends the selected text and spoken instruction to this provider.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 300, alignment: .leading)
+                    CloudRepairFields(settings: settings, catalogs: catalogs, purpose: .selectionEdit,
+                                      availability: availability, focused: focused)
+                } else if selection.mode == .followRepair {
+                    Text("Uses Repair’s cloud model if enabled, with Apple Intelligence when available.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 300, alignment: .leading)
+                } else if availability == .unsupported {
+                    Text("Apple Intelligence is unavailable on this Mac.").font(.caption).foregroundStyle(.secondary)
                 }
             }
             SettingsGroupSeparator()
@@ -102,36 +96,98 @@ struct RepairPane: View {
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: repair.mode)
-        .onAppear { catalogs.load(settings) }
-        .onChange(of: repair.mode) { catalogs.load(settings) }
-        .onChange(of: repair.endpoint) { catalogs.load(settings) }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selection.mode)
     }
 
     @ViewBuilder private var availabilityRow: some View {
         if availability == .disabledInSystemSettings {
-            SettingsProblemFootnote(problem: .appleIntelligence(chosen: repair.mode == .appleIntelligence) {
+            SettingsProblemFootnote(problem: .appleIntelligence(chosen: repair.mode == .appleIntelligence || selection.mode == .appleIntelligence) {
                 openURL(SettingsAttention.appleIntelligenceSettingsURL)
             })
-        } else if availability == .preparing && (repair.mode == .appleIntelligence || (repair.mode == .cloud && repair.offlineFallback)) {
+        } else if availability == .preparing && (repair.mode == .appleIntelligence || (repair.mode == .cloud && repair.offlineFallback)
+                                                  || selection.mode != .cloud || selection.offlineFallback) {
             Text("Apple Intelligence is getting ready").foregroundStyle(.secondary)
         }
     }
 }
 
-private struct RepairBaseURLField: View {
+struct RepairFieldAnchors {
+    let baseURL: SettingsAnchor
+    let key: SettingsAnchor
+    let model: SettingsAnchor
+
+    init(_ purpose: TextModelPurpose) {
+        switch purpose {
+        case .repair: (baseURL, key, model) = (.baseURL, .key, .model)
+        case .selectionEdit: (baseURL, key, model) = (.selectionBaseURL, .selectionKey, .selectionModel)
+        }
+    }
+}
+
+private struct CloudRepairFields: View {
+    private struct EditorIdentity: Hashable {
+        let field: SettingsAnchor
+        let endpoint: RepairEndpoint?
+    }
     @ObservedObject var settings: DictationSettings
+    @ObservedObject var catalogs: CloudModelCatalogStore
+    let purpose: TextModelPurpose
+    let availability: AppleIntelligenceAvailability
+    let focused: FocusState<SettingsAnchor?>.Binding
+    @State private var editingEndpoint = false
+
+    private var configuration: Binding<TextRepairConfiguration> {
+        $settings.configuration[dynamicMember: purpose.configuration]
+    }
+
+    var body: some View {
+        let repair = configuration.wrappedValue
+        let anchors = RepairFieldAnchors(purpose)
+        Picker("Provider:", selection: Binding(get: { configuration.wrappedValue.provider }, set: { provider in
+            var updated = configuration.wrappedValue
+            updated.provider = provider
+            updated.modelID = ""
+            configuration.wrappedValue = updated
+        })) {
+            ForEach(CloudRepairProvider.allCases.filter { $0 != .custom }, id: \.self) {
+                Text($0.displayName).tag($0)
+            }
+            Divider()
+            Text(CloudRepairProvider.custom.displayName).tag(CloudRepairProvider.custom)
+        }.fixedSize()
+        if repair.provider == .custom {
+            RepairBaseURLField(configuration: configuration, editingEndpoint: $editingEndpoint, focused: focused, anchor: anchors.baseURL)
+                .settingsAnchor(anchors.baseURL)
+        }
+        RepairKeyControls(settings: settings, catalogs: catalogs, purpose: purpose, endpoint: repair.endpoint, focused: focused)
+            .id(EditorIdentity(field: anchors.key, endpoint: repair.endpoint)).disabled(editingEndpoint).settingsAnchor(anchors.key)
+            .onChange(of: repair.endpoint, initial: true) { catalogs.load(settings, purpose: purpose) }
+        CloudModelPicker(settings: settings, catalogs: catalogs, purpose: purpose, endpoint: repair.endpoint, focused: focused)
+            .id(EditorIdentity(field: anchors.model, endpoint: repair.endpoint)).disabled(editingEndpoint).settingsAnchor(anchors.model)
+        if availability != .unsupported {
+            Toggle("Fall back to Apple Intelligence offline", isOn: Binding(get: {
+                repair.offlineFallback && availability != .disabledInSystemSettings
+            }, set: { configuration.offlineFallback.wrappedValue = $0 }))
+            .disabled(availability == .disabledInSystemSettings)
+        }
+    }
+}
+
+private struct RepairBaseURLField: View {
+    @Binding var configuration: TextRepairConfiguration
     @Binding var editingEndpoint: Bool
     let focused: FocusState<SettingsAnchor?>.Binding
+    let anchor: SettingsAnchor
     @State private var draft = ""
     @State private var committed = false
-    private var saved: String { settings.configuration.textRepair.baseURL }
+    private var saved: String { configuration.baseURL }
 
     var body: some View {
         LabeledContent("Base URL:") {
             VStack(alignment: .leading, spacing: 4) {
                 TextField("Base URL", text: $draft, prompt: Text("https://api.example.com/v1"))
                     .labelsHidden().textFieldStyle(.roundedBorder).autocorrectionDisabled().frame(width: 260)
-                    .focused(focused, equals: .baseURL).onSubmit { commit() }
+                    .focused(focused, equals: anchor).onSubmit { commit() }
                 if !draft.isEmpty, case .failure(let reason) = RepairEndpoint.validate(draft), committed || reason == .insecure {
                     Text(reason.rawValue).font(.caption).foregroundStyle(.red)
                 }
@@ -141,21 +197,21 @@ private struct RepairBaseURLField: View {
         .onChange(of: draft) { editingEndpoint = draft != saved }
         .onDisappear { editingEndpoint = false }
         .onChange(of: focused.wrappedValue) { old, new in
-            if old == .baseURL && new != .baseURL { commit() }
-            if new == .baseURL { committed = false }
+            if old == anchor && new != anchor { commit() }
+            if new == anchor { committed = false }
         }
     }
 
     private func commit() {
-        guard settings.configuration.textRepair.provider == .custom else { return }
+        guard configuration.provider == .custom else { return }
         draft = (try? RepairEndpoint.validate(draft).get())?.absoluteString ?? draft.trimmingCharacters(in: .whitespacesAndNewlines)
         committed = true
         editingEndpoint = false
         guard draft != saved else { return }
-        var repair = settings.configuration.textRepair
+        var repair = configuration
         let original = repair.endpoint
         repair.baseURL = draft
         if repair.endpoint != original { repair.modelID = "" }
-        settings.configuration.textRepair = repair
+        configuration = repair
     }
 }

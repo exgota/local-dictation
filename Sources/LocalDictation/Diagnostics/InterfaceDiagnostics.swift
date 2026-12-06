@@ -1,5 +1,6 @@
 #if DEBUG || MOON_DIAGNOSTICS
 import AppKit
+import DictationCore
 import SwiftUI
 import TextProcessing
 import TranscriptHistory
@@ -20,7 +21,7 @@ extension EnvironmentValues {
         try FileManager.default.createDirectory(at: fixtureDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixtureDirectory) }
         try renderSettings(directory: directory, fixtureDirectory: fixtureDirectory, captureWindow: settingsOnly)
-        if settingsOnly { return }
+        if settingsOnly || ProcessInfo.processInfo.environment["LOCAL_DICTATION_RENDER_SET"] == "edit-selection" { return }
         let settings = DictationSettings(fileURL: fixtureDirectory.appendingPathComponent("settings.json"))
         settings.configuration.profiles.defaultProfile = .chat
         settings.configuration.vocabularyCorrectionsEnabled = true
@@ -170,6 +171,21 @@ extension EnvironmentValues {
                 SettingsAttentionFixture.clean.apply(to: settings)
             }
             settings.configuration.textRepair.mode = .appleIntelligence
+            if renderSet == "edit-selection" {
+                settings.configuration.editModifierChord = ModifierChord([.function, .control])
+                settings.configuration.selectionEdit.mode = .followRepair
+                try pane("general", .general)
+                try pane("repair", .repair)
+                settings.configuration.selectionEdit.provider = .openrouter
+                settings.configuration.selectionEdit.mode = .cloud
+                settings.configuration.selectionEdit.modelID = "sample/second"
+                try pane("repair_cloud_selection_edit", .repair)
+                settings.configuration.textRepair.baseURL = customURL
+                settings.configuration.textRepair.provider = .custom
+                settings.configuration.textRepair.mode = .cloud
+                try pane("repair_both_cloud", .repair)
+                continue
+            }
             if renderSet == "attention" {
                 try attentionPanes(SettingsAttentionFixture.attention)
                 continue

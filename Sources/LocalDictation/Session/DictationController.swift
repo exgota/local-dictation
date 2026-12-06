@@ -25,7 +25,11 @@ import os
     private var hotkeySuspensionReasons: Set<HotkeySuspensionReason> = [] { didSet { publishTapState() } }
 
     func setHotkeysSuspended(_ suspended: Bool, for reason: HotkeySuspensionReason) {
-        if suspended { hotkeySuspensionReasons.insert(reason) } else { hotkeySuspensionReasons.remove(reason) }
+        if suspended {
+            cancelModifierEdit()
+            hotkeys.resetKeyPresses()
+            hotkeySuspensionReasons.insert(reason)
+        } else { hotkeySuspensionReasons.remove(reason) }
     }
 
     let settings: DictationSettings
@@ -52,10 +56,11 @@ import os
         let hadFocusedFieldAtStart: Bool
         var trigger: Trigger
         var target: InsertionTarget?
-        var repairPermission: TranscriptRepairPermission
+        var modelPermission: TranscriptRepairPermission
         let streaming: RecordingTranscription
         /// Set for an Edit Mode recording: the speech is an instruction for this selection, not text to insert.
         var edit: CapturedSelection? = nil
+        var modelPurpose: TextModelPurpose { edit == nil ? .repair : .selectionEdit }
     }
 
     /// A dictation that stopped recording and has not finished transcribing and inserting.
@@ -89,6 +94,7 @@ import os
     private var briefDisplayIdentifier: UUID?
     /// The selection being read after the Edit shortcut, before its recording starts.
     private var editCapture: Task<Void, Never>?
+    private var modifierEditStarted = false
     private lazy var selectionEditing = SelectionEditService(settings: settings)
 
     var onRequiresAttention: () -> Void = {}
@@ -117,14 +123,17 @@ import os
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] configuration in
-                self?.hotkeys.configuration = configuration
-                self?.eventTap.sharedState.publish(configuration: configuration)
+                guard let self else { return }
+                if self.hotkeys.configuration.editModifierChord != configuration.editModifierChord { self.cancelModifierEdit() }
+                self.hotkeys.configuration = configuration
+                self.eventTap.sharedState.publish(configuration: configuration)
             }
             .store(in: &subscriptions)
         settings.$configuration.dropFirst().sink { [weak self] configuration in
             guard let self, let recording = self.recording else { return }
-            let ceiling = TranscriptRepairPermission.consent(for: recording.target, configuration: configuration)
-            self.recording?.repairPermission = recording.repairPermission.intersection(with: ceiling)
+            let ceiling = TranscriptRepairPermission.consent(for: recording.target, configuration: configuration,
+                                                             purpose: recording.modelPurpose)
+            self.recording?.modelPermission = recording.modelPermission.intersection(with: ceiling)
         }.store(in: &subscriptions)
         settings.$configuration.map { $0.correctionLearning.isEnabled && $0.vocabularyCorrectionsEnabled }
             .removeDuplicates().dropFirst()
@@ -173,7 +182,8 @@ import os
     }
 
     private func reinstallHotkeysAfterWake() {
-        hotkeys.resetSession()
+        cancelModifierEdit()
+        hotkeys.resetKeyPresses()
         if eventTap.health.isInstalled {
             dictationLog.notice("event tap reinstalled after wake: \(self.eventTap.reinstall())")
         }
@@ -240,14 +250,27 @@ import os
         case .pauseToggled:
             togglePause()
         case .editRequested:
-            if let recording {
-                // A second press finishes the instruction. During ordinary dictation the shortcut does nothing.
-                if recording.edit != nil { finishRecording() } else { NSSound.beep() }
-            } else {
-                beginEdit()
-            }
+            toggleEdit()
         case .editHoldEnded:
             if recording?.edit != nil { finishRecording() }
+        case .modifierEditBegan:
+            // The second tap is committed only on release so a following keyboard shortcut cannot stop the edit.
+            guard recording == nil, editCapture == nil else { return }
+            beginEdit()
+            modifierEditStarted = editCapture != nil
+        case .modifierEditReleased(let held):
+            let startedHere = modifierEditStarted
+            modifierEditStarted = false
+            if startedHere {
+                if held {
+                    if recording?.edit != nil { finishRecording() }
+                    else { editCapture?.cancel(); editCapture = nil }
+                }
+            } else if recording != nil {
+                toggleEdit()
+            }
+        case .modifierEditCancelled:
+            cancelModifierEdit()
         case .scheduleDeadline(let deadline):
             deadlineTimer?.invalidate()
             deadlineTimer = Timer.scheduledTimer(withTimeInterval: max(0, deadline - monotonicSeconds()), repeats: false) { [weak self] _ in
@@ -276,6 +299,7 @@ import os
     }
 
     func togglePause() {
+        modifierEditStarted = false
         editCapture?.cancel()
         editCapture = nil
         if !isPaused && phase != .idle {
@@ -300,7 +324,7 @@ import os
     private func secureInputChanged(_ holder: SecureInputMonitor.Holder?) {
         if let holder {
             correctionObserver.cancel()
-            recording?.repairPermission = .init()
+            recording?.modelPermission = .init()
             dictationLog.notice("secure input held by \(holder.applicationName)")
         }
         objectWillChange.send()
@@ -317,15 +341,30 @@ import os
 
     // MARK: Session
 
+    private func toggleEdit() {
+        if let recording {
+            if recording.edit != nil { finishRecording() } else { NSSound.beep() }
+        } else {
+            beginEdit()
+        }
+    }
+
+    private func cancelModifierEdit() {
+        guard modifierEditStarted else { return }
+        modifierEditStarted = false
+        editCapture?.cancel()
+        editCapture = nil
+        if recording?.edit != nil { cancel(playCue: false) }
+    }
+
     /// Edit Mode: reads the selection, then records the spoken instruction. Nothing is copied or recorded where Edit
     /// Mode is not allowed or no backend can run.
     private func beginEdit() {
         guard recording == nil, editCapture == nil else { return }
         guard let target = InsertionTarget.current() else { return refuseEdit(SelectionCapture.Failure.noFocusedField.message) }
         if let failure = SelectionCapture.gate(target, configuration: settings.configuration) { return refuseEdit(failure.message) }
-        guard FoundationModelsRepairer.availability == .available
-            || TranscriptRepairPermission.consent(for: target, configuration: settings.configuration).cloud != nil
-        else { return refuseEdit(SelectionEditService.unavailableMessage) }
+        let ceiling = TranscriptRepairPermission.consent(for: target, configuration: settings.configuration, purpose: .selectionEdit)
+        guard ceiling != .init() else { return refuseEdit(SelectionEditService.unavailableMessage) }
         editCapture = Task { [weak self] in
             guard let self else { return }
             let result = await SelectionCapture.capture(target, configuration: self.settings.configuration)
@@ -337,7 +376,10 @@ import os
             case .success(let selection):
                 // A selected edit must never be read as a correction of an earlier dictation.
                 self.correctionObserver.cancel()
-                self.begin(.toggle, edit: selection)
+                let permission = ceiling.intersection(with: .current(
+                    for: selection.target, configuration: self.settings.configuration, purpose: .selectionEdit))
+                guard permission != .init() else { return self.refuseEdit(SelectionEditService.unavailableMessage) }
+                self.begin(.toggle, edit: selection, editPermission: permission)
             case .failure(let failure):
                 self.refuseEdit(failure.message)
             }
@@ -350,7 +392,7 @@ import os
         lastMessage = message
     }
 
-    private func begin(_ trigger: Trigger, edit: CapturedSelection? = nil) {
+    private func begin(_ trigger: Trigger, edit: CapturedSelection? = nil, editPermission: TranscriptRepairPermission? = nil) {
         guard recording == nil else { return }
         guard permissions.microphoneGranted, model.isReady || model.state == .loading else {
             dictationLog.notice("start refused: microphone \(self.permissions.microphoneGranted), model \(self.model.statusDescription)")
@@ -361,7 +403,7 @@ import os
         }
         if edit == nil { correctionObserver.dictationStarted() }
         let target = edit?.target ?? InsertionTarget.current()
-        let repairPermission = TranscriptRepairPermission.capture(for: target, configuration: settings.configuration)
+        let modelPermission = editPermission ?? TranscriptRepairPermission.capture(for: target, configuration: settings.configuration)
         let identifier = UUID()
         let maximumDuration = TimeInterval(settings.configuration.maximumRecordingMinutes * 60)
         let streaming = RecordingTranscription(
@@ -396,7 +438,7 @@ import os
         }
         briefDisplayIdentifier = nil
         recording = Recording(identifier: identifier, hadFocusedFieldAtStart: target?.focusedElement != nil,
-                              trigger: trigger, target: target, repairPermission: repairPermission, streaming: streaming, edit: edit)
+                              trigger: trigger, target: target, modelPermission: modelPermission, streaming: streaming, edit: edit)
         dictationLog.notice("recording started (\(edit == nil ? String(describing: trigger) : "edit")) target \(target?.applicationName ?? "none")\(self.deliveries.isEmpty ? "" : ", \(self.deliveries.count) still transcribing")")
         if let target, target.focusedElement == nil, target.setupTextTarget == nil { completeTarget(target, recording: identifier) }
         lastMessage = nil
@@ -447,6 +489,7 @@ import os
     /// clipboard with an explanation instead of being pasted.
     func finishRecording(interruption: Error? = nil, submissionChord: KeyChord? = nil) {
         guard let recording else { return }
+        if modifierEditStarted { cancelModifierEdit(); return }
         let clipboardChangeCount = NSPasteboard.general.changeCount
         let held = recorder.elapsed
         let audioSeconds = recorder.finish()
@@ -469,8 +512,8 @@ import os
         }
         let identifier = recording.identifier
         let target = recording.target
-        let repairPermission = recording.repairPermission.intersection(with: .current(
-            for: target, configuration: settings.configuration))
+        let modelPermission = recording.modelPermission.intersection(with: .current(
+            for: target, configuration: settings.configuration, purpose: recording.modelPurpose))
         let edit = recording.edit
         let previous = latestDelivery
         let lifecycle = DeliveryLifecycle(predecessor: previous)
@@ -496,7 +539,7 @@ import os
                     self?.deliveryTimedOut(identifier)
                 }
                 await previous?.waitUntilFinished()
-                await self.deliverEdit(instruction: result.text, selection: edit, delivery: identifier,
+                await self.deliverEdit(instruction: result.text, selection: edit, permission: modelPermission, delivery: identifier,
                                        isIncomplete: interruption != nil || streaming.requiresRecovery)
                 return
             }
@@ -508,7 +551,7 @@ import os
             }
             let recovery: DictationMiss? = interruption != nil ? .microphoneDisconnected : streaming.requiresRecovery ? .modelUnavailable : nil
             let prepared = self.pipeline.prepare(result.text, bundleIdentifier: target?.bundleIdentifier)
-            async let polished = self.polish(prepared, target: target, permission: repairPermission,
+            async let polished = self.polish(prepared, target: target, permission: modelPermission,
                                              identifier: identifier, recovery: recovery, recognizedAt: recognizedAt)
             await previous?.waitUntilFinished()
             let finalText = await polished
@@ -578,8 +621,8 @@ import os
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, self.recording?.identifier == identifier else { return }
                 if let completed = target.withFocusedElement() {
-                    guard let ceiling = self.recording?.repairPermission else { return }
-                    self.recording?.repairPermission = ceiling.intersection(with: .current(for: completed, configuration: self.settings.configuration))
+                    guard let ceiling = self.recording?.modelPermission else { return }
+                    self.recording?.modelPermission = ceiling.intersection(with: .current(for: completed, configuration: self.settings.configuration))
                     self.recording?.target = completed
                     dictationLog.notice("focused element found after asking \(target.applicationName) again")
                     return
@@ -590,7 +633,7 @@ import os
 
     /// Optional silence auto-stop, off by default.
     private func speechActivityChanged(_ activity: StreamingTranscription.Activity, recording identifier: UUID) {
-        guard recording?.identifier == identifier, settings.configuration.stopsAfterSilence, activity.hasDetectedSpeech,
+        guard !modifierEditStarted, recording?.identifier == identifier, settings.configuration.stopsAfterSilence, activity.hasDetectedSpeech,
             activity.trailingSilence >= settings.configuration.silenceStopSeconds
         else { return }
         dictationLog.notice("silence auto-stop")
@@ -732,8 +775,8 @@ import os
     /// Applies the spoken instruction to the captured selection and pastes the result over it. The replacement is
     /// pasted only if the same field still has focus with the same selection; otherwise nothing in the field changes,
     /// and the edit stays available to the paste-last-dictation shortcut.
-    private func deliverEdit(instruction rawInstruction: String, selection: CapturedSelection, delivery: UUID,
-                             isIncomplete: Bool) async {
+    private func deliverEdit(instruction rawInstruction: String, selection: CapturedSelection,
+                             permission: TranscriptRepairPermission, delivery: UUID, isIncomplete: Bool) async {
         guard deliveries[delivery] != nil, !Task.isCancelled else { return }
         if isIncomplete {
             finishDelivery(delivery, outcome: .refused("The edit instruction could not be transcribed."))
@@ -746,7 +789,8 @@ import os
         }
         deliveries[delivery]?.isEditing = true
         updateHeadsUpDisplay()
-        let outcome = await selectionEditing.edit(.init(selection: selection.text, instruction: instruction), target: selection.target)
+        let outcome = await selectionEditing.edit(.init(selection: selection.text, instruction: instruction),
+                                                  target: selection.target, permission: permission)
         guard deliveries[delivery] != nil, !Task.isCancelled else { return }
         deliveries[delivery]?.isEditing = false
         let edited: String
@@ -866,6 +910,7 @@ import os
     /// Ends the recording without touching earlier dictations that are still transcribing.
     private func endRecording() {
         stopWatchingForSilentMicrophone()
+        modifierEditStarted = false
         recording = nil
         hotkeys.resetSession()
         updatePhase()

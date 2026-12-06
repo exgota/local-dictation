@@ -92,22 +92,22 @@ import XCTest
         settings.configuration.textRepair.mode = .cloud
         let repair = settings.configuration.textRepair
         for failure in [401, 503, 403] { store.record(.http(failure), for: repair, in: settings) }
-        XCTAssertNil(store.problem)
+        XCTAssertNil(store.state(for: .repair).problem)
         store.record(.http(401), for: repair, in: settings)
-        XCTAssertEqual(store.problem, .rejectedKey)
+        XCTAssertEqual(store.state(for: .repair).problem, .rejectedKey)
         store.record(nil, for: repair, in: settings)
-        XCTAssertNil(store.problem)
+        XCTAssertNil(store.state(for: .repair).problem)
         store.record(.http(404), for: repair, in: settings, test: true)
-        XCTAssertEqual(store.problem, .missingModel)
+        XCTAssertEqual(store.state(for: .repair).problem, .missingModel)
         settings.configuration.cueVolume = 0.9
-        XCTAssertEqual(store.problem, .missingModel, "A change outside repair leaves the problem in place")
+        XCTAssertEqual(store.state(for: .repair).problem, .missingModel, "A change outside repair leaves the problem in place")
         settings.configuration.textRepair.modelID = "another"
-        XCTAssertNil(store.problem)
+        XCTAssertNil(store.state(for: .repair).problem)
         store.record(.http(404), for: settings.configuration.textRepair, in: settings, test: true)
         settings.configuration.textRepair.mode = .off
-        XCTAssertNil(store.problem)
+        XCTAssertNil(store.state(for: .repair).problem)
         store.record(.http(401), for: repair, in: settings, test: true)
-        XCTAssertNil(store.problem)
+        XCTAssertNil(store.state(for: .repair).problem)
     }
 
     func testProblemsMarkTheirTabsButAnUpdateDoesNot() throws {

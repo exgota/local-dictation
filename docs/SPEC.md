@@ -182,11 +182,14 @@ and downloaded with it.
   does it post one marked Command-Return key pair to the original process. The receiving app decides what the shortcut
   does. If the editor cannot confirm insertion or focus has moved, the app withholds the shortcut. Escape cancels
   pending submission. Idle, paused and Select-to-Edit sessions keep the host app’s usual Command-Return behavior.
-- **Edit selection** in General starts Select-to-Edit. Assign a shortcut, select text and press it to record a spoken
-  instruction. Press it again to finish, or hold it for at least half a second and release it. The app reads the
+- **Edit selection** in General starts Select-to-Edit. Assign a regular shortcut such as ⌥⇧E or press and
+  release two or more modifiers together, such as Fn + Control. A key pressed while a modifier-only chord is
+  down cancels that Edit shortcut. Select text and press the shortcut to record a spoken instruction. Press it
+  again to finish, or hold it for at least half a second and release it. The app reads the
   selection through Accessibility. Chromium and Electron editors can fall back to Command-C with clipboard restoration.
-  The edit uses Apple Intelligence or the configured cloud provider where permitted. Terminal and protected fields
-  refuse editing. The app checks focus and selection before pasting the replacement in one undoable step. If focus
+  Repair settings let you choose Same as Repair, Apple Intelligence, or a separate cloud provider and model for
+  Edit selection. Both features honor the shared app exclusions. Edit selection is also blocked in terminals and
+  protected fields. The app checks focus and selection before pasting the replacement in one undoable step. If focus
   moves, the result is available through Paste last dictation (⌥⇧V by default).
 - When macOS disables the tap, for a timeout or by user input, the callback re-enables it at once and the main thread
   logs the event.
@@ -506,6 +509,14 @@ The v1.2 Settings schema stores these fields in `settings.json` under `textRepai
 | `modelID` | Explicit selection, or an empty string to follow the recommendation |
 | `excludedApplications`, `customTerms` | Existing repair exclusions and optional correction spellings |
 
+The optional `selectionEdit` settings use `mode` (`followRepair`, `appleIntelligence`, or `cloud`) and
+the same `provider`, `baseURL`, `modelID`, and `offlineFallback` fields for independent Cloud mode.
+Existing settings default to Same as Repair. That uses Repair’s cloud model when enabled and otherwise
+uses Apple Intelligence when available. Independent Cloud mode sends selected text and the spoken instruction
+only for Edit selection. Both features share API keys by provider account and continue to use the exclusions in
+`textRepair`. A regular Edit shortcut keeps its existing `editChord` format. A modifier-only shortcut stores
+its modifier bits in `editModifierChord`.
+
 Legacy settings migrate on read and use the new keys on the next save. The previous local-only and both-off choices
 map to Apple Intelligence and Off. A valid legacy cloud consent maps to Cloud and retains the previous local switch
 as its fallback permission. A legacy provider/model mismatch retains the old refusal to send. Malformed privacy
@@ -543,9 +554,10 @@ moon’s 1-bit ordered dither. The four panes are:
   with a beep, a chord that the dictation key, Paste last dictation or Pause all shortcuts already uses, and keeps
   listening. A speech model that downloaded but failed to load reads “Couldn’t load”, not “Download failed”.
 - **Text** controls formatting, correction learning, voice snippets and per-app insertion profiles.
-- **Repair** holds a single repair mode and the apps excluded from repair. Cloud reveals its disclosure, provider,
-  Custom URL if needed, API key, model picker and offline fallback. An unavailable Apple Intelligence segment explains
-  how to enable it. Unsupported Macs omit the segment and fallback.
+- **Repair** holds separate choices for dictation repair and Edit selection, with a shared list of excluded apps.
+  Choosing Cloud for either reveals its disclosure, provider, Custom URL if needed, API key, model and offline
+  fallback. An unavailable Apple Intelligence segment explains how to enable it. Unsupported Macs omit the
+  segment and fallback.
 - **History** manages saved dictation history and the transcript folder.
 
 Problems are shown where they occur; nothing gathers at the top of a pane. Microphone access, Accessibility, the fn
@@ -595,8 +607,8 @@ rows at once, Remove All asks first, and neither touches `vocabulary.json`. Appl
 App rules lists installed built-in applications and saved overrides alphabetically. Built-in entries can be overridden.
 The list ends in an Add App… row (Exclude App… for Excluded apps). Each removable row shows a remove button while the
 pointer is over it and offers Remove in its context menu; built-in entries have neither.
-Removing a custom rule restores its inherited formatting and retains any separate privacy exclusion. Excluded apps
-always skip local and cloud repair. Known password managers and “Do not insert” profiles also skip repair.
+Removing a custom rule restores its inherited formatting and retains any separate privacy exclusion. Excluded apps,
+known password managers and “Do not insert” profiles skip both Repair and Edit selection.
 
 History opens from Settings or from the status menu while history is enabled or still holds dictations, so
 dictations saved before history was turned off can still be read or cleared. Its list has no row separators or alternating
@@ -605,6 +617,7 @@ starts with the selected words. Clear History requires confirmation. Empty state
 The existing SQLite archive and Markdown format are unchanged, and history remains off by default.
 
 ![Settings in Dark appearance](screenshots/settings-dark.png)
+![Repair settings with an independent cloud model for Edit selection](screenshots/settings-repair-dark.png)
 ![Corrections in Dark appearance](screenshots/corrections-dark.png)
 ![Text settings in Dark appearance](screenshots/settings-text-dark.png)
 ![Learned corrections in Dark appearance](screenshots/learned-corrections-dark.png)
@@ -816,6 +829,8 @@ uses the production SwiftUI views with temporary settings and synthetic entries,
 services. Its menu image uses the real menu model with AppKit text and separators; it does not capture
 native menu tracking or compositor vibrancy. The latter exercises the same Park renderer as the live coin.
 On a desktop, `--render-settings DIRECTORY` captures only the diagnostic Settings windows in both appearances.
+Set `LOCAL_DICTATION_RENDER_SET=edit-selection` with `--render-interface DIRECTORY` to render the shortcut and
+Repair settings offscreen, including both model pickers set to Cloud.
 Its temporary preferences, model catalogs and credential-status fixture are isolated from the installed app.
 `LOCAL_DICTATION_RENDER_SET=attention` limits it to the fixture states that show problems, and
 `LOCAL_DICTATION_DUMP_ACCESSIBILITY=1` writes the accessibility tree VoiceOver reads beside each dark image. The

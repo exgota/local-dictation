@@ -114,3 +114,65 @@ struct TextRepairConfiguration: Codable, Equatable, Sendable {
         }
     }
 }
+
+enum SelectionEditMode: String, Codable, CaseIterable, Sendable {
+    case followRepair, appleIntelligence, cloud
+
+    var title: String {
+        switch self {
+        case .followRepair: "Same as Repair"
+        case .appleIntelligence: "Apple Intelligence"
+        case .cloud: "Cloud"
+        }
+    }
+}
+
+struct SelectionEditConfiguration: Codable, Equatable, Sendable {
+    var mode: SelectionEditMode = .followRepair
+    var offlineFallback = true
+    var provider: CloudRepairProvider = .openai
+    var modelID = ""
+    var baseURL = ""
+
+    var cloudConfiguration: TextRepairConfiguration {
+        get {
+            var configuration = TextRepairConfiguration()
+            configuration.mode = mode == .cloud ? .cloud : .off
+            configuration.offlineFallback = offlineFallback
+            configuration.provider = provider
+            configuration.modelID = modelID
+            configuration.baseURL = baseURL
+            return configuration
+        }
+        set {
+            offlineFallback = newValue.offlineFallback
+            provider = newValue.provider
+            modelID = newValue.modelID
+            baseURL = newValue.baseURL
+        }
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try values.decodeIfPresent(SelectionEditMode.self, forKey: .mode) ?? .followRepair
+        // Explicit cloud consent names the destination provider, as in the Repair settings.
+        if mode == .cloud { provider = try values.decode(CloudRepairProvider.self, forKey: .provider) }
+        else { provider = try values.decodeIfPresent(CloudRepairProvider.self, forKey: .provider) ?? .openai }
+        offlineFallback = try values.decodeIfPresent(Bool.self, forKey: .offlineFallback) ?? true
+        modelID = try values.decodeIfPresent(String.self, forKey: .modelID)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        baseURL = try values.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
+    }
+}
+
+enum TextModelPurpose: CaseIterable, Sendable {
+    case repair, selectionEdit
+
+    var configuration: WritableKeyPath<DictationConfiguration, TextRepairConfiguration> {
+        switch self {
+        case .repair: \.textRepair
+        case .selectionEdit: \.selectionEdit.cloudConfiguration
+        }
+    }
+}

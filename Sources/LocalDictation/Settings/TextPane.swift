@@ -160,7 +160,7 @@ struct ApplicationList: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .frame(width: 300)
                 .alignmentGuide(.firstTextBaseline) { _ in 22 }
-                Text(exclusions ? "Password managers and apps set to “Do not insert” are always skipped."
+                Text(exclusions ? "Exclusions apply to Repair and Edit selection. Password managers and apps set to “Do not insert” are always skipped."
                                 : "Other apps follow Remove fillers and format text.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).frame(width: 300, alignment: .leading)
             }

@@ -16,6 +16,10 @@ extension KeyChord {
     var displayName: String { modifiers.symbols + KeyDisplayNames.name(of: keyCode) }
 }
 
+extension ModifierChord {
+    var displayName: String { (modifiers.contains(.function) ? "Fn " : "") + modifiers.symbols }
+}
+
 enum KeyDisplayNames {
     static func name(of keyCode: UInt16) -> String {
         if let name = VirtualKey.functionKeys[keyCode] { return name }

@@ -67,9 +67,10 @@ struct GeneralPane: View {
                     }
                 }
                 LabeledContent("Edit selection:") {
-                    SettingsShortcutField(chord: $settings.configuration.editChord, suspendShortcuts: suspendShortcuts,
+                    SettingsShortcutField(shortcut: $settings.configuration.editShortcut, allowsModifierOnly: true,
+                                          suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .edit) })
-                        .help("Select text, press this shortcut, say how to change it, then press it again or release it after holding")
+                        .help("Use two or more modifiers, or a shortcut like Option-Shift-E. Tap to start and stop, or hold while speaking.")
                 }
                 LabeledContent("Pause all shortcuts:") {
                     SettingsShortcutField(chord: $settings.configuration.pauseChord, suspendShortcuts: suspendShortcuts,

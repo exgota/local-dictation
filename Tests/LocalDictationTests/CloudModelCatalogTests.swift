@@ -118,32 +118,59 @@ final class CloudModelCatalogTests: XCTestCase {
         let settings = DictationSettings(fileURL: directory.appendingPathComponent("settings.json"), modelCatalogs: store)
         let endpoint = settings.configuration.textRepair.endpoint
         store.load(settings)
-        XCTAssertEqual(store.status, .idle)
+        XCTAssertEqual(store.state(for: .repair).status, .idle)
         XCTAssertTrue(RepairHTTPFixture.exchanges.withLock { $0[id]!.requests.isEmpty })
         settings.configuration.textRepair.mode = .cloud
         store.load(settings)
         try await settle(store)
-        XCTAssertEqual(store.status, .loaded)
+        XCTAssertEqual(store.state(for: .repair).status, .loaded)
         store.load(settings)
         XCTAssertEqual(RepairHTTPFixture.exchanges.withLock { $0[id]!.requests.count }, 1)
         XCTAssertEqual(CloudModelCatalogStore(fileURL: cache).models(for: endpoint)?.first?.id, "chosen")
         XCTAssertFalse(try String(contentsOf: cache, encoding: .utf8).contains(id))
         store.load(settings, force: true)
         try await settle(store)
-        XCTAssertEqual(store.status, .failed)
+        XCTAssertEqual(store.state(for: .repair).status, .failed)
         XCTAssertEqual(store.models(for: endpoint)?.first?.id, "chosen")
         store.load(settings, force: true)
         try await settle(store)
-        XCTAssertEqual(store.status, .rejected)
-        XCTAssertEqual(store.problem, .rejectedKey)
-        store.removeCatalog(for: .openai)
+        XCTAssertEqual(store.state(for: .repair).status, .rejected)
+        XCTAssertEqual(store.state(for: .repair).problem, .rejectedKey)
+        store.credentialChanged(for: .openai, in: settings, removed: true)
         XCTAssertNil(CloudModelCatalogStore(fileURL: cache).models(for: endpoint))
     }
 
-    @MainActor private func settle(_ store: CloudModelCatalogStore) async throws {
+    @MainActor private func settle(_ store: CloudModelCatalogStore, purpose: TextModelPurpose = .repair) async throws {
         let deadline = ContinuousClock.now + .seconds(2)
-        while store.status == .loading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertNotEqual(store.status, .loading)
+        while store.state(for: purpose).status == .loading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNotEqual(store.state(for: purpose).status, .loading)
+    }
+
+    @MainActor func testCustomCatalogsKeepSeparatePathsOnTheSameCredentialAccount() async throws {
+        let (repairID, session) = fixture([.init(200, #"{"data":[{"id":"repair-model"}]}"#)])
+        let (selectionID, _) = fixture([.init(200, #"{"data":[{"id":"selection-model"}]}"#)])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials(), session: session)
+        let settings = DictationSettings(fileURL: directory.appendingPathComponent("settings.json"), modelCatalogs: store)
+        settings.configuration.textRepair.mode = .cloud
+        settings.configuration.textRepair.provider = .custom
+        settings.configuration.textRepair.baseURL = "http://localhost/\(repairID)/v1"
+        settings.configuration.selectionEdit.mode = .cloud
+        settings.configuration.selectionEdit.provider = .custom
+        settings.configuration.selectionEdit.baseURL = "http://localhost/\(selectionID)/v1"
+        let repair = settings.configuration.textRepair.endpoint
+        let selection = settings.configuration.selectionEdit.cloudConfiguration.endpoint
+        XCTAssertEqual(repair?.account, selection?.account)
+        store.load(settings)
+        store.load(settings, purpose: .selectionEdit)
+        try await settle(store)
+        try await settle(store, purpose: .selectionEdit)
+        XCTAssertEqual(store.models(for: repair)?.map(\.id), ["repair-model"])
+        XCTAssertEqual(store.models(for: selection)?.map(\.id), ["selection-model"])
+        settings.configuration.textRepair.mode = .off
+        XCTAssertEqual(store.state(for: .repair).status, .idle)
+        XCTAssertEqual(store.state(for: .selectionEdit).status, .loaded)
     }
 
     @MainActor func testCustomWithoutCredentialUsesChatCompletionsAndAllowsManualIDAfter404() async throws {
@@ -160,7 +187,7 @@ final class CloudModelCatalogTests: XCTestCase {
         // Supersede a queued load before it can send, then run the replacement.
         store.load(settings, force: true)
         try await settle(store)
-        XCTAssertEqual(store.status, .unlisted)
+        XCTAssertEqual(store.state(for: .repair).status, .unlisted)
         let endpoint = try XCTUnwrap(settings.configuration.textRepair.endpoint)
         let client = CloudRepairClient(endpoint: endpoint, modelID: "manual-id", secrets: store.secrets, session: session, maySend: { true })
         try await client.testConnection()

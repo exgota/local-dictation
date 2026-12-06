@@ -61,6 +61,20 @@ struct DictationConfiguration: Codable, Equatable {
     var pauseChord: KeyChord? = nil
     /// Starts Edit Mode on the selected text. Unassigned until the user records one, so no existing chord is taken.
     var editChord: KeyChord? = nil
+    var editModifierChord: ModifierChord? = nil
+    var editShortcut: RecordedShortcut? {
+        get {
+            if let editChord { return .key(editChord) }
+            return editModifierChord.map(RecordedShortcut.modifiers)
+        }
+        set {
+            switch newValue {
+            case .key(let chord): (editChord, editModifierChord) = (chord, nil)
+            case .modifiers(let chord): (editChord, editModifierChord) = (nil, chord)
+            case nil: (editChord, editModifierChord) = (nil, nil)
+            }
+        }
+    }
     var stopAndSubmitOnCommandReturn = false
     /// F18 also starts and stops dictation, for a mouse button mapped to it in the mouse's own software.
     var acceptsAdditionalTrigger = true
@@ -80,6 +94,9 @@ struct DictationConfiguration: Codable, Equatable {
     var vocabularyCorrectionsEnabled = false
     var correctionLearning = CorrectionLearningConfiguration()
     var textRepair = TextRepairConfiguration()
+    var selectionEdit = SelectionEditConfiguration()
+    /// Invalid shared exclusions or profiles prevent both features from processing text.
+    var modelProcessingRestricted = false
     var keepsHistory = false
     var transcriptFolder = TranscriptFolderConfiguration()
     /// Spoken phrases replaced with saved text. Settings written before snippets existed read as none.
@@ -89,6 +106,7 @@ struct DictationConfiguration: Codable, Equatable {
         HotkeyConfiguration(
             trigger: trigger, mode: triggerMode, repasteChord: repasteChord, pauseChord: pauseChord,
             additionalTrigger: acceptsAdditionalTrigger ? .mouseButtonTrigger : nil, editChord: editChord,
+            editModifierChord: editChord == nil ? editModifierChord : nil,
             stopAndSubmitOnCommandReturn: stopAndSubmitOnCommandReturn && !commandReturnIsAssigned)
     }
 
@@ -103,6 +121,7 @@ struct DictationConfiguration: Codable, Equatable {
             (.dictation, trigger.chord), (.repaste, repasteChord), (.pause, pauseChord), (.edit, editChord),
         ]
         if stopAndSubmitOnCommandReturn, chord == .commandReturn { return true }
+        if acceptsAdditionalTrigger, role != .dictation, chord == .mouseButtonTrigger { return true }
         return assignments.contains { $0.0 != role && $0.1 == chord }
     }
 
@@ -135,6 +154,7 @@ struct DictationConfiguration: Codable, Equatable {
         pauseChord = optional(.pauseChord, defaults.pauseChord)
         stopAndSubmitOnCommandReturn = value(.stopAndSubmitOnCommandReturn, defaults.stopAndSubmitOnCommandReturn)
         editChord = optional(.editChord, defaults.editChord)
+        editModifierChord = optional(.editModifierChord, defaults.editModifierChord)
         acceptsAdditionalTrigger = value(.acceptsAdditionalTrigger, defaults.acceptsAdditionalTrigger)
         maximumRecordingMinutes = min(1_440, max(1, value(.maximumRecordingMinutes, defaults.maximumRecordingMinutes)))
         inputDeviceIdentifier = optional(.inputDeviceIdentifier, defaults.inputDeviceIdentifier)
@@ -147,9 +167,12 @@ struct DictationConfiguration: Codable, Equatable {
         vocabularyCorrectionsEnabled = value(.vocabularyCorrectionsEnabled, defaults.vocabularyCorrectionsEnabled)
         correctionLearning = value(.correctionLearning, defaults.correctionLearning)
         textRepair = value(.textRepair, defaults.textRepair)
+        selectionEdit = value(.selectionEdit, defaults.selectionEdit)
+        if invalid.contains(CodingKeys.selectionEdit.rawValue) { selectionEdit.mode = .appleIntelligence }
         // An unreadable exclusion list cannot safely be replaced with an empty one.
         if invalid.contains(CodingKeys.textRepair.rawValue) || invalid.contains(CodingKeys.profiles.rawValue) {
             textRepair.mode = .off
+            modelProcessingRestricted = true
             vocabularyBoostingEnabled = false
         }
         keepsHistory = value(.keepsHistory, defaults.keepsHistory)
@@ -166,6 +189,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(pauseChord, forKey: .pauseChord)
         try container.encode(stopAndSubmitOnCommandReturn, forKey: .stopAndSubmitOnCommandReturn)
         try container.encode(editChord, forKey: .editChord)
+        try container.encodeIfPresent(editModifierChord, forKey: .editModifierChord)
         try container.encode(acceptsAdditionalTrigger, forKey: .acceptsAdditionalTrigger)
         try container.encode(maximumRecordingMinutes, forKey: .maximumRecordingMinutes)
         try container.encode(inputDeviceIdentifier, forKey: .inputDeviceIdentifier)
@@ -178,6 +202,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(vocabularyCorrectionsEnabled, forKey: .vocabularyCorrectionsEnabled)
         try container.encode(correctionLearning, forKey: .correctionLearning)
         try container.encode(textRepair, forKey: .textRepair)
+        try container.encode(selectionEdit, forKey: .selectionEdit)
         try container.encode(keepsHistory, forKey: .keepsHistory)
         try container.encode(transcriptFolder, forKey: .transcriptFolder)
         try container.encode(voiceSnippets, forKey: .voiceSnippets)
@@ -186,6 +211,8 @@ struct DictationConfiguration: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case trigger, triggerMode, repasteChord, pauseChord, editChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
         case stopAndSubmitOnCommandReturn
+        case editModifierChord
+        case selectionEdit
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
         case vocabularyBoostingEnabled, vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder, voiceSnippets
     }
@@ -216,9 +243,14 @@ enum ApplicationFiles {
     @Published var configuration: DictationConfiguration {
         didSet {
             guard configuration != oldValue else { return }
-            let repair = configuration.textRepair, oldRepair = oldValue.textRepair
-            if repair.mode != oldRepair.mode || repair.endpoint != oldRepair.endpoint { modelCatalogs.reset() }
-            else if repair != oldRepair { modelCatalogs.clearFailures() }
+            for purpose in TextModelPurpose.allCases {
+                let current = configuration[keyPath: purpose.configuration]
+                let previous = oldValue[keyPath: purpose.configuration]
+                if current.mode != previous.mode || current.endpoint != previous.endpoint
+                    || configuration.modelProcessingRestricted != oldValue.modelProcessingRestricted {
+                    modelCatalogs.reset(purpose)
+                } else if current != previous { modelCatalogs.clearFailures(purpose) }
+            }
             if configuration.transcriptFolder != oldValue.transcriptFolder { failedTranscriptFolder = nil }
             if !isReloading { save() }
         }
@@ -251,6 +283,7 @@ enum ApplicationFiles {
         catch {
             var restricted = DictationConfiguration()
             restricted.textRepair.mode = .off
+            restricted.modelProcessingRestricted = true
             return restricted
         }
     }
@@ -286,9 +319,10 @@ enum ApplicationFiles {
             isReloading = false
             dictationLog.notice("settings reloaded from file")
         } catch {
-            if configuration.textRepair.mode != .off {
+            if !configuration.modelProcessingRestricted {
                 var restricted = configuration
                 restricted.textRepair.mode = .off
+                restricted.modelProcessingRestricted = true
                 isReloading = true
                 configuration = restricted
                 isReloading = false

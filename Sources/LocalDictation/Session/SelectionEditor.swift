@@ -60,7 +60,7 @@ struct FoundationModelsSelectionEditor: SelectionEditing {
     }
 }
 
-/// The cloud provider configured for transcript repair, used only with the user's consent for this application.
+/// The cloud provider configured for selection editing, used only with the user's consent for this application.
 struct CloudSelectionEditor: SelectionEditing {
     let client: CloudRepairClient
     static let requestTimeout: TimeInterval = 20
@@ -70,12 +70,11 @@ struct CloudSelectionEditor: SelectionEditing {
                                                             asksForExpansion: request.asksForExpansion)
         return try await client.complete(SelectionEditPrompt.message(for: request),
                                          instructions: { SelectionEditPrompt.instructions },
-                                         maximumTokens: tokens, timeout: Self.requestTimeout)
+                                         maximumTokens: tokens, timeout: Self.requestTimeout, purpose: .selectionEdit)
     }
 }
 
-/// Which backends an edit tries, in order. The cloud goes first only when the user chose cloud repair and consented
-/// for this application; Apple Intelligence runs on the device and follows it, or runs alone.
+/// Tries the consented cloud destination first, then Apple Intelligence if permitted.
 enum SelectionEditBackend: Equatable {
     case cloud(TranscriptRepairPermission.Destination)
     case appleIntelligence
@@ -104,28 +103,27 @@ enum SelectionEditBackend: Equatable {
 
     let settings: DictationSettings
 
-    /// The backends available for `target` right now. Empty means Edit Mode cannot run.
-    func backends(for target: InsertionTarget) -> [SelectionEditBackend] {
-        SelectionEditBackend.plan(cloud: TranscriptRepairPermission.current(for: target, configuration: settings.configuration).cloud,
-                                  localAvailability: FoundationModelsRepairer.availability)
-    }
-
-    func edit(_ request: SelectionEditRequest, target: InsertionTarget) async -> Outcome {
+    func edit(_ request: SelectionEditRequest, target: InsertionTarget, permission: TranscriptRepairPermission) async -> Outcome {
         guard request.instruction.count <= SelectionEditBudget.maximumInstructionCharacters else {
             return .failed("The edit instruction was too long.")
         }
-        let backends = backends(for: target)
+        let currentPermission: @MainActor @Sendable () -> TranscriptRepairPermission = { [settings] in
+            permission.intersection(with: .current(for: target, configuration: settings.configuration, purpose: .selectionEdit))
+        }
+        let allowed = currentPermission()
+        let backends = SelectionEditBackend.plan(cloud: allowed.cloud, localAvailability: allowed.local ? .available : .unsupported)
         guard !backends.isEmpty else { return .failed(Self.unavailableMessage) }
         var failure = Self.unavailableMessage
         let start = ContinuousClock.now
         for backend in backends {
             let remaining = Self.timeout - start.duration(to: .now)
             guard remaining > .zero, !Task.isCancelled else { break }
-            guard let editor = editor(for: backend, target: target) else { continue }
+            guard let editor = editor(for: backend, currentPermission: currentPermission) else { continue }
             do {
                 let reply = try await TranscriptRepairCoordinator.withDeadline(min(remaining, Self.perBackendTimeout)) {
                     try await editor.edit(request)
                 }
+                guard !Task.isCancelled, backend.isAllowed(by: currentPermission()) else { continue }
                 switch SelectionEditValidator.validate(reply, for: request) {
                 case .accepted(let text): return .edited(text)
                 case .unchanged: return .unchanged
@@ -151,26 +149,39 @@ enum SelectionEditBackend: Equatable {
         return .failed(failure)
     }
 
-    static let unavailableMessage = "Edit Mode needs Apple Intelligence, or cloud text repair allowed in this application."
+    static let unavailableMessage = "Edit selection needs Apple Intelligence or a cloud model in Repair settings."
 
-    private func editor(for backend: SelectionEditBackend, target: InsertionTarget) -> (any SelectionEditing)? {
+    private func editor(for backend: SelectionEditBackend,
+                        currentPermission: @escaping @MainActor @Sendable () -> TranscriptRepairPermission) -> (any SelectionEditing)? {
+        guard backend.isAllowed(by: currentPermission()) else { return nil }
         switch backend {
         case .appleIntelligence:
             return FoundationModelsSelectionEditor()
         case .cloud(let destination):
-            let configuration = settings.configuration.textRepair
+            let purpose: TextModelPurpose = settings.configuration.selectionEdit.mode == .followRepair ? .repair : .selectionEdit
+            let configuration = settings.configuration[keyPath: purpose.configuration]
             let catalogs = settings.modelCatalogs
             guard let model = configuration.resolvedModel(catalog: catalogs.models(for: destination.endpoint)) else { return nil }
             return CloudSelectionEditor(client: CloudRepairClient(
                 endpoint: destination.endpoint, modelID: model, secrets: catalogs.secrets, session: catalogs.session,
                 maySend: { @MainActor [settings] in
-                    TranscriptRepairPermission.current(for: target, configuration: settings.configuration).cloud == destination
+                    guard currentPermission().cloud == destination else { return false }
+                    let current = settings.configuration
+                    let purpose: TextModelPurpose = current.selectionEdit.mode == .followRepair ? .repair : .selectionEdit
+                    return current[keyPath: purpose.configuration].resolvedModel(catalog: catalogs.models(for: destination.endpoint)) == model
                 }))
         }
     }
 }
 
 private extension SelectionEditBackend {
+    func isAllowed(by permission: TranscriptRepairPermission) -> Bool {
+        switch self {
+        case .cloud(let destination): permission.cloud == destination
+        case .appleIntelligence: permission.local
+        }
+    }
+
     var logName: String {
         switch self {
         case .cloud: "cloud"

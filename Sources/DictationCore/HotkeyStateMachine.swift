@@ -34,6 +34,10 @@ public enum HotkeyAction: Equatable, Sendable {
     case editRequested
     /// The Edit Mode chord was released after being held at least `editHoldDuration`, so the press was a hold.
     case editHoldEnded
+    /// A modifier-only edit chord went down. Recording may begin while the chord is being disambiguated.
+    case modifierEditBegan
+    case modifierEditReleased(held: Bool)
+    case modifierEditCancelled
     /// The caller feeds `.deadlineElapsed` at or after this time.
     case scheduleDeadline(TimeInterval)
 }
@@ -48,11 +52,13 @@ public struct HotkeyConfiguration: Equatable, Sendable {
     public var additionalTrigger: KeyChord?
     /// Starts Edit Mode, which rewrites the selected text by a spoken instruction. Nil when unassigned.
     public var editChord: KeyChord?
+    public var editModifierChord: ModifierChord?
     public var stopAndSubmitOnCommandReturn: Bool
 
     public init(
         trigger: TriggerKey, mode: TriggerMode, repasteChord: KeyChord?, pauseChord: KeyChord?,
-        additionalTrigger: KeyChord? = nil, editChord: KeyChord? = nil, stopAndSubmitOnCommandReturn: Bool = false
+        additionalTrigger: KeyChord? = nil, editChord: KeyChord? = nil, editModifierChord: ModifierChord? = nil,
+        stopAndSubmitOnCommandReturn: Bool = false
     ) {
         self.trigger = trigger
         self.mode = mode
@@ -60,6 +66,7 @@ public struct HotkeyConfiguration: Equatable, Sendable {
         self.pauseChord = pauseChord
         self.additionalTrigger = additionalTrigger
         self.editChord = editChord
+        self.editModifierChord = editModifierChord
         self.stopAndSubmitOnCommandReturn = stopAndSubmitOnCommandReturn
     }
 }
@@ -84,6 +91,8 @@ public struct HotkeyStateMachine: Sendable {
             {
                 resetTrigger()
             }
+            if configuration.editChord != oldValue.editChord { editPressStart = nil }
+            if configuration.editModifierChord != oldValue.editModifierChord { modifierEditPressStart = nil }
         }
     }
     /// While paused, only Escape and the pause chord produce actions.
@@ -114,6 +123,8 @@ public struct HotkeyStateMachine: Sendable {
     private var session: Session = .idle
     /// When the Edit Mode chord went down, while it is held.
     private var editPressStart: TimeInterval?
+    private var modifierEditPressStart: TimeInterval?
+    private var modifierEditBlocked = false
 
     public init(configuration: HotkeyConfiguration) {
         self.configuration = configuration
@@ -124,6 +135,14 @@ public struct HotkeyStateMachine: Sendable {
     public mutating func resetSession() {
         awaitingCommandReturn = false
         session = .idle
+    }
+
+    public mutating func resetKeyPresses() {
+        resetTrigger()
+        pressedModifiers.removeAll()
+        editPressStart = nil
+        modifierEditPressStart = nil
+        modifierEditBlocked = false
     }
 
     private mutating func resetTrigger() {
@@ -142,7 +161,8 @@ public struct HotkeyStateMachine: Sendable {
             return handleFlagsChanged(keyCode: keyCode, flags: flags, time: time)
         case .keyDown(let keyCode, let flags, let isRepeat, let time):
             awaitingCommandReturn = false
-            return handleKeyDown(keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: time)
+            let actions = interruptModifierEdit()
+            return actions + handleKeyDown(keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: time)
         case .keyUp(let keyCode, _, let time):
             if let start = editPressStart, keyCode == configuration.editChord?.keyCode {
                 editPressStart = nil
@@ -167,6 +187,42 @@ public struct HotkeyStateMachine: Sendable {
     // MARK: Events
 
     private mutating func handleFlagsChanged(keyCode: UInt16, flags: UInt64, time: TimeInterval) -> [HotkeyAction] {
+        let editActions = handleModifierEditFlags(keyCode: keyCode, flags: flags, time: time)
+        if editActions.contains(.modifierEditBegan) {
+            awaitingCommandReturn = false
+            return handleTriggerFlags(keyCode: keyCode, flags: flags, time: time, beginsModifierEdit: true) + editActions
+        }
+        return editActions + handleTriggerFlags(keyCode: keyCode, flags: flags, time: time)
+    }
+
+    private mutating func handleModifierEditFlags(keyCode: UInt16, flags: UInt64, time: TimeInterval) -> [HotkeyAction] {
+        guard let chord = configuration.editModifierChord else { return [] }
+        let modifiers = ModifierChord.modifiers(flagsChanged: flags)
+        if modifiers.isDisjoint(with: chord.modifiers) { modifierEditBlocked = false }
+        guard !isPaused else { modifierEditPressStart = nil; return [] }
+        if let start = modifierEditPressStart {
+            if keyCode == VirtualKey.capsLock || !modifiers.isSubset(of: chord.modifiers) {
+                return interruptModifierEdit()
+            }
+            guard modifiers != chord.modifiers else { return [] }
+            modifierEditPressStart = nil
+            return [.modifierEditReleased(held: time - start >= Self.editHoldDuration)]
+        }
+        guard !modifierEditBlocked, modifiers == chord.modifiers,
+              EventFlagBits.isModifierDown(keyCode: keyCode, flags: flags) == true else { return [] }
+        modifierEditPressStart = time
+        return [.modifierEditBegan]
+    }
+
+    private mutating func interruptModifierEdit() -> [HotkeyAction] {
+        guard modifierEditPressStart != nil else { return [] }
+        modifierEditPressStart = nil
+        modifierEditBlocked = true
+        return [.modifierEditCancelled]
+    }
+
+    private mutating func handleTriggerFlags(keyCode: UInt16, flags: UInt64, time: TimeInterval,
+                                            beginsModifierEdit: Bool = false) -> [HotkeyAction] {
         guard let isDown = EventFlagBits.isModifierDown(keyCode: keyCode, flags: flags) else { return [] }
         let otherModifiersHeld = !pressedModifiers.subtracting([keyCode]).isEmpty
         if isDown { pressedModifiers.insert(keyCode) } else { pressedModifiers.remove(keyCode) }
@@ -179,14 +235,14 @@ public struct HotkeyStateMachine: Sendable {
         }
         // A held trigger normally cancels on any second modifier. Give Command its following key
         // so an opted-in hold can finish with Command-Return. Other chords still interrupt.
-        if configuration.stopAndSubmitOnCommandReturn, session == .holding, isDown,
+        if !beginsModifierEdit, configuration.stopAndSubmitOnCommandReturn, session == .holding, isDown,
            keyCode != configuration.trigger.modifierKeyCode,
            keyCode == VirtualKey.command || keyCode == VirtualKey.rightCommand {
             awaitingCommandReturn = true
             return []
         }
         if keyCode == configuration.trigger.modifierKeyCode {
-            if isDown && !triggerPress.isDown { return press(time: time, clean: !otherModifiersHeld) }
+            if isDown && !triggerPress.isDown { return press(time: time, clean: !otherModifiersHeld && !beginsModifierEdit) }
             if !isDown && triggerPress.isDown { return release(time: time) }
             return []
         }

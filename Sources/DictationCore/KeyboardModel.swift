@@ -63,7 +63,8 @@ public enum EventFlagBits {
     }
 }
 
-/// The modifiers that distinguish keyboard shortcuts. Fn is excluded: macOS sets it on function-row and arrow keys.
+/// The modifiers that distinguish keyboard shortcuts. Ordinary key events ignore Fn, which macOS sets on
+/// function-row and arrow keys even when it isn't physically held.
 public struct ModifierSet: OptionSet, Codable, Hashable, Sendable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
@@ -72,6 +73,7 @@ public struct ModifierSet: OptionSet, Codable, Hashable, Sendable {
     public static let option = ModifierSet(rawValue: 1 << 1)
     public static let shift = ModifierSet(rawValue: 1 << 2)
     public static let command = ModifierSet(rawValue: 1 << 3)
+    public static let function = ModifierSet(rawValue: 1 << 4)
 
     public init(eventFlags flags: UInt64) {
         var set: ModifierSet = []
@@ -86,6 +88,37 @@ public struct ModifierSet: OptionSet, Codable, Hashable, Sendable {
     public var symbols: String {
         (contains(.control) ? "⌃" : "") + (contains(.option) ? "⌥" : "") + (contains(.shift) ? "⇧" : "")
             + (contains(.command) ? "⌘" : "")
+    }
+}
+
+/// A shortcut made of at least two distinct modifier types. Fn is read only from flags-changed events:
+/// macOS also sets the Fn bit on ordinary arrow and function-row key events.
+public struct ModifierChord: Hashable, Sendable, Codable {
+    public let modifiers: ModifierSet
+
+    public init?(_ modifiers: ModifierSet) {
+        let supported: ModifierSet = [.function, .control, .option, .shift, .command]
+        guard modifiers.isSubset(of: supported), modifiers.rawValue.nonzeroBitCount >= 2 else { return nil }
+        self.modifiers = modifiers
+    }
+
+    public static func modifiers(flagsChanged flags: UInt64) -> ModifierSet {
+        var modifiers = ModifierSet(eventFlags: flags)
+        if flags & EventFlagBits.secondaryFunction != 0 { modifiers.insert(.function) }
+        return modifiers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        guard let chord = Self(try value.decode(ModifierSet.self)) else {
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected at least two supported modifiers.")
+        }
+        self = chord
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode(modifiers)
     }
 }
 

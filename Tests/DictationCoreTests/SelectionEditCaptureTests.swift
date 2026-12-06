@@ -143,3 +143,83 @@ final class EditChordHotkeyTests: XCTestCase {
         XCTAssertFalse(state.shouldSwallow(down))
     }
 }
+
+final class EditModifierChordHotkeyTests: XCTestCase {
+    private let function = EventFlagBits.secondaryFunction
+    private let control = EventFlagBits.control | EventFlagBits.deviceLeftControl
+    private let arrow: UInt16 = 123
+
+    private func configuration(mode: TriggerMode = .toggle) -> HotkeyConfiguration {
+        .init(trigger: .function, mode: mode, repasteChord: .defaultRepaste, pauseChord: nil,
+              editModifierChord: ModifierChord([.function, .control]))
+    }
+
+    func testFunctionControlTapAndHoldInBothPressAndReleaseOrders() {
+        let modifiers = [(VirtualKey.function, function), (VirtualKey.control, control)]
+        for pressOrder in [modifiers, modifiers.reversed()] {
+            for releaseOrder in [modifiers, modifiers.reversed()] {
+                for duration in [0.15, 0.5, 0.8] {
+                    var machine = HotkeyStateMachine(configuration: configuration())
+                    XCTAssertEqual(machine.handle(.flagsChanged(keyCode: pressOrder[0].0, flags: pressOrder[0].1, time: 0)), [])
+                    XCTAssertEqual(machine.handle(.flagsChanged(keyCode: pressOrder[1].0, flags: function | control, time: 0)),
+                                   [.modifierEditBegan])
+                    XCTAssertEqual(machine.handle(.flagsChanged(keyCode: releaseOrder[0].0, flags: releaseOrder[1].1, time: duration)),
+                                   [.modifierEditReleased(held: duration >= 0.5)])
+                    XCTAssertEqual(machine.handle(.flagsChanged(keyCode: releaseOrder[1].0, flags: 0, time: duration + 0.1)), [])
+                    XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: function, time: 2)), [])
+                    XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: 0, time: 2.1)), [.toggle])
+                }
+            }
+        }
+    }
+
+    func testArrowCancelsProvisionalEditAndPassesBothKeyEventsThrough() throws {
+        let state = EventTapSharedState()
+        state.publish(configuration: configuration())
+        var machine = HotkeyStateMachine(configuration: configuration())
+        for controlFirst in [false, true] {
+            let first = controlFirst ? VirtualKey.control : VirtualKey.function
+            let second = controlFirst ? VirtualKey.function : VirtualKey.control
+            for (key, flags, expected): (UInt16, UInt64, [HotkeyAction]) in [
+                (first, controlFirst ? control : function, []),
+                (second, function | control, [.modifierEditBegan]),
+            ] {
+                let event = TappedKeyEvent(kind: .flagsChanged, keyCode: key, flags: flags, isRepeat: false, time: 0)
+                XCTAssertFalse(state.shouldSwallow(event))
+                XCTAssertEqual(machine.handle(try XCTUnwrap(event.hotkeyInput)), expected)
+            }
+            state.publish(dictationActive: true, paused: false)
+            for kind in [TappedKeyEvent.Kind.keyDown, .keyUp] {
+                let event = TappedKeyEvent(kind: kind, keyCode: arrow, flags: function | control, isRepeat: false, time: 0.6)
+                XCTAssertFalse(state.shouldSwallow(event))
+                XCTAssertEqual(machine.handle(try XCTUnwrap(event.hotkeyInput)), kind == .keyDown ? [.modifierEditCancelled] : [])
+            }
+            XCTAssertEqual(machine.handle(.flagsChanged(keyCode: second, flags: controlFirst ? control : function, time: 0.7)), [])
+            XCTAssertEqual(machine.handle(.flagsChanged(keyCode: first, flags: 0, time: 0.8)), [])
+        }
+    }
+
+    func testFnHoldIsInterruptedBeforeEditBeginsAndNeverFinishesOnRelease() {
+        for mode in [TriggerMode.hold, .doubleTapLock] {
+            var machine = HotkeyStateMachine(configuration: configuration(mode: mode))
+            XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: function, time: 0)), [.holdBegan])
+            XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.control, flags: function | control, time: 0.1)),
+                           [.holdInterrupted, .modifierEditBegan])
+            XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: control, time: 0.7)),
+                           [.modifierEditReleased(held: true)])
+            XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.control, flags: 0, time: 0.8)), [])
+        }
+    }
+
+    func testThirdModifierCancelsWithoutRearmingOnItsRelease() {
+        var machine = HotkeyStateMachine(configuration: configuration())
+        let shift = EventFlagBits.shift | EventFlagBits.deviceLeftShift
+        _ = machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: function, time: 0))
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.control, flags: function | control, time: 0.1)), [.modifierEditBegan])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.shift, flags: function | control | shift, time: 0.2)),
+                       [.modifierEditCancelled])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.shift, flags: function | control, time: 0.3)), [])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.control, flags: function, time: 0.4)), [])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: 0, time: 0.5)), [])
+    }
+}

@@ -28,6 +28,8 @@
   text at the original caret, the app sends ⌘↩ to that field. Escape cancels a pending send.
 - Select-to-Edit rewrites selected text from a spoken instruction. Assign Edit selection in General. The replacement
   supports the editor’s Undo command. If focus moves before insertion, Paste last dictation recovers the edit.
+- Edit selection accepts modifier-only shortcuts such as Fn + Control. In Repair settings, Edit selection can
+  inherit Repair’s model or use Apple Intelligence or a cloud model of its own.
 - Voice snippets: say a phrase such as “my calendly” and Local Dictation inserts the text you saved for it. Edit them
   in Settings → Text. A snippet's saved text is never sent to a repair model.
 - Dictated text now fits the text around the cursor: one space between words, no doubled spaces, no stray capital in

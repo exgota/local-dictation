@@ -26,6 +26,9 @@ extension SettingsAttention {
             default: "Cloud repair needs an API key"
             }
         case .model: cloudReason == "model not found" ? "The cloud repair model wasn’t found" : "Choose a cloud repair model"
+        case .selectionBaseURL: "Check the Edit selection base URL"
+        case .selectionKey: "Check the Edit selection API key"
+        case .selectionModel: "Choose an Edit selection model"
         case .appleIntelligence: "Apple Intelligence is off"
         case .folder: "Transcripts can’t be saved"
         case .update: "Version \(detail.replacingOccurrences(of: "Version ", with: "")) is available"

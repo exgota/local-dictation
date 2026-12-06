@@ -85,7 +85,9 @@ import Combine
         let usage = CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? NSNumber
         functionKeyConflict = (usage?.intValue ?? 0) != 0
         updateNotices(context)
-        context.settings.modelCatalogs.load(context.settings)
+        for purpose in TextModelPurpose.allCases {
+            context.settings.modelCatalogs.load(context.settings, purpose: purpose)
+        }
         let pipeline = context.controller.pipeline
         Task { await pipeline.refreshStoredHistory() }
     }
