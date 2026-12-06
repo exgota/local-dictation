@@ -88,6 +88,12 @@ final class StructuralCleanupValidatorTests: XCTestCase {
         ])
     }
 
+    func testClockFormattingPreservesBothNumbersAndTheirRanges() {
+        assertAccepted([("7 30", "7:30"), ("at 23 05", "At 23:05.")])
+        assertRejected([("7 30", "7:03"), ("7 61", "7:61"), ("24 30", "24:30"), ("7 5", "7:05"),
+                        ("7. 30", "7:30"), ("7 30", "7:30 PM")])
+    }
+
     func testRejectsInventedOrChangedNumbersAndUnits() {
         assertRejected([
             ("send the report", "Send report 2."),

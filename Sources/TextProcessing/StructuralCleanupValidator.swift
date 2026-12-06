@@ -399,6 +399,11 @@ public enum StructuralCleanupValidator {
         return jumps
     }
 
+    private static func isClockComponent(_ value: String, digits: ClosedRange<Int>, maximum: Int) -> Bool {
+        digits.contains(value.count) && value.allSatisfy { $0.isASCII && $0.isNumber }
+            && Int(value).map { $0 <= maximum } == true
+    }
+
     private static func aligns(
         _ source: [Token], with proposed: [Token], fillers: Set<Int>, repeats: [Int: [Int]], corrections: [Int: Set<Int>]
     ) -> Bool {
@@ -409,6 +414,14 @@ public enum StructuralCleanupValidator {
             for position in reachable[index] {
                 if position < proposed.count, source[index].matches(proposed[position]) {
                     reachable[index + 1].insert(position + 1)
+                }
+                // A clock separator may join two preserved numbers, e.g. "7 30" to "7:30".
+                if index + 1 < source.count, position + 2 < proposed.count, proposed[position + 1].value == ":",
+                   source[index + 1].boundary == .none, source[index].isNumber, source[index + 1].isNumber,
+                   source[index].value == proposed[position].value, source[index + 1].value == proposed[position + 2].value,
+                   isClockComponent(source[index].value, digits: 1...2, maximum: 23),
+                   isClockComponent(source[index + 1].value, digits: 2...2, maximum: 59) {
+                    reachable[index + 2].insert(position + 3)
                 }
                 if fillers.contains(index) { reachable[index + 1].insert(position) }
                 for length in repeats[index] ?? [] where position >= length {
