@@ -26,7 +26,7 @@ struct TranscriptFolderConfiguration: Codable, Equatable {
 
 /// A configurable keyboard shortcut.
 enum ShortcutRole {
-    case dictation, repaste, pause
+    case dictation, repaste, pause, edit
 }
 
 /// Settings for learning corrections from the user's edits to dictated text.
@@ -59,6 +59,8 @@ struct DictationConfiguration: Codable, Equatable {
     var triggerMode: TriggerMode = .toggle
     var repasteChord: KeyChord? = .defaultRepaste
     var pauseChord: KeyChord? = nil
+    /// Starts Edit Mode on the selected text. Unassigned until the user records one, so no existing chord is taken.
+    var editChord: KeyChord? = nil
     /// F18 also starts and stops dictation, for a mouse button mapped to it in the mouse's own software.
     var acceptsAdditionalTrigger = true
     /// Recording stops and transcribes after this long, in case a key-up was missed.
@@ -83,13 +85,15 @@ struct DictationConfiguration: Codable, Equatable {
     var hotkeyConfiguration: HotkeyConfiguration {
         HotkeyConfiguration(
             trigger: trigger, mode: triggerMode, repasteChord: repasteChord, pauseChord: pauseChord,
-            additionalTrigger: acceptsAdditionalTrigger ? .mouseButtonTrigger : nil)
+            additionalTrigger: acceptsAdditionalTrigger ? .mouseButtonTrigger : nil, editChord: editChord)
     }
 
     /// Whether `chord` is already assigned to a shortcut other than `role`. Two assignments of one chord leave one of
     /// them unreachable, because the event tap handles each key press once.
     func assignsChord(_ chord: KeyChord, toAnotherShortcutThan role: ShortcutRole) -> Bool {
-        let assignments: [(ShortcutRole, KeyChord?)] = [(.dictation, trigger.chord), (.repaste, repasteChord), (.pause, pauseChord)]
+        let assignments: [(ShortcutRole, KeyChord?)] = [
+            (.dictation, trigger.chord), (.repaste, repasteChord), (.pause, pauseChord), (.edit, editChord),
+        ]
         return assignments.contains { $0.0 != role && $0.1 == chord }
     }
 
@@ -120,6 +124,7 @@ struct DictationConfiguration: Codable, Equatable {
         triggerMode = value(.triggerMode, defaults.triggerMode)
         repasteChord = optional(.repasteChord, defaults.repasteChord)
         pauseChord = optional(.pauseChord, defaults.pauseChord)
+        editChord = optional(.editChord, defaults.editChord)
         acceptsAdditionalTrigger = value(.acceptsAdditionalTrigger, defaults.acceptsAdditionalTrigger)
         maximumRecordingMinutes = min(1_440, max(1, value(.maximumRecordingMinutes, defaults.maximumRecordingMinutes)))
         inputDeviceIdentifier = optional(.inputDeviceIdentifier, defaults.inputDeviceIdentifier)
@@ -147,6 +152,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(triggerMode, forKey: .triggerMode)
         try container.encode(repasteChord, forKey: .repasteChord)
         try container.encode(pauseChord, forKey: .pauseChord)
+        try container.encode(editChord, forKey: .editChord)
         try container.encode(acceptsAdditionalTrigger, forKey: .acceptsAdditionalTrigger)
         try container.encode(maximumRecordingMinutes, forKey: .maximumRecordingMinutes)
         try container.encode(inputDeviceIdentifier, forKey: .inputDeviceIdentifier)
@@ -164,7 +170,7 @@ struct DictationConfiguration: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case trigger, triggerMode, repasteChord, pauseChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
+        case trigger, triggerMode, repasteChord, pauseChord, editChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
         case vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder, voiceSnippets
     }

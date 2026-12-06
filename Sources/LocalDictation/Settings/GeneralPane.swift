@@ -56,6 +56,11 @@ struct GeneralPane: View {
                     SettingsShortcutField(chord: $settings.configuration.repasteChord, suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .repaste) })
                 }
+                LabeledContent("Edit selection:") {
+                    SettingsShortcutField(chord: $settings.configuration.editChord, suspendShortcuts: suspendShortcuts,
+                                          isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .edit) })
+                        .help("Select text, press this shortcut, say how to change it, then press it again or release it after holding")
+                }
                 LabeledContent("Pause all shortcuts:") {
                     SettingsShortcutField(chord: $settings.configuration.pauseChord, suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .pause) })

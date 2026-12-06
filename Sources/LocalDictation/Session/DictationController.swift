@@ -51,6 +51,8 @@ import os
         var target: InsertionTarget?
         var repairPermission: TranscriptRepairPermission
         let streaming: RecordingTranscription
+        /// Set for an Edit Mode recording: the speech is an instruction for this selection, not text to insert.
+        var edit: CapturedSelection? = nil
     }
 
     /// A dictation that stopped recording and has not finished transcribing and inserting.
@@ -63,6 +65,8 @@ import os
         let clipboardChangeCount: Int
         var isPolishing = false
         var result: StreamingTranscriptionResult?
+        var isEdit = false
+        var isEditing = false
     }
 
     private var recording: Recording?
@@ -77,6 +81,9 @@ import os
     private var microphoneSilenceTimer: Timer?
     private var isShowingSilentMicrophone = false
     private var briefDisplayIdentifier: UUID?
+    /// The selection being read after the Edit shortcut, before its recording starts.
+    private var editCapture: Task<Void, Never>?
+    private lazy var selectionEditing = SelectionEditService(settings: settings)
 
     var onRequiresAttention: () -> Void = {}
 
@@ -195,7 +202,7 @@ import os
     private func isSwallowedKey(_ event: TappedKeyEvent) -> Bool {
         let configuration = settings.configuration.hotkeyConfiguration
         if event.keyCode == VirtualKey.escape { return phase != .idle || headsUpDisplay.isParked }
-        return [configuration.trigger.chord, configuration.repasteChord, configuration.pauseChord].contains {
+        return [configuration.trigger.chord, configuration.repasteChord, configuration.pauseChord, configuration.editChord].contains {
             $0?.matches(keyCode: event.keyCode, flags: event.flags) == true
         }
     }
@@ -218,11 +225,22 @@ import os
         case .lockEnded:
             if recording != nil { finishRecording() }
         case .escapePressed:
+            editCapture?.cancel()
+            editCapture = nil
             if phase != .idle { cancel(playCue: true) }
         case .repasteRequested:
             repasteLastTranscript()
         case .pauseToggled:
             togglePause()
+        case .editRequested:
+            if let recording {
+                // A second press finishes the instruction. During ordinary dictation the shortcut does nothing.
+                if recording.edit != nil { finishRecording() } else { NSSound.beep() }
+            } else {
+                beginEdit()
+            }
+        case .editHoldEnded:
+            if recording?.edit != nil { finishRecording() }
         case .scheduleDeadline(let deadline):
             deadlineTimer?.invalidate()
             deadlineTimer = Timer.scheduledTimer(withTimeInterval: max(0, deadline - monotonicSeconds()), repeats: false) { [weak self] _ in
@@ -251,6 +269,8 @@ import os
     }
 
     func togglePause() {
+        editCapture?.cancel()
+        editCapture = nil
         if !isPaused && phase != .idle {
             cancel(playCue: true)
             cancelDeliveries()
@@ -290,7 +310,40 @@ import os
 
     // MARK: Session
 
-    private func begin(_ trigger: Trigger) {
+    /// Edit Mode: reads the selection, then records the spoken instruction. Nothing is copied or recorded where Edit
+    /// Mode is not allowed or no backend can run.
+    private func beginEdit() {
+        guard recording == nil, editCapture == nil else { return }
+        guard let target = InsertionTarget.current() else { return refuseEdit(SelectionCapture.Failure.noFocusedField.message) }
+        if let failure = SelectionCapture.gate(target, configuration: settings.configuration) { return refuseEdit(failure.message) }
+        guard FoundationModelsRepairer.availability == .available
+            || TranscriptRepairPermission.consent(for: target, configuration: settings.configuration).cloud != nil
+        else { return refuseEdit(SelectionEditService.unavailableMessage) }
+        editCapture = Task { [weak self] in
+            guard let self else { return }
+            let result = await SelectionCapture.capture(target, configuration: self.settings.configuration)
+            // Whoever cancelled the capture already cleared it, and may have started another.
+            guard !Task.isCancelled else { return }
+            self.editCapture = nil
+            guard self.recording == nil, !self.isPaused else { return }
+            switch result {
+            case .success(let selection):
+                // A selected edit must never be read as a correction of an earlier dictation.
+                self.correctionObserver.cancel()
+                self.begin(.toggle, edit: selection)
+            case .failure(let failure):
+                self.refuseEdit(failure.message)
+            }
+        }
+    }
+
+    private func refuseEdit(_ message: String) {
+        dictationLog.notice("edit refused: \(message)")
+        NSSound.beep()
+        lastMessage = message
+    }
+
+    private func begin(_ trigger: Trigger, edit: CapturedSelection? = nil) {
         guard recording == nil else { return }
         guard permissions.microphoneGranted, model.isReady || model.state == .loading else {
             dictationLog.notice("start refused: microphone \(self.permissions.microphoneGranted), model \(self.model.statusDescription)")
@@ -299,8 +352,8 @@ import os
             onRequiresAttention()
             return
         }
-        correctionObserver.dictationStarted()
-        let target = InsertionTarget.current()
+        if edit == nil { correctionObserver.dictationStarted() }
+        let target = edit?.target ?? InsertionTarget.current()
         let repairPermission = TranscriptRepairPermission.capture(for: target, configuration: settings.configuration)
         let identifier = UUID()
         let maximumDuration = TimeInterval(settings.configuration.maximumRecordingMinutes * 60)
@@ -335,8 +388,9 @@ import os
             return
         }
         briefDisplayIdentifier = nil
-        recording = Recording(identifier: identifier, trigger: trigger, target: target, repairPermission: repairPermission, streaming: streaming)
-        dictationLog.notice("recording started (\(String(describing: trigger))) target \(target?.applicationName ?? "none")\(self.deliveries.isEmpty ? "" : ", \(self.deliveries.count) still transcribing")")
+        recording = Recording(identifier: identifier, trigger: trigger, target: target, repairPermission: repairPermission,
+                              streaming: streaming, edit: edit)
+        dictationLog.notice("recording started (\(edit == nil ? String(describing: trigger) : "edit")) target \(target?.applicationName ?? "none")\(self.deliveries.isEmpty ? "" : ", \(self.deliveries.count) still transcribing")")
         if let target, target.focusedElement == nil, target.setupTextTarget == nil { completeTarget(target, recording: identifier) }
         lastMessage = nil
         updatePhase()
@@ -410,6 +464,7 @@ import os
         let target = recording.target
         let repairPermission = recording.repairPermission.intersection(with: .current(
             for: target, configuration: settings.configuration))
+        let edit = recording.edit
         let previous = latestDelivery
         let lifecycle = DeliveryLifecycle(predecessor: previous)
         let task = Task { [weak self] in
@@ -426,6 +481,16 @@ import os
             }
             guard let self, self.deliveries[identifier] != nil, !Task.isCancelled else {
                 dictationLog.notice("transcription finished after cancellation; discarded")
+                return
+            }
+            if let edit {
+                self.deliveries[identifier]?.result = result
+                lifecycle.armDeadline(after: SelectionEditService.timeout + DeliveryLifecycle.insertionTimeout) { [weak self] in
+                    self?.deliveryTimedOut(identifier)
+                }
+                await previous?.waitUntilFinished()
+                await self.deliverEdit(instruction: result.text, selection: edit, delivery: identifier,
+                                       isIncomplete: interruption != nil || streaming.requiresRecovery)
                 return
             }
             dictationLog.notice("transcribed \(result.chunkCount) windows, \(String(format: "%.1f", result.transcribedSeconds)) s of model input from \(String(format: "%.1f", result.audioSeconds)) s recorded: \(result.text.count) characters, stop to result \(String(format: "%.3f", Date().timeIntervalSince(stopTime))) s, of which model \(String(format: "%.3f", result.processingSecondsAfterEnd)) s")
@@ -450,7 +515,8 @@ import os
                                clipboardChangeCount: clipboardChangeCount, boostedReplacements: result.boostedReplacements)
         }
         deliveries[identifier] = Delivery(appearance: headsUpDisplay.stoppedAppearance, task: task, streaming: streaming,
-                                          lifecycle: lifecycle, target: target, clipboardChangeCount: clipboardChangeCount)
+                                          lifecycle: lifecycle, target: target, clipboardChangeCount: clipboardChangeCount,
+                                          isEdit: edit != nil)
         latestDelivery = lifecycle
         lifecycle.armDeadline(after: DeliveryLifecycle.transcriptionTimeout) { [weak self] in
             self?.deliveryTimedOut(identifier)
@@ -624,6 +690,76 @@ import os
         }
     }
 
+    /// Applies the spoken instruction to the captured selection and pastes the result over it. The replacement is
+    /// pasted only if the same field still has focus with the same selection; otherwise nothing in the field changes,
+    /// and the edit stays available to the paste-last-dictation shortcut.
+    private func deliverEdit(instruction rawInstruction: String, selection: CapturedSelection, delivery: UUID,
+                             isIncomplete: Bool) async {
+        guard deliveries[delivery] != nil, !Task.isCancelled else { return }
+        if isIncomplete {
+            finishDelivery(delivery, outcome: .refused("The edit instruction could not be transcribed."))
+            return
+        }
+        let instruction = rawInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !instruction.isEmpty else {
+            finishDelivery(delivery, outcome: .refused("No edit instruction was recognized."))
+            return
+        }
+        deliveries[delivery]?.isEditing = true
+        updateHeadsUpDisplay()
+        let outcome = await selectionEditing.edit(.init(selection: selection.text, instruction: instruction), target: selection.target)
+        guard deliveries[delivery] != nil, !Task.isCancelled else { return }
+        deliveries[delivery]?.isEditing = false
+        let edited: String
+        switch outcome {
+        case .failed(let message):
+            NSSound.beep()
+            finishDelivery(delivery, outcome: .refused(message))
+            return
+        case .unchanged:
+            finishDelivery(delivery, outcome: .refused("The selection already matches the instruction."))
+            return
+        case .edited(let text):
+            edited = text
+        }
+        let target = selection.target
+        // The settings or the field may have changed while the model ran.
+        if let failure = SelectionCapture.gate(target, configuration: settings.configuration) {
+            finishDelivery(delivery, outcome: .refused(failure.message))
+            return
+        }
+        let shortcut = settings.configuration.repasteChord.map { " Press \($0.displayName) to paste the edit." } ?? ""
+        switch SelectionCapture.replacementVerdict(for: selection) {
+        case .proceed: break
+        case .focusMoved:
+            lastTranscript = edited
+            finishDelivery(delivery, outcome: .refused("Focus moved before the edit finished, so nothing was replaced.\(shortcut)"))
+            return
+        case .selectionChanged:
+            lastTranscript = edited
+            finishDelivery(delivery, outcome: .refused("The selection changed before the edit finished, so nothing was replaced.\(shortcut)"))
+            return
+        }
+        // Paste, never Accessibility insertion, so the application's own Undo restores the original text. The
+        // correction observer is not started: the replacement is not dictated text.
+        let inserted = await TextInserter.replaceSelection(edited, in: target, onLanded: { [weak self] in self?.deliveryLanded(delivery) })
+        guard deliveries[delivery] != nil else { return }
+        switch inserted {
+        case .inserted(let method):
+            finishDelivery(delivery, outcome: .inserted(application: target.applicationName, method: method, profile: "edit"))
+        case .refusedSecureField:
+            finishDelivery(delivery, outcome: .refused(SelectionCapture.Failure.protectedField.message))
+        case .noEditableFocus, .targetChanged:
+            lastTranscript = edited
+            finishDelivery(delivery, outcome: .refused("Focus moved before the edit finished, so nothing was replaced.\(shortcut)"))
+        case .unconfirmed(let clipboard):
+            lastTranscript = edited
+            showMiss(edited, reason: .unconfirmed, clipboard: clipboard, delivery: delivery)
+        case .cancelled:
+            finishDelivery(delivery, outcome: .refused("Dictation was cancelled."))
+        }
+    }
+
     private func showMiss(_ text: String, reason: DictationMiss, clipboard: ClipboardFallback, delivery: UUID) {
         guard let pending = deliveries[delivery] else { return }
         let recovery = DictationClipboardRecovery.prepare(text, reason: reason, clipboard: clipboard,
@@ -637,7 +773,10 @@ import os
 
     private func deliveryTimedOut(_ identifier: UUID) {
         guard let delivery = deliveries[identifier] else { return }
-        if let result = delivery.result {
+        if delivery.isEdit {
+            // The instruction is not text to insert, so nothing is parked on the clipboard.
+            finishDelivery(identifier, outcome: .refused("The edit took too long, so nothing was replaced."))
+        } else if let result = delivery.result {
             let prepared = pipeline.prepare(result.text, bundleIdentifier: delivery.target?.bundleIdentifier)
             if delivery.target?.wasSecure == true || delivery.target?.focusedElement.map({
                 Accessibility.describe($0, processIdentifier: delivery.target!.processIdentifier).isSecure
@@ -676,7 +815,8 @@ import os
         case .recording: headsUpDisplay.showListening(on: NSScreen.screenWithMouse())
         case .transcribing:
             let active = deliveries.values.filter { $0.streaming.state != .retained }
-            if active.contains(where: \.isPolishing) { headsUpDisplay.showTranscribing(waitingForResult: true, polishing: true) }
+            if active.contains(where: \.isEditing) { headsUpDisplay.showTranscribing(waitingForResult: true, editing: true) }
+            else if active.contains(where: \.isPolishing) { headsUpDisplay.showTranscribing(waitingForResult: true, polishing: true) }
             else if active.isEmpty { headsUpDisplay.hide() }
             else { headsUpDisplay.showTranscribing(waitingForResult: active.contains { $0.streaming.beganDuringLoading }) }
         }
