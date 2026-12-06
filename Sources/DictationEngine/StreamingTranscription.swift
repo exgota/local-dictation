@@ -51,7 +51,10 @@ public final class StreamingTranscription: Sendable {
     private let worker: Task<StreamingTranscriptionResult, Error>
 
     public init(
-        transcriber: SpeechTranscriber, voiceActivity: VoiceActivityDetector,
+        transcriber: SpeechTranscriber,
+        voiceActivity: VoiceActivityDetector,
+        vocabularyBooster: VocabularyBooster? = nil,
+        vocabularyTerms: [String] = [],
         onActivity: @escaping @Sendable (Activity) -> Void = { _ in }
     ) {
         let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
@@ -59,8 +62,14 @@ public final class StreamingTranscription: Sendable {
         let ended = self.ended
         worker = Task.detached(priority: .userInitiated) {
             try await Self.run(
-                stream: stream, transcriber: transcriber, voiceActivity: voiceActivity, ended: ended,
-                onActivity: onActivity)
+                stream: stream,
+                transcriber: transcriber,
+                voiceActivity: voiceActivity,
+                vocabularyBooster: vocabularyBooster,
+                vocabularyTerms: vocabularyTerms,
+                ended: ended,
+                onActivity: onActivity
+            )
         }
     }
 
@@ -81,7 +90,11 @@ public final class StreamingTranscription: Sendable {
     }
 
     private static func run(
-        stream: AsyncStream<[Float]>, transcriber: SpeechTranscriber, voiceActivity: VoiceActivityDetector,
+        stream: AsyncStream<[Float]>,
+        transcriber: SpeechTranscriber,
+        voiceActivity: VoiceActivityDetector,
+        vocabularyBooster: VocabularyBooster?,
+        vocabularyTerms: [String],
         ended: OSAllocatedUnfairLock<TimeInterval?>,
         onActivity: @Sendable (Activity) -> Void
     ) async throws -> StreamingTranscriptionResult {
@@ -90,8 +103,6 @@ public final class StreamingTranscription: Sendable {
         var state = await voiceActivity.initialState()
         var pending: [Float] = []
         var buffer = SpeechWindowBuffer()
-        var speechFrames: [Range<Int>] = []
-        var processedSamples = 0
         var totalSamples = 0
         var framesSinceSpeech = 0
         var hasDetectedSpeech = false
@@ -122,24 +133,33 @@ public final class StreamingTranscription: Sendable {
         }
 
         /// Returns true when the next window must start after this one, rather than overlap it.
+        /// Silero VAD drives trailing-silence auto-stop only; Parakeet Ultra's TDT decoder naturally emits empty text
+        /// on silence without dropping quiet or whispered speech.
         func transcribeWindow(_ samples: [Float], start: Int) async throws -> Bool {
             let end = start + samples.count
-            let active = speechFrames.filter { $0.lowerBound < end && $0.upperBound > start }
-            guard let first = active.first, let last = active.last else {
-                finishMergedText()
-                lastDecodedEnd = end
-                return true
+            guard let outcome = try await decode(samples) else { return false }
+            var windowText = outcome.text
+            var windowTokenTimings = outcome.tokenTimings
+            if let vocabularyBooster, !vocabularyTerms.isEmpty, let timings = outcome.tokenTimings, !timings.isEmpty {
+                var padded = [Float](repeating: 0, count: SpeechTranscriber.leadingSilenceSamples)
+                padded.reserveCapacity(samples.count + SpeechTranscriber.leadingSilenceSamples)
+                padded.append(contentsOf: samples)
+                let rescored = await vocabularyBooster.rescoreWindow(
+                    text: windowText,
+                    tokenTimings: timings,
+                    paddedAudioSamples: padded,
+                    terms: vocabularyTerms
+                )
+                if rescored.wasModified {
+                    windowText = rescored.text
+                    windowTokenTimings = rescored.tokenTimings
+                }
             }
-            // The same VAD padding used by the released path limits hallucinations in extended silence.
-            let firstSample = max(start, first.lowerBound - sampleRate * 512 / 1000)
-            let lastSample = min(end, last.upperBound + sampleRate * 768 / 1000)
-            let selected = Array(samples[(firstSample - start)..<(lastSample - start)])
-            guard let outcome = try await decode(selected) else { return false }
-            let offset = Double(firstSample - SpeechTranscriber.leadingSilenceSamples) / Double(sampleRate)
-            let tokens = outcome.tokenTimings?.map {
+            let offset = Double(start - SpeechTranscriber.leadingSilenceSamples) / Double(sampleRate)
+            let tokens = windowTokenTimings?.map {
                 TranscriptOverlapMerger.Token(piece: $0.token, start: $0.startTime + offset, end: $0.endTime + offset)
             }
-            if merger.append(text: outcome.text, tokens: tokens, windowStart: Double(start) / Double(sampleRate)) {
+            if merger.append(text: windowText, tokens: tokens, windowStart: Double(start) / Double(sampleRate)) {
                 lastDecodedEnd = end
                 return false
             }
@@ -147,18 +167,13 @@ public final class StreamingTranscription: Sendable {
             // the not-yet-covered audio, then restart on the next sample. No word is guessed or deduplicated by text.
             if lastDecodedEnd <= start || merger.text.isEmpty {
                 finishMergedText()
-                if !outcome.text.isEmpty { completedTexts.append(outcome.text) }
+                if !windowText.isEmpty { completedTexts.append(windowText) }
             } else {
                 finishMergedText()
                 let unseenStart = max(start, min(lastDecodedEnd, end))
-                let unseenActivity = active.filter { $0.upperBound > unseenStart }
-                if let firstUnseen = unseenActivity.first, let lastUnseen = unseenActivity.last {
-                    let tailStart = max(unseenStart, firstUnseen.lowerBound - sampleRate * 512 / 1000)
-                    let tailEnd = min(end, lastUnseen.upperBound + sampleRate * 768 / 1000)
-                    if tailStart < tailEnd,
-                       let tail = try await decode(Array(samples[(tailStart - start)..<(tailEnd - start)])), !tail.text.isEmpty {
-                        completedTexts.append(tail.text)
-                    }
+                if unseenStart < end,
+                   let tail = try await decode(Array(samples[(unseenStart - start)..<(end - start)])), !tail.text.isEmpty {
+                    completedTexts.append(tail.text)
                 }
             }
             lastDecodedEnd = end
@@ -171,16 +186,13 @@ public final class StreamingTranscription: Sendable {
             state = nextState
             let threshold: Float = hasDetectedSpeech && framesSinceSpeech <= 3 ? 0.35 : 0.5
             if probability >= threshold {
-                speechFrames.append(processedSamples..<(processedSamples + sampleCount))
                 framesSinceSpeech = 0
                 hasDetectedSpeech = true
             } else { framesSinceSpeech += 1 }
-            processedSamples += sampleCount
             buffer.append(contentsOf: frame.prefix(sampleCount))
             while buffer.hasFullWindow {
                 let reset = try await transcribeWindow(buffer.window(), start: buffer.startSample)
                 buffer.advance(reset: reset)
-                speechFrames.removeAll { $0.upperBound + sampleRate < buffer.startSample }
             }
             onActivity(Activity(hasDetectedSpeech: hasDetectedSpeech, trailingSilence: Double(framesSinceSpeech * frameSize) / Double(sampleRate)))
         }
