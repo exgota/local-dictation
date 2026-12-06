@@ -4,8 +4,9 @@ import Foundation
 
 /// On-device acoustic vocabulary boosting powered by FluidAudio's parakeet-ctc-110m keyword spotter.
 ///
-/// Gate 2 dev-calibrated defaults (`cbw: 0.50`, `minSimilarity: 0.65`, `itnDefaultConfig`, capped at 40 terms,
-/// candidate-gated via `hasCTCRescoringCandidates`, and filtered through `VocabularyEditSafetyGuard`):
+/// Gate 2 dev-calibrated defaults (`cbw: 0.50`, `minSimilarity: 0.65`, `itnDefaultConfig`, candidate-gated via
+/// `hasCTCRescoringCandidates`, and filtered through `VocabularyEditSafetyGuard`). The term cap is 25, the winner on
+/// the 772-clip held-out Gate 2 set; the dev figures below were measured with a cap of 40:
 /// - Lifts contextual-earnings22 dev hard-term recall from 53.85% -> 76.92% (+23.1 pts, above Canto-2's 69.2% bar)
 /// - Keeps false flips at 2.00% full / 3.00% target-withheld (below the 3.75% bar)
 /// - 0 added negation or digit flips across all 203 measured clips
@@ -30,6 +31,12 @@ public actor VocabularyBooster {
         }
 
         public static let gate2Default = Configuration()
+    }
+
+    /// One dictation's vocabulary, tokenized once and reused for every window of that dictation.
+    public struct PreparedVocabulary: Sendable {
+        fileprivate let session: VocabularyBoostingSession
+        public let terms: [String]
     }
 
     public struct RescoreResult: Sendable {
@@ -62,6 +69,29 @@ public actor VocabularyBooster {
         )
     }
 
+    /// Tokenizes up to `maxTerms` terms, deduplicated case-insensitively in order, and builds the rescoring session.
+    /// Returns nil when no term is usable or the session cannot be built, so the dictation runs without boosting.
+    public func prepare(terms: [String]) async -> PreparedVocabulary? {
+        let cappedTerms = ContextVocabularyExtractor.extract(explicitTerms: terms, maxTerms: configuration.maxTerms)
+        guard !cappedTerms.isEmpty else { return nil }
+        let thresholds = VocabularyBoostingSession.Thresholds(
+            cbw: configuration.cbw,
+            minSimilarity: configuration.minSimilarity,
+            marginSeconds: configuration.marginSeconds
+        )
+        do {
+            let session = try await VocabularyBoostingSession(
+                vocabulary: CustomVocabularyContext(terms: cappedTerms.map { CustomVocabularyTerm(text: $0) }),
+                ctcModels: ctcModels,
+                config: VocabularyBoostingSession.itnDefaultConfig,
+                thresholds: thresholds
+            )
+            return PreparedVocabulary(session: session, terms: cappedTerms)
+        } catch {
+            return nil
+        }
+    }
+
     /// Runs candidate-gated, meaning-safe CTC vocabulary rescoring on one decoded window.
     /// `paddedAudioSamples` must share the exact time-zero clock as `tokenTimings` (including the 250 ms
     /// leading silence prefix added by `SpeechTranscriber`).
@@ -69,70 +99,53 @@ public actor VocabularyBooster {
         text: String,
         tokenTimings: [TokenTiming],
         paddedAudioSamples: [Float],
-        terms: [String]
+        vocabulary: PreparedVocabulary
     ) async -> RescoreResult {
-        let cappedTerms = Array(terms.prefix(configuration.maxTerms))
-        guard !cappedTerms.isEmpty, !text.isEmpty, !tokenTimings.isEmpty, !paddedAudioSamples.isEmpty else {
+        guard !text.isEmpty, !tokenTimings.isEmpty, !paddedAudioSamples.isEmpty else {
+            return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: false)
+        }
+        let session = vocabulary.session
+
+        // Candidate-gate before paying the ~18 ms CTC encoder pass (~57-86% of windows skip CTC cleanly).
+        guard session.hasCTCRescoringCandidates(text: text, tokenTimings: tokenTimings) else {
             return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: false)
         }
 
-        do {
-            let vocab = CustomVocabularyContext(terms: cappedTerms.map { CustomVocabularyTerm(text: $0) })
-            let thresholds = VocabularyBoostingSession.Thresholds(
-                cbw: configuration.cbw,
-                minSimilarity: configuration.minSimilarity,
-                marginSeconds: configuration.marginSeconds
-            )
-            let session = try await VocabularyBoostingSession(
-                vocabulary: vocab,
-                ctcModels: ctcModels,
-                config: VocabularyBoostingSession.itnDefaultConfig,
-                thresholds: thresholds
-            )
-
-            // Candidate-gate before paying the ~18 ms CTC encoder pass (~57-86% of windows skip CTC cleanly).
-            guard session.hasCTCRescoringCandidates(text: text, tokenTimings: tokenTimings) else {
-                return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: false)
-            }
-
-            guard let output = await session.rescore(
-                text: text,
-                tokenTimings: tokenTimings,
-                audioSamples: paddedAudioSamples
-            ), output.wasModified else {
-                return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
-            }
-
-            // Apply meaning-safety filter: reject the entire rescore if any applied swap violates
-            // digit/number preservation or negation polarity safety.
-            let applied = output.replacements.filter(\.shouldReplace)
-            guard !applied.isEmpty else {
-                return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
-            }
-            for replacement in applied {
-                guard let replacementWord = replacement.replacementWord,
-                      VocabularyEditSafetyGuard.isSafeReplacement(
-                        original: replacement.originalWord,
-                        replacement: replacementWord
-                      )
-                else {
-                    return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
-                }
-            }
-
-            let projectedTimings = Self.projectWordTimings(
-                originalTimings: tokenTimings,
-                rescoredText: output.text
-            )
-            return RescoreResult(
-                text: output.text,
-                tokenTimings: projectedTimings ?? tokenTimings,
-                wasModified: true,
-                hadCandidates: true
-            )
-        } catch {
-            return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: false)
+        guard let output = await session.rescore(
+            text: text,
+            tokenTimings: tokenTimings,
+            audioSamples: paddedAudioSamples
+        ), output.wasModified else {
+            return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
         }
+
+        // Apply meaning-safety filter: reject the entire rescore if any applied swap violates
+        // digit/number preservation or negation polarity safety.
+        let applied = output.replacements.filter(\.shouldReplace)
+        guard !applied.isEmpty else {
+            return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
+        }
+        for replacement in applied {
+            guard let replacementWord = replacement.replacementWord,
+                  VocabularyEditSafetyGuard.isSafeReplacement(
+                    original: replacement.originalWord,
+                    replacement: replacementWord
+                  )
+            else {
+                return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
+            }
+        }
+
+        let projectedTimings = Self.projectWordTimings(
+            originalTimings: tokenTimings,
+            rescoredText: output.text
+        )
+        return RescoreResult(
+            text: output.text,
+            tokenTimings: projectedTimings ?? tokenTimings,
+            wasModified: true,
+            hadCandidates: true
+        )
     }
 
     /// Re-projects rescored words onto monotonic word-level `TokenTiming` entries so `TranscriptOverlapMerger`

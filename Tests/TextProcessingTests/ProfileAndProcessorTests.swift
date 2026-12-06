@@ -21,7 +21,11 @@ final class TranscriptProfileTests: XCTestCase {
 
     func testCodeIsVerbatim() {
         XCTAssertEqual(TranscriptProfile.code.defaultOptions(), ProcessingOptions(vocabularyCorrections: true))
-        XCTAssertEqual(TranscriptProfile.code.displayName, "Code/Terminal")
+        XCTAssertEqual(TranscriptProfile.code.displayName, "Code")
+        XCTAssertEqual(TranscriptProfile.terminal.defaultOptions(), TranscriptProfile.code.defaultOptions())
+        XCTAssertEqual(TranscriptProfile.terminal.defaultOptions(vocabularyCorrectionsEnabled: false), ProcessingOptions())
+        XCTAssertEqual(TranscriptProfile.terminal.displayName, "Terminal")
+        XCTAssertTrue(TranscriptProfile.terminal.producesText)
     }
 
     func testSuppressedProducesNoText() {
@@ -53,15 +57,16 @@ final class ProfileResolverTests: XCTestCase {
             "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.apple.Passwords",
             "com.dashlane.Dashlane", "com.lastpass.LastPass", "org.keepassxc.keepassxc",
         ]
+        let terminal = ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty"]
         let code = [
-            "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
-            "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed",
+            "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.t3tools.t3code",
         ]
         let chat = [
             "com.tinyspeck.slackmacgap", "com.hnc.Discord", "ru.keepcoder.Telegram", "net.whatsapp.WhatsApp",
             "com.apple.MobileSMS",
         ]
         for identifier in suppressed { XCTAssertEqual(resolver.profile(forBundleIdentifier: identifier), .suppressed) }
+        for identifier in terminal { XCTAssertEqual(resolver.profile(forBundleIdentifier: identifier), .terminal) }
         for identifier in code { XCTAssertEqual(resolver.profile(forBundleIdentifier: identifier), .code) }
         for identifier in chat { XCTAssertEqual(resolver.profile(forBundleIdentifier: identifier), .chat) }
     }
@@ -85,7 +90,7 @@ final class ProfileResolverTests: XCTestCase {
     }
 
     func testBundleIdentifierComparisonIgnoresCase() {
-        XCTAssertEqual(ProfileResolver().profile(forBundleIdentifier: "COM.APPLE.TERMINAL"), .code)
+        XCTAssertEqual(ProfileResolver().profile(forBundleIdentifier: "COM.APPLE.TERMINAL"), .terminal)
     }
 
     func testCodableRoundTrip() throws {
@@ -171,6 +176,26 @@ final class ProfileResolverDecodingTests: XCTestCase {
         let resolver = try JSONDecoder().decode(ProfileResolver.self, from: Data(#"{"overrides": {"com.example.one": "suppressed"}}"#.utf8))
         XCTAssertEqual(resolver.overrides, ["com.example.one": .suppressed])
         XCTAssertEqual(resolver.defaultProfile, .verbatim)
+    }
+
+    /// Settings saved before terminals had their own profile keep every value they held. A saved "code" stays code,
+    /// and built-in terminals that were never overridden resolve to the new terminal profile.
+    func testSettingsSavedBeforeTheTerminalProfileDecodeUnchanged() throws {
+        let json = #"{"overrides": {"com.googlecode.iterm2": "code", "com.apple.Terminal": "verbatim", "com.example.one": "chat"}, "defaultProfile": "code"}"#
+        let resolver = try JSONDecoder().decode(ProfileResolver.self, from: Data(json.utf8))
+        XCTAssertEqual(resolver.overrides, ["com.googlecode.iterm2": .code, "com.apple.Terminal": .verbatim, "com.example.one": .chat])
+        XCTAssertEqual(resolver.defaultProfile, .code)
+        XCTAssertEqual(resolver.profile(forBundleIdentifier: "com.googlecode.iterm2"), .code)
+        XCTAssertEqual(resolver.profile(forBundleIdentifier: "com.apple.Terminal"), .verbatim)
+        XCTAssertEqual(resolver.profile(forBundleIdentifier: "com.mitchellh.ghostty"), .terminal)
+        XCTAssertEqual(resolver.profile(forBundleIdentifier: "com.microsoft.VSCode"), .code)
+    }
+
+    func testTerminalProfileRoundTripsAsItsOwnValue() throws {
+        let original = ProfileResolver(overrides: ["com.example.shell": .terminal])
+        let data = try JSONEncoder().encode(original)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(#""terminal""#))
+        XCTAssertEqual(try JSONDecoder().decode(ProfileResolver.self, from: data), original)
     }
 
     func testRoundTrip() throws {

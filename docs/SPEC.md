@@ -271,7 +271,8 @@ identifier. Per-app overrides in the settings take precedence over this table.
 |---|---|---|
 | Verbatim (default) | everything not listed | vocabulary corrections only, and only when turned on |
 | Chat | Slack, Discord, Messages, Telegram, WhatsApp | all steps (vocabulary corrections only when turned on) |
-| Code | Terminal, iTerm2, Warp, Ghostty, VS Code, Cursor, Zed, Xcode | as Verbatim; never presses Return |
+| Code | VS Code, Cursor, Zed, Xcode, T3 Code | as Verbatim; never presses Return |
+| Terminal | Terminal, iTerm2, Warp, Ghostty | as Code; kept separate so features that edit text already in the field can skip terminals |
 | Suppressed | 1Password, Bitwarden, Passwords, Dashlane, LastPass, KeePassXC | nothing is inserted |
 
 Vocabulary corrections are stored in `vocabulary.json`, shaped

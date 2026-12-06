@@ -54,4 +54,22 @@ final class VocabularyBoostingGuardTests: XCTestCase {
         XCTAssertEqual(terms.count, 3)
         XCTAssertEqual(terms[0], "Supabase")
     }
+
+    func testContextExtractorDefaultsToTheHeldOutGateTwoCap() {
+        XCTAssertEqual(ContextVocabularyExtractor.defaultMaxTerms, 25)
+        let screen = (1...40).map { "Term\($0)Name" }.joined(separator: " ")
+        let terms = ContextVocabularyExtractor.extract(explicitTerms: ["Supabase"], screenTexts: [screen])
+        XCTAssertEqual(terms.count, 25)
+        XCTAssertEqual(terms.first, "Supabase")
+    }
+
+    /// The booster prepares each dictation's explicit and provided terms through this path: order kept, duplicates
+    /// dropped case-insensitively, blank terms skipped and the list capped.
+    func testExplicitTermsAreDeduplicatedInOrderAndCapped() {
+        let explicit = ["Supabase", " ", "Datadog"]
+        let provided = ["supabase", "Kioxia"] + (1...30).map { "Provided\($0)" }
+        let terms = ContextVocabularyExtractor.extract(explicitTerms: explicit + provided)
+        XCTAssertEqual(terms.count, 25)
+        XCTAssertEqual(Array(terms.prefix(4)), ["Supabase", "Datadog", "Kioxia", "Provided1"])
+    }
 }

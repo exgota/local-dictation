@@ -49,7 +49,8 @@ public enum VocabularyEditSafetyGuard {
 /// Explicit user terms always keep priority; common English nouns harvested from UI chrome are filtered out
 /// so they cannot trigger false CTC substitutions (e.g. "50 customers" -> "Customer", "API" -> "App").
 public enum ContextVocabularyExtractor {
-    public static let defaultMaxTerms = 40
+    /// The cap that won on the 772-clip held-out Gate 2 set.
+    public static let defaultMaxTerms = 25
 
     private static let commonWords: Set<String> = [
         "a", "about", "above", "account", "action", "actions", "active", "add", "address", "admin",

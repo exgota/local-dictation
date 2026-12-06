@@ -19,6 +19,19 @@ final class InterfacePersistenceTests: XCTestCase {
         XCTAssertEqual(decoded.profiles.defaultProfile, .verbatim)
     }
 
+    /// A settings file written before terminals had their own profile keeps its app rules exactly, and built-in
+    /// terminals left alone resolve to the terminal profile with the same unformatted text.
+    func testAppRulesSavedBeforeTheTerminalProfileStillDecode() throws {
+        let json = #"{"profiles": {"overrides": {"com.googlecode.iterm2": "code", "com.apple.Notes": "chat"}, "defaultProfile": "verbatim"}}"#
+        let decoded = try JSONDecoder().decode(DictationConfiguration.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.invalidKeys, [])
+        XCTAssertEqual(decoded.profiles.overrides, ["com.googlecode.iterm2": .code, "com.apple.Notes": .chat])
+        XCTAssertEqual(decoded.profiles.profile(forBundleIdentifier: "com.apple.Terminal"), .terminal)
+        XCTAssertEqual(decoded.profiles.profile(forBundleIdentifier: "com.t3tools.t3code"), .code)
+        let saved = try JSONDecoder().decode(DictationConfiguration.self, from: JSONEncoder().encode(decoded))
+        XCTAssertEqual(saved.profiles, decoded.profiles)
+    }
+
     func testSecondDictationKeyDefaultsOnAndTurnsOffTheAdditionalTrigger() throws {
         let older = try JSONDecoder().decode(DictationConfiguration.self, from: Data("{}".utf8))
         XCTAssertTrue(older.acceptsAdditionalTrigger)

@@ -33,7 +33,7 @@ struct AppExceptionEntry: Identifiable {
         "com.lastpass.lastpass": "LastPass", "org.keepassxc.keepassxc": "KeePassXC", "com.apple.terminal": "Terminal",
         "com.googlecode.iterm2": "iTerm", "dev.warp.warp-stable": "Warp", "com.mitchellh.ghostty": "Ghostty",
         "com.microsoft.vscode": "Visual Studio Code", "com.apple.dt.xcode": "Xcode",
-        "com.todesktop.230313mzl4w4u92": "Cursor", "dev.zed.zed": "Zed", "com.tinyspeck.slackmacgap": "Slack",
+        "com.todesktop.230313mzl4w4u92": "Cursor", "dev.zed.zed": "Zed", "com.t3tools.t3code": "T3 Code", "com.tinyspeck.slackmacgap": "Slack",
         "com.hnc.discord": "Discord", "ru.keepcoder.telegram": "Telegram", "net.whatsapp.whatsapp": "WhatsApp",
         "com.apple.mobilesms": "Messages",
     ]
@@ -180,7 +180,7 @@ struct ApplicationList: View {
     private func profileBinding(_ identifier: String) -> Binding<Int> {
         Binding(get: {
             switch settings.configuration.profiles.profile(forBundleIdentifier: identifier) {
-            case .verbatim, .code: 0
+            case .verbatim, .code, .terminal: 0
             case .chat: 1
             case .suppressed: 3
             }

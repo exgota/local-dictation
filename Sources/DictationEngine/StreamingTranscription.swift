@@ -50,11 +50,17 @@ public final class StreamingTranscription: Sendable {
     private let ended = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
     private let worker: Task<StreamingTranscriptionResult, Error>
 
+    /// - Parameters:
+    ///   - vocabularyTerms: Terms known when the dictation starts, such as the user's own vocabulary. They rank first.
+    ///   - vocabularyTermProvider: Terms gathered while the user speaks, such as context read from the screen. It starts
+    ///     with the dictation, off the main thread, and is awaited right before the first window is rescored, so a slow
+    ///     provider delays only that window. The combined list is tokenized once and reused for every window.
     public init(
         transcriber: SpeechTranscriber,
         voiceActivity: VoiceActivityDetector,
         vocabularyBooster: VocabularyBooster? = nil,
         vocabularyTerms: [String] = [],
+        vocabularyTermProvider: (@Sendable () async -> [String])? = nil,
         onActivity: @escaping @Sendable (Activity) -> Void = { _ in }
     ) {
         let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
@@ -67,6 +73,7 @@ public final class StreamingTranscription: Sendable {
                 voiceActivity: voiceActivity,
                 vocabularyBooster: vocabularyBooster,
                 vocabularyTerms: vocabularyTerms,
+                vocabularyTermProvider: vocabularyTermProvider,
                 ended: ended,
                 onActivity: onActivity
             )
@@ -95,6 +102,7 @@ public final class StreamingTranscription: Sendable {
         voiceActivity: VoiceActivityDetector,
         vocabularyBooster: VocabularyBooster?,
         vocabularyTerms: [String],
+        vocabularyTermProvider: (@Sendable () async -> [String])?,
         ended: OSAllocatedUnfairLock<TimeInterval?>,
         onActivity: @Sendable (Activity) -> Void
     ) async throws -> StreamingTranscriptionResult {
@@ -114,6 +122,20 @@ public final class StreamingTranscription: Sendable {
         var processingAfterEnd = 0.0
         let warmUp = Task { try? await transcriber.warmUpIfIdle() }
         defer { warmUp.cancel() }
+        let providedTerms = vocabularyBooster == nil ? nil : vocabularyTermProvider.map { provider in Task { await provider() } }
+        defer { providedTerms?.cancel() }
+        var preparedVocabulary: VocabularyBooster.PreparedVocabulary?
+        var hasPreparedVocabulary = false
+
+        /// The dictation's vocabulary, built on first use and then reused, including when no term was usable.
+        func vocabulary(for booster: VocabularyBooster) async -> VocabularyBooster.PreparedVocabulary? {
+            if !hasPreparedVocabulary {
+                hasPreparedVocabulary = true
+                let terms = vocabularyTerms + (await providedTerms?.value ?? [])
+                preparedVocabulary = terms.isEmpty ? nil : await booster.prepare(terms: terms)
+            }
+            return preparedVocabulary
+        }
 
         func decode(_ samples: [Float]) async throws -> TranscriptionOutcome? {
             try Task.checkCancellation()
@@ -140,7 +162,8 @@ public final class StreamingTranscription: Sendable {
             guard let outcome = try await decode(samples) else { return false }
             var windowText = outcome.text
             var windowTokenTimings = outcome.tokenTimings
-            if let vocabularyBooster, !vocabularyTerms.isEmpty, let timings = outcome.tokenTimings, !timings.isEmpty {
+            if let vocabularyBooster, let timings = outcome.tokenTimings, !timings.isEmpty,
+               let vocabulary = await vocabulary(for: vocabularyBooster) {
                 var padded = [Float](repeating: 0, count: SpeechTranscriber.leadingSilenceSamples)
                 padded.reserveCapacity(samples.count + SpeechTranscriber.leadingSilenceSamples)
                 padded.append(contentsOf: samples)
@@ -148,7 +171,7 @@ public final class StreamingTranscription: Sendable {
                     text: windowText,
                     tokenTimings: timings,
                     paddedAudioSamples: padded,
-                    terms: vocabularyTerms
+                    vocabulary: vocabulary
                 )
                 if rescored.wasModified {
                     windowText = rescored.text

@@ -33,8 +33,11 @@ public enum TranscriptProfile: String, Codable, CaseIterable, Sendable {
     /// Conversational text: scratch that, spoken punctuation, filler removal, capitalization and terminal punctuation,
     /// plus vocabulary corrections when enabled.
     case chat
-    /// Verbatim text for terminals and editors.
+    /// Verbatim text for code editors.
     case code
+    /// Verbatim text for terminals. Formats like `.code`, but kept apart so features that edit or respace text already
+    /// in the field can leave a shell prompt alone while still acting in code editors.
+    case terminal
     /// Produces no text (password managers).
     case suppressed
 
@@ -42,7 +45,8 @@ public enum TranscriptProfile: String, Codable, CaseIterable, Sendable {
         switch self {
         case .verbatim: return "Default"
         case .chat: return "Chat"
-        case .code: return "Code/Terminal"
+        case .code: return "Code"
+        case .terminal: return "Terminal"
         case .suppressed: return "Suppressed"
         }
     }
@@ -53,7 +57,7 @@ public enum TranscriptProfile: String, Codable, CaseIterable, Sendable {
     /// The processing steps this profile enables by default.
     public func defaultOptions(vocabularyCorrectionsEnabled: Bool = true) -> ProcessingOptions {
         switch self {
-        case .verbatim, .code:
+        case .verbatim, .code, .terminal:
             return ProcessingOptions(vocabularyCorrections: vocabularyCorrectionsEnabled)
         case .chat:
             return ProcessingOptions(
@@ -108,15 +112,16 @@ public struct ProfileResolver: Codable, Equatable, Sendable {
             "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.apple.Passwords",
             "com.dashlane.Dashlane", "com.lastpass.LastPass", "org.keepassxc.keepassxc",
         ]
+        let terminal = ["com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty"]
         let code = [
-            "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
-            "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed",
+            "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.t3tools.t3code",
         ]
         let chat = [
             "com.tinyspeck.slackmacgap", "com.hnc.Discord", "ru.keepcoder.Telegram", "net.whatsapp.WhatsApp",
             "com.apple.MobileSMS",
         ]
         for identifier in suppressed { profiles[identifier] = .suppressed }
+        for identifier in terminal { profiles[identifier] = .terminal }
         for identifier in code { profiles[identifier] = .code }
         for identifier in chat { profiles[identifier] = .chat }
         return profiles
