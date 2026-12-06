@@ -234,6 +234,17 @@ import SwiftUI
 
 let commandLineArguments = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
 #if MOON_DIAGNOSTICS
+// A Finder launch or malformed invocation of the disposable bundle must never start the regular application.
+if Bundle.main.bundleIdentifier == LiveGUIVerification.bundleIdentifier {
+    guard commandLineArguments.count == 2, commandLineArguments.first == "--verify-live-gui" else { exit(64) }
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+    Task { @MainActor in
+        exit(await LiveGUIVerification.run(directory: URL(fileURLWithPath: commandLineArguments[1], isDirectory: true)))
+    }
+    application.run()
+    exit(1)
+}
 if commandLineArguments.first == "--verify-speech-features", commandLineArguments.count == 4 {
     Task { @MainActor in
         do {

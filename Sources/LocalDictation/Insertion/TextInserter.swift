@@ -391,11 +391,16 @@ enum Accessibility {
             applicationIgnoresAccessibilityInsertion: applicationsIgnoringAccessibilityInsertion.contains(target.applicationKey))
         let inserter = TextInserter(target: target, element: element, clipboardChangeCount: clipboardChangeCount, onLanded: onLanded)
         let profile = profile ?? ProfileResolver().profile(forBundleIdentifier: target.bundleIdentifier)
-        let formatted = CursorInsertionFormatter.format(
-            text, surroundings: profile == .terminal ? nil : Accessibility.surroundings(of: element), profile: profile,
-            adjustsCapitalization: profile.defaultOptions().capitalizeFirst, isOrdinaryWord: WordLexicon.system.isOrdinaryWord)
+        let formatted = formattedText(text, profile: profile, surroundings: Accessibility.surroundings(of: element))
         onFormatted(formatted)
         return await InjectionChain.run(formatted, decision: decision, injector: inserter)
+    }
+
+    static func formattedText(_ text: String, profile: TranscriptProfile,
+                              surroundings: @autoclosure () -> CursorInsertionFormatter.Surroundings?) -> String {
+        CursorInsertionFormatter.format(
+            text, surroundings: profile == .terminal ? nil : surroundings(), profile: profile,
+            adjustsCapitalization: profile.defaultOptions().capitalizeFirst, isOrdinaryWord: WordLexicon.system.isOrdinaryWord)
     }
 
     /// Replaces the target's current selection with `text` by paste only, so the application records one change that its
@@ -525,6 +530,14 @@ enum Accessibility {
             let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: keyDown)
             event?.flags = flags
             event?.setIntegerValueField(.eventSourceUserData, value: HotkeyEventTap.syntheticEventMarker)
+            #if MOON_DIAGNOSTICS
+            if Bundle.main.bundleIdentifier == LiveGUIVerification.bundleIdentifier {
+                guard let fixture = LiveGUIVerification.keyboardFixture, fixture.kind != .terminal,
+                      (try? fixture.field()) != nil else { return }
+                event?.postToPid(fixture.pid)
+                continue
+            }
+            #endif
             event?.post(tap: .cghidEventTap)
         }
     }

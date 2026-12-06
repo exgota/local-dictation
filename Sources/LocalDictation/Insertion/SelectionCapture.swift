@@ -57,6 +57,13 @@ import TextProcessing
     }
 
     static func capture(_ captured: InsertionTarget, configuration: DictationConfiguration) async -> Result<CapturedSelection, Failure> {
+        await capture(captured, configuration: configuration, readSnapshot: snapshot(of:))
+    }
+
+    /// Some web editors expose a range without its text. The diagnostic can reproduce that one
+    /// missing attribute while the target, clipboard transaction, selection checks and paste stay live.
+    static func capture(_ captured: InsertionTarget, configuration: DictationConfiguration,
+                        readSnapshot: (AXUIElement) -> SelectedTextSnapshot) async -> Result<CapturedSelection, Failure> {
         if let failure = gate(captured, configuration: configuration) { return .failure(failure) }
         var target = captured
         // Chromium and Electron build their Accessibility tree only once asked, a moment after the first query.
@@ -68,7 +75,7 @@ import TextProcessing
         if let failure = gate(target, configuration: configuration) { return .failure(failure) }
         AXUIElementSetMessagingTimeout(element, messagingTimeout)
         if Accessibility.describe(element, processIdentifier: target.processIdentifier).isSecure { return .failure(.protectedField) }
-        let snapshot = snapshot(of: element)
+        let snapshot = readSnapshot(element)
         let selected: String
         let method: CapturedSelection.Method
         if let text = snapshot.text, snapshot.hasSelection, !text.isEmpty {
