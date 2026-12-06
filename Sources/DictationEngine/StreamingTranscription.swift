@@ -51,7 +51,10 @@ public final class StreamingTranscription: Sendable {
     private let worker: Task<StreamingTranscriptionResult, Error>
 
     public init(
-        transcriber: SpeechTranscriber, voiceActivity: VoiceActivityDetector,
+        transcriber: SpeechTranscriber,
+        voiceActivity: VoiceActivityDetector,
+        vocabularyBooster: VocabularyBooster? = nil,
+        vocabularyTerms: [String] = [],
         onActivity: @escaping @Sendable (Activity) -> Void = { _ in }
     ) {
         let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
@@ -59,8 +62,14 @@ public final class StreamingTranscription: Sendable {
         let ended = self.ended
         worker = Task.detached(priority: .userInitiated) {
             try await Self.run(
-                stream: stream, transcriber: transcriber, voiceActivity: voiceActivity, ended: ended,
-                onActivity: onActivity)
+                stream: stream,
+                transcriber: transcriber,
+                voiceActivity: voiceActivity,
+                vocabularyBooster: vocabularyBooster,
+                vocabularyTerms: vocabularyTerms,
+                ended: ended,
+                onActivity: onActivity
+            )
         }
     }
 
@@ -81,7 +90,11 @@ public final class StreamingTranscription: Sendable {
     }
 
     private static func run(
-        stream: AsyncStream<[Float]>, transcriber: SpeechTranscriber, voiceActivity: VoiceActivityDetector,
+        stream: AsyncStream<[Float]>,
+        transcriber: SpeechTranscriber,
+        voiceActivity: VoiceActivityDetector,
+        vocabularyBooster: VocabularyBooster?,
+        vocabularyTerms: [String],
         ended: OSAllocatedUnfairLock<TimeInterval?>,
         onActivity: @Sendable (Activity) -> Void
     ) async throws -> StreamingTranscriptionResult {
@@ -125,11 +138,28 @@ public final class StreamingTranscription: Sendable {
         func transcribeWindow(_ samples: [Float], start: Int) async throws -> Bool {
             let end = start + samples.count
             guard let outcome = try await decode(samples) else { return false }
+            var windowText = outcome.text
+            var windowTokenTimings = outcome.tokenTimings
+            if let vocabularyBooster, !vocabularyTerms.isEmpty, let timings = outcome.tokenTimings, !timings.isEmpty {
+                var padded = [Float](repeating: 0, count: SpeechTranscriber.leadingSilenceSamples)
+                padded.reserveCapacity(samples.count + SpeechTranscriber.leadingSilenceSamples)
+                padded.append(contentsOf: samples)
+                let rescored = await vocabularyBooster.rescoreWindow(
+                    text: windowText,
+                    tokenTimings: timings,
+                    paddedAudioSamples: padded,
+                    terms: vocabularyTerms
+                )
+                if rescored.wasModified {
+                    windowText = rescored.text
+                    windowTokenTimings = rescored.tokenTimings
+                }
+            }
             let offset = Double(start - SpeechTranscriber.leadingSilenceSamples) / Double(sampleRate)
-            let tokens = outcome.tokenTimings?.map {
+            let tokens = windowTokenTimings?.map {
                 TranscriptOverlapMerger.Token(piece: $0.token, start: $0.startTime + offset, end: $0.endTime + offset)
             }
-            if merger.append(text: outcome.text, tokens: tokens, windowStart: Double(start) / Double(sampleRate)) {
+            if merger.append(text: windowText, tokens: tokens, windowStart: Double(start) / Double(sampleRate)) {
                 lastDecodedEnd = end
                 return false
             }
@@ -137,7 +167,7 @@ public final class StreamingTranscription: Sendable {
             // the not-yet-covered audio, then restart on the next sample. No word is guessed or deduplicated by text.
             if lastDecodedEnd <= start || merger.text.isEmpty {
                 finishMergedText()
-                if !outcome.text.isEmpty { completedTexts.append(outcome.text) }
+                if !windowText.isEmpty { completedTexts.append(windowText) }
             } else {
                 finishMergedText()
                 let unseenStart = max(start, min(lastDecodedEnd, end))
