@@ -233,6 +233,18 @@ import SwiftUI
 }
 
 let commandLineArguments = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
+#if MOON_DIAGNOSTICS
+if commandLineArguments.first == "--verify-speech-features", commandLineArguments.count == 4 {
+    Task { @MainActor in
+        do {
+            let paths = commandLineArguments.dropFirst().map { URL(fileURLWithPath: $0) }
+            try await SpeechFeatureDiagnostics.run(directory: paths[0], models: paths[1], vocabularyModel: paths[2])
+            exit(0)
+        } catch { print("Speech fixture failed: \(error)"); exit(1) }
+    }
+    dispatchMain()
+}
+#endif
 #if DEBUG || MOON_DIAGNOSTICS
 if ["--render-menu", "--render-move-alert", "--render-download"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
     MainActor.assumeIsolated {

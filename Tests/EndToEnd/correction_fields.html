@@ -1,11 +1,23 @@
 <!doctype html><meta charset="utf-8"><title>correction learning fields</title>
 <style>textarea, div, input { display: block; width: 600px; margin: 8px; font: 16px sans-serif; border: 1px solid #888 } textarea, div { height: 60px }</style>
+<p>Today we meet the Kustomer team.</p>
+<button tabindex="-1">ControlDecoy</button>
 <textarea id="plain" aria-label="plain text"></textarea>
 <div id="rich" contenteditable aria-label="rich text"></div>
 <textarea id="composer" aria-label="message composer"></textarea>
 <div id="rich-composer" contenteditable role="textbox" aria-label="rich message composer"></div>
 <input id="password" type="password" aria-label="password">
 <script>
+// Record exactly what reached the focused editor, before the composer clears on Return.
+const submissions = []
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || !event.metaKey || event.shiftKey || event.altKey || event.ctrlKey) return
+  const field = event.target
+  if (field.tagName !== 'TEXTAREA' && !field.isContentEditable) return
+  submissions.push({ field: field.id, text: field.value ?? field.textContent, time: performance.now() })
+  event.preventDefault()
+}, true)
+
 // The two composers send on Return the way a chat field does: the text goes away.
 for (const field of [document.getElementById('composer'), document.getElementById('rich-composer')]) {
   field.addEventListener('keydown', event => {

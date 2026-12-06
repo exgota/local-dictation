@@ -17,7 +17,7 @@ public enum VocabularyEditSafetyGuard {
     ]
 
     /// Returns true only when replacing `original` with `replacement` preserves all digit sequences
-    /// and all negation / polarity tokens.
+    /// and all negation / polarity tokens, and does not swallow words beside a close spelling.
     public static func isSafeReplacement(original: String, replacement: String) -> Bool {
         let trimmedReplacement = replacement.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedReplacement.isEmpty else { return false }
@@ -27,6 +27,17 @@ public enum VocabularyEditSafetyGuard {
         }
         if polarityWords(in: original) != polarityWords(in: trimmedReplacement) {
             return false
+        }
+        // A CTC span can include a neighbour even when a single word already accounts for the entire
+        // name ("customer team" -> "Kustomer"). Keep the original window in this ambiguous case.
+        // Real compounds ("super base" -> "Supabase") still need both words to spell the term.
+        let words = original.lowercased().split(whereSeparator: \.isWhitespace)
+        if words.count > 1, !trimmedReplacement.contains(where: \.isWhitespace) {
+            let term = trimmedReplacement.trimmingCharacters(in: .punctuationCharacters).lowercased()
+            if term.count >= 4, words.contains(where: { word in
+                let spelling = word.trimmingCharacters(in: .punctuationCharacters)
+                return spelling.count == term.count && zip(spelling, term).filter { $0 != $1 }.count <= 1
+            }) { return false }
         }
         return true
     }

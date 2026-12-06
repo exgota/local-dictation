@@ -11,6 +11,14 @@ final class VocabularyBoostingGuardTests: XCTestCase {
         XCTAssertTrue(VocabularyEditSafetyGuard.isSafeReplacement(original: "Qwen 3 ASR", replacement: "Qwen3-ASR"))
     }
 
+    func testSingleNameCannotConsumeANeighbourOfItsRecognizedSpelling() {
+        XCTAssertFalse(VocabularyEditSafetyGuard.isSafeReplacement(original: "customer team", replacement: "Kustomer"))
+        XCTAssertFalse(VocabularyEditSafetyGuard.isSafeReplacement(original: "our Customer,", replacement: "Kustomer,"))
+        XCTAssertTrue(VocabularyEditSafetyGuard.isSafeReplacement(original: "customer", replacement: "Kustomer"))
+        XCTAssertTrue(VocabularyEditSafetyGuard.isSafeReplacement(original: "super base", replacement: "Supabase"))
+        XCTAssertTrue(VocabularyEditSafetyGuard.isSafeReplacement(original: "customer team", replacement: "Kustomer Team"))
+    }
+
     func testSafetyGuardBlocksPolarityFlip() {
         XCTAssertFalse(VocabularyEditSafetyGuard.isSafeReplacement(original: "don't post", replacement: "do post"))
         XCTAssertFalse(VocabularyEditSafetyGuard.isSafeReplacement(original: "offline mode", replacement: "online mode"))
