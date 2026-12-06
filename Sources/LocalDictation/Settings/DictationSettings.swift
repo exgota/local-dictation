@@ -24,6 +24,29 @@ struct TranscriptFolderConfiguration: Codable, Equatable {
     var url: URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true) }
 }
 
+/// Settings for learning corrections from the user's edits to dictated text.
+struct CorrectionLearningConfiguration: Codable, Equatable {
+    /// Off until turned on, because learning reads the dictated field for a minute after each dictation.
+    var isEnabled = false
+    /// How many times the user must make the same correction before it is applied. A correction that does not sound
+    /// like the original, or that exchanges ordinary words, needs one more.
+    var confirmationsRequired = 1
+
+    static let confirmationChoices = 1...3
+
+    init() {}
+
+    /// Each field falls back on its own, so one bad value does not reset the block.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = CorrectionLearningConfiguration()
+        isEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .isEnabled)) ?? nil ?? defaults.isEnabled
+        let confirmations = (try? container.decodeIfPresent(Int.self, forKey: .confirmationsRequired)) ?? nil
+        confirmationsRequired = min(max(confirmations ?? defaults.confirmationsRequired, Self.confirmationChoices.lowerBound),
+                                    Self.confirmationChoices.upperBound)
+    }
+}
+
 /// Every user setting, stored as `settings.json`. Missing keys take their defaults, so the file can be edited by hand
 /// and keeps working across versions that add settings.
 struct DictationConfiguration: Codable, Equatable {
@@ -43,6 +66,7 @@ struct DictationConfiguration: Codable, Equatable {
     var computeTarget: EncoderComputeTarget = .neuralEngine
     var profiles = ProfileResolver()
     var vocabularyCorrectionsEnabled = false
+    var correctionLearning = CorrectionLearningConfiguration()
     var textRepair = TextRepairConfiguration()
     var keepsHistory = false
     var transcriptFolder = TranscriptFolderConfiguration()
@@ -86,6 +110,7 @@ struct DictationConfiguration: Codable, Equatable {
         computeTarget = value(.computeTarget, defaults.computeTarget)
         profiles = value(.profiles, defaults.profiles)
         vocabularyCorrectionsEnabled = value(.vocabularyCorrectionsEnabled, defaults.vocabularyCorrectionsEnabled)
+        correctionLearning = value(.correctionLearning, defaults.correctionLearning)
         textRepair = value(.textRepair, defaults.textRepair)
         // An unreadable exclusion list cannot safely be replaced with an empty one.
         if invalid.contains(CodingKeys.textRepair.rawValue) || invalid.contains(CodingKeys.profiles.rawValue) {
@@ -110,6 +135,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(computeTarget, forKey: .computeTarget)
         try container.encode(profiles, forKey: .profiles)
         try container.encode(vocabularyCorrectionsEnabled, forKey: .vocabularyCorrectionsEnabled)
+        try container.encode(correctionLearning, forKey: .correctionLearning)
         try container.encode(textRepair, forKey: .textRepair)
         try container.encode(keepsHistory, forKey: .keepsHistory)
         try container.encode(transcriptFolder, forKey: .transcriptFolder)
@@ -118,7 +144,7 @@ struct DictationConfiguration: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case trigger, triggerMode, repasteChord, pauseChord, maximumRecordingMinutes, inputDeviceIdentifier
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
-        case vocabularyCorrectionsEnabled, textRepair, keepsHistory, transcriptFolder
+        case vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder
     }
 }
 
@@ -139,6 +165,8 @@ enum ApplicationFiles {
 /// edits to the file by hand are picked up while the app runs.
 @MainActor final class DictationSettings: ObservableObject {
     let modelCatalogs: CloudModelCatalogStore
+    /// Kept beside the settings file, so a test or a diagnostic with its own settings file has its own corrections.
+    let learnedCorrections: LearnedCorrectionStore
     @Published var failedTranscriptFolder: URL?
     @Published var pendingUpdateVersion: String?
 
@@ -162,6 +190,8 @@ enum ApplicationFiles {
     init(fileURL: URL = ApplicationFiles.configurationURL, modelCatalogs: CloudModelCatalogStore = .init()) {
         self.modelCatalogs = modelCatalogs
         self.fileURL = fileURL
+        learnedCorrections = LearnedCorrectionStore(
+            fileURL: fileURL.deletingLastPathComponent().appendingPathComponent("learned-corrections.json"))
         configuration = DictationConfiguration()
         try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: fileURL.path) { reload() } else { save() }

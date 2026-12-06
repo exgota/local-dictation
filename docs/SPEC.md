@@ -4,6 +4,7 @@ Local Dictation requires macOS 27 or later on Apple Silicon. It is a menu-bar ap
 inserts the text where the cursor was. By default the user presses the Fn (Function) key, speaks, and presses Fn again. Speech recognition runs on the Mac, on
 Core ML (Apple's on-device machine-learning framework), with Parakeet Ultra, a token-and-duration transducer. Audio stays on the Mac. The app downloads recognition models and checks GitHub for updates.
 Opt-in cloud repair sends transcript text to the selected provider. It includes saved spellings only when Apply corrections is on.
+Opt-in learning from corrections reads the field a dictation went into for up to a minute. It uses no model and no network.
 
 ## Historical measurements
 
@@ -50,10 +51,10 @@ Silero is the VAD model and Parakeet Ultra is the speech model.
 |---|---|---|
 | `DictationCore` | Pure logic with no AppKit dependency, unit tested | `HotkeyStateMachine.swift`, `EventTapSharedState.swift`, `TextInjection.swift`, `ClipboardPasteTransaction.swift`, `MicrophoneSilenceMonitor.swift`, `SpeechWindowBuffer.swift`, `TranscriptOverlapMerger.swift` |
 | `DictationEngine` | Model download, validation, local loading, transcription, VAD, streaming | `ModelManifest.swift`, `ModelStore.swift`, `SpeechTranscriber.swift`, `StreamingTranscription.swift` |
-| `TextProcessing` | Deterministic text cleanup and per-app profiles | `TranscriptProcessor.swift`, `VocabularyCorrections.swift`, `TranscriptProfile.swift` |
+| `TextProcessing` | Deterministic text cleanup and per-app profiles | `TranscriptProcessor.swift`, `VocabularyCorrections.swift`, `TranscriptProfile.swift`, `CorrectionObservation.swift`, `CorrectionExtractor.swift`, `LearnedCorrections.swift` |
 | `TranscriptHistory` | SQLite history | `TranscriptHistoryStore.swift` |
 | `MoonRendering` | Shared Metal drawing, surface maps, native canvas and deterministic offscreen captures | `MoonRenderer.swift`, `MoonCanvasView.swift`, `Moon.metal` |
-| `LocalDictation` | The app: controller, event tap, audio capture, text insertion, interface | `Session/DictationController.swift`, `Hotkeys/HotkeyEventTap.swift`, `Recording/AudioRecorder.swift`, `Insertion/TextInserter.swift`, `Settings/SettingsWindow.swift`, `Display/HeadsUpDisplay.swift` |
+| `LocalDictation` | The app: controller, event tap, audio capture, text insertion, interface | `Session/DictationController.swift`, `Hotkeys/HotkeyEventTap.swift`, `Recording/AudioRecorder.swift`, `Insertion/TextInserter.swift`, `Learning/CorrectionObserver.swift`, `Settings/SettingsWindow.swift`, `Display/HeadsUpDisplay.swift` |
 
 ### Threads
 
@@ -92,6 +93,8 @@ Silero is the VAD model and Parakeet Ultra is the speech model.
 7. The app writes the text to the history and to `~/Desktop/Transcripts/<date>/<time> <first words>.md`, each only when
    turned on. It writes after insertion, or after the parked moon appears. A password-field refusal, a cancellation,
    the Suppressed profile and a recording cut short by a capture failure write nothing.
+8. When Learn from corrections is on, a confirmed insertion starts a `CorrectionObserver` on that field (see Learning
+   from corrections). A parked or refused dictation starts none.
 
 Fn pressed while an earlier dictation is still transcribing or inserting starts the next dictation at once. The press
 is never ignored. Only one dictation records at a time. Earlier dictations keep transcribing and insert into their own
@@ -250,7 +253,8 @@ Each step is optional and runs in this order:
 2. Spoken punctuation: words such as "period", "comma" and "new line" become symbols.
 3. Filler removal: "um", "uh", "erm", "uhm" and "hmm" are removed, and so is "like" when it appears as ", like," or as
    "Like," at the start of a sentence.
-4. Vocabulary corrections: listed mishearings are replaced with their canonical terms.
+4. Vocabulary corrections: listed mishearings are replaced with their canonical terms. Applied learned corrections
+   run in the same step, after the listed ones.
 5. Capitalization: the first letter of the text and of each sentence becomes a capital. A word that already contains a
    capital stays as it is.
 6. Final punctuation: a period is appended when the text ends with a letter or digit.
@@ -271,6 +275,110 @@ Vocabulary corrections are stored in `vocabulary.json`, shaped
 `{"corrections": [{"canonical": "Claude Code", "mishearings": ["cloud code"]}]}`. Matching is case-insensitive, respects
 word boundaries, and takes the longest match first. The app creates the file from its built-in list when the file does
 not exist. A file that does not parse is left untouched, and the app uses the built-in list.
+
+### Learning from corrections
+
+Learn from corrections is off by default and works only while Apply corrections is on. When it is on, the app follows
+the field it has just inserted text into, to see whether the user fixes a word there, and turns a repeated fix into a
+correction of its own. The whole path is deterministic. It runs no model and opens no connection. The settings key is
+`correctionLearning`, with `isEnabled` and `confirmationsRequired` (1 to 3, default 1).
+
+**When a field is followed.** Only after a confirmed insertion, and only when the target passes the gate that text
+repair uses (`TranscriptRepairContext.permitsRepair`): no password field, no Secure Event Input, no known password
+manager, no “Do not insert” profile and no app excluded from repair. Setup's practice field is not followed. The
+observation is discarded without a result when Secure Event Input turns on, when the focused object turns out to be a
+password field, when the Mac sleeps, when the app quits and when either setting is turned off. The event log records
+how an observation ended and how many corrections it produced. It never records words.
+
+**Cost.** `CorrectionObserver` holds one repeating timer while it follows a field and none otherwise. It reads the
+field's length and selection once a second and 0.2 s after the last key press, and copies the text only when one of them
+moved or a key was pressed. Each of these calls waits at most 0.2 s for the other application, and an application that
+stops answering ends the observation within about a second. When the observation
+ends, the timers are invalidated and nothing is scheduled, so an idle app does no work for this feature. Key presses
+come from the events the hotkey tap already forwards to the main thread. The tap callback is unchanged. Pressing the
+trigger stops the timers at once and takes the last reading on the next turn of the main run loop, so starting a
+recording never waits on another application.
+
+**Finding the passage.** `CorrectionObservation` is a state machine with no reference to the field. It finds the
+inserted text in the field's value by its own words: a literal search that must start and end at word boundaries, after
+no-break spaces (U+00A0, U+202F, U+2007) become spaces. Trailing whitespace is ignored, because web views add and
+remove a final newline on their own. The insertion point is only a hint. It is used when the text occurs more than
+once, and then it must sit zero to two units after exactly one occurrence. Otherwise the passage is ambiguous and
+nothing is followed. A passage that has not appeared within 2 s is given up. Fields longer than 50,000 UTF-16 units are
+not followed.
+
+From then on a reading counts only when everything before and after the passage is unchanged and the passage still
+holds a word, is at least a quarter of its original length and at most twice that plus 256 units. Anything else, such as
+a value cut short, an emptied field or an edit elsewhere, is an unrecognized reading. One that lasts under a second is
+ignored, which covers web views that report an empty value while they redraw.
+
+| Ending | Condition | The edit is reported when |
+|---|---|---|
+| New dictation | The trigger is pressed, or text is about to be inserted again | every key press is at least 0.15 s older than the last reading |
+| Committed | Return or Enter, then the field empties or is replaced within 2 s, as when a message is sent | the same |
+| Field lost | The field is unreadable or unrecognized for 1 s | the text stood unchanged for 1 s after the last key press |
+| Focus moved | Focus is elsewhere for 5 s | the same |
+| Window | 60 s have passed, or up to 70 s while the user is still typing | the same |
+| Passage not found | The inserted text never appeared as one unambiguous passage | never |
+
+A correction that has stood for a second stays valid when the user later edits another part of the field. A fix typed
+less than about 0.2 s before Return is not learned, because no reading shows it.
+
+**What counts as a correction.** `CorrectionExtractor` compares the passage before and after, word by word, with
+surrounding punctuation removed. It considers only replacements of one to three words by one to three words that touch
+an unchanged word and do not cross clause punctuation or a line break. Words typed after the passage are ignored.
+Deleted words yield nothing. An edit with more than three replaced or deleted runs, or one that removes more than half
+of the words, is a rewrite and yields nothing. Each replacement must then pass every guard:
+
+| Refused | Example |
+|---|---|
+| Numbers, money, percentages and number words that differ | “15” to “50”, “to” to “two” |
+| Weekdays, months and times of day that differ | “Monday” to “Tuesday” |
+| Negation added or removed | “can” to “can't”, “now” to “not” |
+| Opposites: a listed pair, a negating prefix, or opposed prefixes or suffixes on one stem | “online” to “offline”, “internal” to “external”, “able” to “unable” |
+| Function words on either side | “in” to “on” |
+| A grammatical ending, apostrophes or quotation marks, or the case of a first letter | “test” to “tests”, “lets” to “let's” |
+| The replacement is the beginning of the original, as while a word is being deleted | “codec” to “cod” |
+| Web addresses, e-mail addresses and paths | “docs/read me” |
+| Fewer than two letters, or one side over three times as long as the other | “x” to “y” |
+| No unchanged word beside it, as when the whole field was retyped | |
+
+**How much evidence is needed.** A word is ordinary when it is written in lowercase letters and is found, itself or as a
+regular inflection, in `/usr/share/dict/words`, which is mapped and never loaded. Two phrases sound alike when their
+letters are at least 70 % similar by edit distance, or their consonant sounds are at least 66 % similar.
+
+| Replacement | Example | Observations needed |
+|---|---|---|
+| Same letters with other spacing, capitals or punctuation | “work tree” to “worktree” | `confirmationsRequired` |
+| Sounds alike, and one side holds a name, an acronym or a term outside the dictionary | “codec” to “codex”, “DVB” to “dev VM” | `confirmationsRequired` |
+| Sounds alike, ordinary words on both sides | “velvet tray” to “velvet trace” | one more |
+| Does not sound alike, and one side is outside the dictionary | | one more |
+| Does not sound alike, ordinary words on both sides | “meet” to “talk” | never: it is a rewording |
+
+A single ordinary word is never learned alone, because the rule would rewrite it everywhere. It is learned together
+with the content word beside it, so “tray” to “trace” after “velvet” becomes “velvet tray” to “velvet trace”. With
+no such word beside it, nothing is learned. One edit counts once per pair, however often the pair occurs in it.
+
+**Storage.** Learned corrections live in `learned-corrections.json`, apart from `vocabulary.json`, which this feature
+never writes. The file is owner-only and shaped
+`{"version": 1, "corrections": [{"mishearing": "codec", "canonical": "codex", "observations": 1, "isActive": true,
+"evidence": "soundsAlike", "needsExtraConfirmation": false, "applicationName": "Notes",
+"applicationBundleIdentifier": "com.apple.Notes", "firstObserved": "…", "lastObserved": "…"}]}`. An entry is applied
+once `isActive` is true. Hand edits apply while the app runs. A file that does not parse, or that a later version
+wrote, is never overwritten: nothing is learned or applied until it reads again.
+
+- `vocabulary.json` wins every disagreement. A pair that it already covers or that would contradict it is not recorded,
+  and at apply time a learned entry that conflicts with it is dropped.
+- One mishearing maps to one spelling. A second spelling stays a proposal until the first is removed, and learned
+  corrections are never chained.
+- Changing an applied spelling back to its mishearing removes the entry.
+- A proposal that is not confirmed within 30 days is dropped. The file holds at most 500 entries; proposals are dropped
+  first, oldest first, and applied entries never.
+- `LearnedCorrections.boostingTerms` lists the applied spellings, most observed first, for a recognizer that accepts
+  vocabulary hints. Nothing consumes it yet.
+
+Learned corrections are applied in the deterministic vocabulary step only. They are not added to the repair glossary,
+so cloud repair never receives the list.
 
 ### Text repair
 
@@ -358,6 +466,11 @@ Both columns show the full cell text in a native hover tooltip, so clipped corre
 Untouched forms round-trip without normalization, including when only their replacement is edited. Done writes
 atomically. Unreadable files and concurrent external edits are reported without overwriting them.
 
+Learn from corrections is a switch below it, disabled while Apply corrections is off. Learned corrections opens a
+table of every learned pair: Replace, With, Seen and In. Seen reads “Applied, 3×” for a correction in use and “1 of 2”
+for one that awaits confirmation. In names the application of the latest observation. Remove deletes the selected
+rows at once, Remove All asks first, and neither touches `vocabulary.json`. Apply after sets `confirmationsRequired`.
+
 App rules lists installed built-in applications and saved overrides alphabetically. Built-in entries can be overridden.
 Removing a custom rule restores its inherited formatting and retains any separate privacy exclusion. Excluded apps
 always skip local and cloud repair. Known password managers and “Do not insert” profiles also skip repair.
@@ -369,10 +482,11 @@ The existing SQLite archive and Markdown format are unchanged, and history remai
 
 ![Settings in Dark appearance](screenshots/settings-dark.png)
 ![Corrections in Dark appearance](screenshots/corrections-dark.png)
+![Learned corrections in Dark appearance](screenshots/learned-corrections-dark.png)
 ![Text and rules in Dark appearance](screenshots/settings-text-rules-dark.png)
 ![History in Dark appearance](screenshots/history-dark.png)
 
-Settings images show native windows populated with sample preferences. Corrections and History use offscreen views with synthetic content.
+Settings images show native windows populated with sample preferences. Corrections, Learned corrections and History use offscreen views with synthetic content.
 
 ### Recording indicator
 
@@ -634,6 +748,7 @@ required desktop update test.
 |---|---|
 | `~/Library/Application Support/LocalDictation/settings.json` | All settings; hand edits apply while the app runs |
 | `~/Library/Application Support/LocalDictation/vocabulary.json` | Vocabulary corrections |
+| `~/Library/Application Support/LocalDictation/learned-corrections.json` | Corrections learned from the user's edits, created when the first one is learned |
 | `~/Library/Application Support/LocalDictation/history.sqlite` | History, off until turned on |
 | `~/Desktop/Transcripts/` | Markdown transcripts, off until turned on |
 | `~/Library/Logs/LocalDictation/` | Event log (never transcript text), crash reports |
@@ -685,6 +800,11 @@ scrolled its target row into view. Captures covered all four panes in light and 
 - `swift test` runs the unit suite. They cover the hotkey state machine driven by synthetic key events, the clipboard
   transaction against a slow fake target, the injection chain with a spy, overlapping windows and their merge, the silent
   microphone check, the text steps, corrections, profiles, repair deadlines, exclusions, constrained edits and cloud clients against in-process HTTP fixtures, and history.
+  Correction learning tests feed `CorrectionObservation` scripted readings and key presses: no-break spaces, trailing
+  newlines, a drifting insertion point, repeated passages, late pastes, cut-short and empty values, Return that sends,
+  fast typing before Return, consecutive dictations and random timelines. Extractor tests cover every guard in both
+  directions and random sentences. Store and observer tests cover confirmation, duplicates, reversal, conflicts with
+  `vocabulary.json`, the file, and that no timer is scheduled before, after or without an observation.
   Moon tests cover stop timing independent of text completion, rapid restart, silent fade, persistent transcription, level and
   warning smoothing, setup completion and permission changes, Reduce Motion, binary rendering, smoke expiry and hidden
   canvas scheduling. Recording readiness tests cover start during loading, stop before readiness, readiness before stop,
@@ -705,6 +825,11 @@ scrolled its target row into view. Captures covered all four panes in light and 
 - Chrome and Electron apps build their accessibility tree only when an assistive client asks. The app asks when the
   trigger is pressed and, if it finds no focused element, again every 250 ms for 3 s. That covers later dictations. The
   first dictation after Chrome itself launches can still end with a parked moon, with the text on the clipboard.
+- Learning from corrections is verified by unit tests against scripted field readings, not yet against live
+  applications. It follows only fields whose text Accessibility can read, so terminals and canvas editors that expose
+  none are never followed. Consonant similarity cannot tell every pair of different words apart, which is why ordinary
+  words need a neighbor and a second observation. A learned rule matches the recognized text before repair, so it does
+  not fix a word that repair itself changed.
 - Not yet tested: Bluetooth microphones, the 20-minute recording limit, recovery after sleep, and a model download interrupted and resumed across an app relaunch.
 
 ## Open questions for review

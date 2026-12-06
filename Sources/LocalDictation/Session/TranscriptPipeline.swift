@@ -52,13 +52,39 @@ import TranscriptHistory
         return corrections
     }
 
+    /// The corrections a dictation applies: the vocabulary file, then what was learned from the user's own edits.
+    /// Learned corrections stay out of `repairRequest`, so they are never part of a cloud request.
+    var appliedCorrections: VocabularyCorrections {
+        vocabulary.merging(settings.learnedCorrections.activeVocabulary)
+    }
+
+    /// Records what the user changed in a dictation after it was inserted. The comparison runs off the main thread.
+    /// Returns nil when learning is off or the edit holds nothing to record.
+    @discardableResult func learnCorrections(
+        from edit: ObservedEdit, applicationName: String?, bundleIdentifier: String?, lexicon: WordLexicon = .system
+    ) async -> LearnedCorrections.Summary? {
+        let findings = await Task.detached(priority: .utility) { CorrectionExtractor.findings(in: edit, lexicon: lexicon) }.value
+        let configuration = settings.configuration
+        guard configuration.correctionLearning.isEnabled, configuration.vocabularyCorrectionsEnabled, !findings.isEmpty else { return nil }
+        let vocabulary = self.vocabulary
+        let summary = settings.learnedCorrections.update {
+            $0.record(findings, confirmationsRequired: configuration.correctionLearning.confirmationsRequired, vocabulary: vocabulary,
+                      applicationName: applicationName, applicationBundleIdentifier: bundleIdentifier)
+        }
+        // Counts only. The log never holds dictated or typed words.
+        if let summary, summary != .init() {
+            dictationLog.notice("corrections learned: \(summary.activated) applied, \(summary.proposed) awaiting confirmation, \(summary.retired) retired")
+        }
+        return summary
+    }
+
     func prepare(_ rawText: String, bundleIdentifier: String?) -> Prepared {
         let configuration = settings.configuration
         let profile = configuration.profiles.profile(forBundleIdentifier: bundleIdentifier)
         guard profile.producesText else { return Prepared(profile: profile, finalText: "") }
         let text = processor.process(
             rawText, options: profile.defaultOptions(vocabularyCorrectionsEnabled: configuration.vocabularyCorrectionsEnabled),
-            corrections: configuration.vocabularyCorrectionsEnabled ? vocabulary : VocabularyCorrections())
+            corrections: configuration.vocabularyCorrectionsEnabled ? appliedCorrections : VocabularyCorrections())
         return Prepared(profile: profile, finalText: text)
     }
 

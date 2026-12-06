@@ -62,6 +62,10 @@ before 1.1 cannot check, so install the latest version by hand once.
   unformatted, and known password managers receive nothing, unless you change them there.
 - **Corrections** are your own replacement rules for words it keeps getting wrong, for example "cloud code" to Claude
   Code. In Text & rules, turn on Apply corrections and choose Edit….
+- **Learn from corrections** is optional and off by default. When you fix a dictated word right where it was typed,
+  the app can remember the fix and apply it next time. It watches only that text field, for up to a minute, and never
+  a password field or an excluded app. It ignores rewrites, numbers, and changes of meaning such as "can" to "can't".
+  Learned corrections in Text & rules shows every pair, where it was learned and how often, and lets you remove any.
 - **Text repair** can fix misheard technical terms after formatting. Local repair uses Apple Intelligence when available.
   In Models & repair, choose Cloud to use OpenAI, Anthropic, OpenRouter or a custom OpenAI-compatible server.
   Saving a key loads the provider’s models. A local server can work without a key. Test sends a fixed sample sentence.
@@ -88,7 +92,8 @@ Local Dictation recognizes speech on your Mac. Audio stays on the device and the
 With Cloud repair on, your chosen provider receives the dictated text. When Apply corrections is on, it also receives
 your saved canonical spellings and custom terms.
 Password fields, Secure Event Input, known password managers, Do Not Insert apps and apps excluded from repair bypass
-both repair models. Developer ID builds store each provider’s key in the macOS Keychain. Ad-hoc builds store keys in
+both repair models. Learning from corrections skips the same fields and apps, runs entirely on your Mac, and keeps
+what it learned in `~/Library/Application Support/LocalDictation/learned-corrections.json`. Developer ID builds store each provider’s key in the macOS Keychain. Ad-hoc builds store keys in
 owner-only files excluded from backups so a rebuild can still read them. Settings shows where each key was saved.
 Transcripts are saved only if you turn on history (kept in `~/Library/Application Support/LocalDictation/`) or text
 files. Clearing history does not delete text files. Your last dictation stays in memory until a newer one with words

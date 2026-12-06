@@ -42,6 +42,7 @@ struct AppExceptionEntry: Identifiable {
 struct TextAndRulesPane: View {
     @ObservedObject var settings: DictationSettings
     @State private var showsCorrections = false
+    @State private var showsLearnedCorrections = false
 
     var body: some View {
         Form {
@@ -50,14 +51,24 @@ struct TextAndRulesPane: View {
                     get: { settings.configuration.profiles.defaultProfile == .chat },
                     set: { settings.configuration.profiles.defaultProfile = $0 ? .chat : .verbatim }))
             }
-            Section("Corrections") {
+            Section {
                 Toggle("Apply corrections", isOn: $settings.configuration.vocabularyCorrectionsEnabled)
                 LabeledContent("Corrections") {
                     Button("Edit…") { showsCorrections = true }.accessibilityLabel("Edit corrections")
                 }.disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+                Toggle("Learn from corrections", isOn: $settings.configuration.correctionLearning.isEnabled)
+                    .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+                LabeledContent("Learned corrections") {
+                    Button("Show…") { showsLearnedCorrections = true }.accessibilityLabel("Show learned corrections")
+                }.disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+            } header: { Text("Corrections") } footer: {
+                Text("When you fix a dictated word where it was typed, Local Dictation can remember the fix. It watches only that text field, for up to a minute, and nothing leaves this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             ApplicationRulesSection(settings: settings, exclusions: false)
-        }.sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
+        }
+        .sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
+        .sheet(isPresented: $showsLearnedCorrections) { LearnedCorrectionsSheet(settings: settings) }
     }
 }
 

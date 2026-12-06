@@ -13,6 +13,8 @@ public enum VirtualKey {
     public static let rightShift: UInt16 = 60
     public static let capsLock: UInt16 = 57
     public static let escape: UInt16 = 53
+    public static let carriageReturn: UInt16 = 36
+    public static let keypadEnter: UInt16 = 76
     public static let letterV: UInt16 = 9
     public static let functionKeys: [UInt16: String] = [
         122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10",
