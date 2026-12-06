@@ -55,13 +55,42 @@ import TranscriptHistory
         return corrections
     }
 
+    /// The corrections a dictation applies: the vocabulary file, then what was learned from the user's own edits.
+    /// Learned corrections stay out of `repairRequest`, so they are never part of a cloud request.
+    var appliedCorrections: VocabularyCorrections {
+        vocabulary.merging(settings.learnedCorrections.activeVocabulary)
+    }
+
+    /// Records what the user did with a dictation after it was inserted: the words they changed, and the passage they
+    /// kept, which drops a proposal whose mishearing still stands in it. The lexicon defaults to the system spell
+    /// checker, which answers on the main thread. Returns nil when learning is off or there is nothing to record.
+    @discardableResult func learnCorrections(
+        from edit: ObservedEdit?, keptPassage: String? = nil, applicationName: String?, bundleIdentifier: String?,
+        lexicon: WordLexicon? = nil
+    ) -> LearnedCorrections.Summary? {
+        let configuration = settings.configuration
+        guard configuration.correctionLearning.isEnabled, configuration.vocabularyCorrectionsEnabled else { return nil }
+        let findings = edit.map { CorrectionExtractor.findings(in: $0, lexicon: lexicon ?? .spellChecked) } ?? []
+        guard !findings.isEmpty || keptPassage != nil else { return nil }
+        let vocabulary = self.vocabulary
+        let summary = settings.learnedCorrections.update {
+            $0.record(findings, keptText: keptPassage, confirmationsRequired: configuration.correctionLearning.confirmationsRequired,
+                      vocabulary: vocabulary, applicationName: applicationName, applicationBundleIdentifier: bundleIdentifier)
+        }
+        // Counts only. The log never holds dictated or typed words.
+        if let summary, summary != .init() {
+            dictationLog.notice("corrections learned: \(summary.activated) applied, \(summary.proposed) awaiting confirmation, \(summary.retired) retired, \(summary.declined) declined")
+        }
+        return summary
+    }
+
     func prepare(_ rawText: String, bundleIdentifier: String?) -> Prepared {
         let configuration = settings.configuration
         let profile = configuration.profiles.profile(forBundleIdentifier: bundleIdentifier)
         guard profile.producesText else { return Prepared(profile: profile, finalText: "") }
         let text = processor.process(
             rawText, options: profile.defaultOptions(vocabularyCorrectionsEnabled: configuration.vocabularyCorrectionsEnabled),
-            corrections: configuration.vocabularyCorrectionsEnabled ? vocabulary : VocabularyCorrections())
+            corrections: configuration.vocabularyCorrectionsEnabled ? appliedCorrections : VocabularyCorrections())
         return Prepared(profile: profile, finalText: text)
     }
 

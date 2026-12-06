@@ -38,6 +38,11 @@ import os
     private let headsUpDisplay = HeadsUpDisplayController()
     private let cues = CuePlayer()
     lazy var pipeline = TranscriptPipeline(settings: settings)
+    private lazy var correctionObserver = CorrectionObserver { [weak self] conclusion, source in
+        self?.pipeline.learnCorrections(
+            from: conclusion.edit, keptPassage: conclusion.keptPassage, applicationName: source.applicationName,
+            bundleIdentifier: source.bundleIdentifier)
+    }
 
     /// The dictation being recorded.
     private struct Recording {
@@ -108,6 +113,9 @@ import os
             let ceiling = TranscriptRepairPermission.consent(for: recording.target, configuration: configuration)
             self.recording?.repairPermission = recording.repairPermission.intersection(with: ceiling)
         }.store(in: &subscriptions)
+        settings.$configuration.map { $0.correctionLearning.isEnabled && $0.vocabularyCorrectionsEnabled }
+            .removeDuplicates().dropFirst()
+            .sink { [weak self] isLearning in if !isLearning { self?.correctionObserver.cancel() } }.store(in: &subscriptions)
         settings.$configuration.map(\.computeTarget).removeDuplicates().dropFirst()
             .sink { [weak model] in model?.setComputeTarget($0) }.store(in: &subscriptions)
         model.$state.receive(on: RunLoop.main).sink { [weak self] _ in
@@ -119,8 +127,12 @@ import os
         workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.correctionObserver.cancel()
                 if self.phase == .recording { self.finishRecording() }
             }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.correctionObserver.cancel() }
         }
         workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -170,12 +182,22 @@ import os
         default:
             break
         }
+        if event.kind == .keyDown, !isSwallowedKey(event) { correctionObserver.keyDown(event) }
         guard hotkeySuspensionReasons.isEmpty else { return }
         if event.kind == .keyDown && !event.isRepeat {
             if event.keyCode == VirtualKey.escape && headsUpDisplay.isParked { headsUpDisplay.dismissPark() }
         }
         guard let input = event.hotkeyInput else { return }
         for action in hotkeys.handle(input) { perform(action) }
+    }
+
+    /// A key the event tap keeps from the focused application, so it cannot have changed the text there.
+    private func isSwallowedKey(_ event: TappedKeyEvent) -> Bool {
+        let configuration = settings.configuration.hotkeyConfiguration
+        if event.keyCode == VirtualKey.escape { return phase != .idle || headsUpDisplay.isParked }
+        return [configuration.trigger.chord, configuration.repasteChord, configuration.pauseChord].contains {
+            $0?.matches(keyCode: event.keyCode, flags: event.flags) == true
+        }
     }
 
     private func perform(_ action: HotkeyAction) {
@@ -241,6 +263,7 @@ import os
     func repasteLastTranscript() {
         let text = lastTranscript
         let target = InsertionTarget.current()
+        correctionObserver.concludeBeforeInsertion()
         Task {
             _ = await LastTranscriptPaste.perform(text: text, target: target,
                 onInserted: { self.headsUpDisplay.releasePark() })
@@ -249,6 +272,7 @@ import os
 
     private func secureInputChanged(_ holder: SecureInputMonitor.Holder?) {
         if let holder {
+            correctionObserver.cancel()
             recording?.repairPermission = .init()
             dictationLog.notice("secure input held by \(holder.applicationName)")
         }
@@ -275,6 +299,7 @@ import os
             onRequiresAttention()
             return
         }
+        correctionObserver.dictationStarted()
         let target = InsertionTarget.current()
         let repairPermission = TranscriptRepairPermission.capture(for: target, configuration: settings.configuration)
         let identifier = UUID()
@@ -548,12 +573,14 @@ import os
             await record()
             return
         }
+        correctionObserver.concludeBeforeInsertion()
         let outcome = await TextInserter.insert(text, into: target, clipboardChangeCount: clipboardChangeCount, onLanded: { [weak self] in self?.deliveryLanded(delivery) })
         guard deliveries[delivery] != nil else { return }
         // Finish the dictation first, then write history: the write is the last suspension and touches no session state.
         switch outcome {
         case .inserted(let method):
             finishDelivery(delivery, outcome: .inserted(application: target.applicationName, method: method, profile: prepared.profile.rawValue))
+            correctionObserver.follow(text, in: target, configuration: settings.configuration)
         case .refusedSecureField:
             showMiss(text, reason: .secureField, clipboard: .preserve, delivery: delivery)
         case .noEditableFocus:

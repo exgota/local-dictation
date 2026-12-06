@@ -35,6 +35,15 @@ extension EnvironmentValues {
             .init(canonical: "Wispr Flow", mishearings: ["whisper flow"]),
         ]).save(to: vocabularyURL)
         try capture(CorrectionsSheet(fileURL: vocabularyURL), name: "corrections", directory: directory)
+        settings.learnedCorrections.update {
+            $0.corrections = [
+                .init(mishearing: "codec", canonical: "codex", observations: 3, isActive: true, applicationName: "Notes"),
+                .init(mishearing: "velvet tray", canonical: "velvet trace", observations: 1, needsExtraConfirmation: true,
+                      applicationName: "Messages"),
+                .init(mishearing: "DVB", canonical: "dev VM", observations: 1, isActive: true, applicationName: "Slack"),
+            ]
+        }
+        try capture(LearnedCorrectionsSheet(settings: settings), name: "learned_corrections", directory: directory)
         settings.configuration.profiles.overrides["com.google.Chrome"] = .verbatim
         settings.configuration.profiles.overrides["com.apple.Notes"] = .chat
         try capture(AddCorrectionSheet(save: { _, _ in }, heard: "super base"), name: "add_correction", directory: directory)

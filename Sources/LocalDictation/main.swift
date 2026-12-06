@@ -310,6 +310,9 @@ if ["--render-interface", "--render-settings"].contains(commandLineArguments.fir
     }
     exit(0)
 }
+if commandLineArguments.first == "--observe-corrections", commandLineArguments.count == 2 {
+    MainActor.assumeIsolated { CorrectionLearningDiagnostics.run(directory: URL(fileURLWithPath: commandLineArguments[1])) }
+}
 if commandLineArguments == ["--benchmark-moon"] {
     MainActor.assumeIsolated {
         do { try MoonDiagnostics.benchmark() }

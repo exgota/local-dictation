@@ -42,6 +42,7 @@ struct AppExceptionEntry: Identifiable {
 struct TextPane: View {
     @ObservedObject var settings: DictationSettings
     @State private var showsCorrections = false
+    @State private var showsLearnedCorrections = false
 
     var body: some View {
         Form {
@@ -54,12 +55,20 @@ struct TextPane: View {
                     Button("Edit…") { showsCorrections = true }.accessibilityLabel("Edit corrections")
                         .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
                 }
+                HStack(spacing: 10) {
+                    Toggle("Learn from corrections", isOn: $settings.configuration.correctionLearning.isEnabled)
+                    Button("Show…") { showsLearnedCorrections = true }.accessibilityLabel("Show learned corrections")
+                }.disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+                Text("When you fix a dictated word where it was typed, Local Dictation can remember the fix. It watches only that text field, for up to a minute, and nothing leaves this Mac.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             SettingsGroupSeparator()
             Section {
                 ApplicationList(settings: settings, exclusions: false)
             }
-        }.sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
+        }
+        .sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
+        .sheet(isPresented: $showsLearnedCorrections) { LearnedCorrectionsSheet(settings: settings) }
     }
 }
 
