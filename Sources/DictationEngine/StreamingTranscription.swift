@@ -52,6 +52,45 @@ public struct StreamingTranscriptionResult: Sendable {
     }
 }
 
+/// One buffered result per recording. Finishing the stream also releases a consumer already waiting when stop arrives.
+struct VocabularyTermDelivery: Sendable {
+    private let stream: AsyncStream<[String]>
+    private let continuation: AsyncStream<[String]>.Continuation
+    private let producer: Task<Void, Never>
+
+    init(provider: @escaping @Sendable () async -> [String]) {
+        let (stream, continuation) = AsyncStream<[String]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        self.stream = stream
+        self.continuation = continuation
+        producer = Task {
+            continuation.yield(await provider())
+            continuation.finish()
+        }
+    }
+
+    func terms() async -> [String] {
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(StreamingTranscription.providerDeadlineWhileRecording))
+            continuation.finish()
+        }
+        defer { timeout.cancel() }
+        for await terms in stream { return terms }
+        return []
+    }
+
+    func recordingEnded() {
+        let continuation = continuation
+        DispatchQueue.global().asyncAfter(deadline: .now() + StreamingTranscription.providerDeadlineAfterEnd) {
+            continuation.finish()
+        }
+    }
+
+    func cancel() {
+        continuation.finish()
+        producer.cancel()
+    }
+}
+
 /// Transcribes while recording using overlapping model windows. The capture stream retains every sample until the
 /// worker consumes it. The window buffer retains only the overlap needed by the next decode.
 public final class StreamingTranscription: Sendable {
@@ -62,6 +101,7 @@ public final class StreamingTranscription: Sendable {
 
     private let continuation: AsyncStream<[Float]>.Continuation
     private let ended = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
+    private let vocabularyDelivery: VocabularyTermDelivery?
     private let worker: Task<StreamingTranscriptionResult, Error>
 
     /// - Parameters:
@@ -84,6 +124,8 @@ public final class StreamingTranscription: Sendable {
     ) {
         let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
         self.continuation = continuation
+        let vocabularyDelivery = vocabularyBooster == nil ? nil : vocabularyTermProvider.map(VocabularyTermDelivery.init)
+        self.vocabularyDelivery = vocabularyDelivery
         let ended = self.ended
         worker = Task.detached(priority: .userInitiated) {
             try await Self.run(
@@ -92,7 +134,7 @@ public final class StreamingTranscription: Sendable {
                 voiceActivity: voiceActivity,
                 vocabularyBooster: vocabularyBooster,
                 vocabularyTerms: vocabularyTerms,
-                vocabularyTermProvider: vocabularyTermProvider,
+                vocabularyDelivery: vocabularyDelivery,
                 vocabularyBlockList: vocabularyBlockList,
                 ended: ended,
                 onActivity: onActivity
@@ -106,12 +148,14 @@ public final class StreamingTranscription: Sendable {
     }
 
     public func finish() async throws -> StreamingTranscriptionResult {
+        vocabularyDelivery?.recordingEnded()
         ended.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         continuation.finish()
         return try await worker.value
     }
 
     public func cancel() {
+        vocabularyDelivery?.cancel()
         continuation.finish()
         worker.cancel()
     }
@@ -122,7 +166,7 @@ public final class StreamingTranscription: Sendable {
         voiceActivity: VoiceActivityDetector,
         vocabularyBooster: VocabularyBooster?,
         vocabularyTerms: [String],
-        vocabularyTermProvider: (@Sendable () async -> [String])?,
+        vocabularyDelivery: VocabularyTermDelivery?,
         vocabularyBlockList: VocabularyBoostBlockList,
         ended: OSAllocatedUnfairLock<TimeInterval?>,
         onActivity: @Sendable (Activity) -> Void
@@ -144,8 +188,7 @@ public final class StreamingTranscription: Sendable {
         var boostedReplacements: [VocabularyBoostReplacement] = []
         let warmUp = Task { try? await transcriber.warmUpIfIdle() }
         defer { warmUp.cancel() }
-        let providedTerms = vocabularyBooster == nil ? nil : vocabularyTermProvider.map { provider in Task { await provider() } }
-        defer { providedTerms?.cancel() }
+        defer { vocabularyDelivery?.cancel() }
         var preparedVocabulary: VocabularyBooster.PreparedVocabulary?
         var hasPreparedVocabulary = false
 
@@ -153,11 +196,7 @@ public final class StreamingTranscription: Sendable {
         func vocabulary(for booster: VocabularyBooster) async -> VocabularyBooster.PreparedVocabulary? {
             if !hasPreparedVocabulary {
                 hasPreparedVocabulary = true
-                var provided: [String] = []
-                if let providedTerms {
-                    let deadline = ended.withLock({ $0 }) == nil ? providerDeadlineWhileRecording : providerDeadlineAfterEnd
-                    provided = await Self.value(of: providedTerms, within: deadline) ?? []
-                }
+                let provided = await vocabularyDelivery?.terms() ?? []
                 let terms = vocabularyTerms + provided
                 preparedVocabulary = terms.isEmpty ? nil : await booster.prepare(terms: terms, blockList: vocabularyBlockList)
             }
@@ -280,24 +319,4 @@ public final class StreamingTranscription: Sendable {
     public static let providerDeadlineAfterEnd: TimeInterval = 0.15
     /// The longest wait for the vocabulary provider while the recording continues.
     public static let providerDeadlineWhileRecording: TimeInterval = 1
-
-    /// The task's value, or nil when it does not finish within `seconds`. The wait ends at the deadline even though the
-    /// task keeps running; the caller cancels it.
-    static func value<Value: Sendable>(of task: Task<Value, Never>, within seconds: TimeInterval) async -> Value? {
-        let race = OSAllocatedUnfairLock<CheckedContinuation<Value?, Never>?>(initialState: nil)
-        return await withCheckedContinuation { continuation in
-            race.withLock { $0 = continuation }
-            func resume(_ value: Value?) {
-                race.withLock { pending in
-                    pending?.resume(returning: value)
-                    pending = nil
-                }
-            }
-            Task { resume(await task.value) }
-            Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                resume(nil)
-            }
-        }
-    }
 }

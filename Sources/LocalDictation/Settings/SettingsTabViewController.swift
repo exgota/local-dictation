@@ -10,6 +10,8 @@ struct SettingsActions {
     var openPermission: (String) -> Void = { _ in }
     var download: () -> Void = {}
     var cancelDownload: () -> Void = {}
+    var downloadVocabulary: () -> Void = {}
+    var cancelVocabularyDownload: () -> Void = {}
     var checkForUpdates: () -> Void = {}
     /// Opens a System Settings pane from a problem's link. The preview harness replaces it, so a fix opens nothing there.
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -109,7 +111,9 @@ struct SettingsPaneRoot: View {
             GeneralPane(settings: settings, notices: presentation.notices, suspendShortcuts: actions.suspendShortcuts,
                         previewSound: actions.previewSound, openPermission: actions.openPermission, download: actions.download,
                         cancelDownload: actions.cancelDownload, checkForUpdates: actions.checkForUpdates)
-        case .text: TextPane(settings: settings)
+        case .text:
+            TextPane(settings: settings, vocabularyModel: presentation.notices.vocabularyModel,
+                     downloadVocabulary: actions.downloadVocabulary, cancelVocabularyDownload: actions.cancelVocabularyDownload)
         case .repair: RepairPane(settings: settings, catalogs: settings.modelCatalogs, availability: presentation.availability, focused: $focused)
         case .history: HistoryPane(settings: settings, hasStoredHistory: presentation.hasStoredHistory, showHistory: actions.showHistory)
         }

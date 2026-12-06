@@ -61,14 +61,10 @@ public actor VocabularyBooster {
 
     public enum LoadError: Error { case notInstalled }
 
-    /// Where an installed parakeet-ctc-110m model may sit: beside the speech model, then in FluidAudio's own cache.
+    /// Only a completed installation of the pinned revision can enable automatic boosting.
     public static func installedModelDirectory(modelRoot: URL) -> URL? {
-        let folder = CtcModelVariant.ctc110m.repo.folderName
-        let candidates = [
-            modelRoot.appendingPathComponent(folder, isDirectory: true),
-            CtcModels.defaultCacheDirectory(for: .ctc110m),
-        ]
-        return candidates.first { CtcModels.modelsExist(at: $0) }
+        let store = ModelStore(rootDirectory: modelRoot)
+        return store.isVocabularyModelInstalled ? store.vocabularyModelDirectory : nil
     }
 
     private let ctcModels: CtcModels
@@ -88,7 +84,10 @@ public actor VocabularyBooster {
         from ctcDirectory: URL,
         configuration: Configuration = .gate2Default
     ) async throws -> VocabularyBooster {
-        guard CtcModels.modelsExist(at: ctcDirectory) else { throw LoadError.notInstalled }
+        guard CtcModels.modelsExist(at: ctcDirectory),
+              FileManager.default.fileExists(atPath: ctcDirectory.appendingPathComponent("tokenizer.json").path) else { throw LoadError.notInstalled }
+        // FluidAudio logs individual dropped terms at warning level and rescored words at debug level.
+        AppLogger.minimumLevel = max(AppLogger.minimumLevel, .error)
         let models = try await CtcModels.loadDirect(from: ctcDirectory, variant: .ctc110m)
         return VocabularyBooster(
             ctcModels: models,

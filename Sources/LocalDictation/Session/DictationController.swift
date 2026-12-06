@@ -535,12 +535,12 @@ import os
     }
 
     /// A transcription for one recording. When the vocabulary booster is loaded, the boosting terms for `target` are
-    /// harvested off the main thread while the user speaks; without a target only the user's own vocabulary is offered.
+    /// gathered while the user speaks. An unknown or protected target supplies no terms.
     private func makeStream(recording identifier: UUID, target: InsertionTarget?) -> StreamingTranscription? {
         var provider: (@Sendable () async -> [String])?
         var blockList = VocabularyBoostBlockList()
-        if model.vocabularyBooster != nil {
-            let configuration = settings.configuration
+        let configuration = settings.configuration
+        if configuration.vocabularyBoostingEnabled, model.vocabularyBooster != nil {
             if configuration.vocabularyCorrectionsEnabled { settings.learnedCorrections.refresh() }
             let learned = configuration.vocabularyCorrectionsEnabled ? settings.learnedCorrections.corrections : LearnedCorrections()
             let manual = configuration.vocabularyCorrectionsEnabled ? pipeline.vocabulary.corrections.map(\.canonical) : []

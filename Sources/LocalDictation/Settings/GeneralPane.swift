@@ -150,16 +150,18 @@ struct SpeechModelStatus: View {
     let download: () -> Void
     let cancelDownload: () -> Void
 
+    var downloadTitle = "Download"
+
     var body: some View {
         switch model {
         case .ready: Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        case .notInstalled: Button("Download", action: download)
+        case .notInstalled: Button(downloadTitle, action: download)
         case .failed(let stage, _):
             Text(stage == .download ? "Download failed" : "Couldn’t load").foregroundStyle(.red)
             Button("Try again", action: download)
         case .loading: ProgressView().controlSize(.small)
-        case .installing(_, let fraction):
-            ProgressView(value: fraction).frame(width: 90)
+        case .installing(let phase, let fraction):
+            ProgressView(value: fraction).frame(width: 90).accessibilityLabel(phase.displayName).help(phase.displayName)
             Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             Button("Cancel", action: cancelDownload)
         }

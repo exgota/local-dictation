@@ -58,18 +58,6 @@ struct TranscriptRepairPermission: Equatable {
     }
 
     @MainActor static func hasUnprotectedSubrole(_ element: AXUIElement) -> Bool {
-        guard AXUIElementSetMessagingTimeout(element, 0.1) == .success,
-              let role = Accessibility.string(element, kAXRoleAttribute) else { return false }
-        let editable = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
-            || Accessibility.isSettable(element, kAXSelectedTextAttribute)
-        guard editable else { return false }
-        var subrole: CFTypeRef?
-        switch AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) {
-        case .success:
-            guard let name = subrole as? String, name != kAXSecureTextFieldSubrole else { return false }
-        case .attributeUnsupported, .noValue: break
-        default: return false
-        }
-        return !IsSecureEventInputEnabled()
+        AXUIElementSetMessagingTimeout(element, 0.1) == .success && Accessibility.isUnprotectedEditor(element)
     }
 }

@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import DictationCore
 import TextProcessing
+import os
 
 @MainActor struct InsertionTargetAccessibility {
     var frontmostProcessIdentifier: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
@@ -163,17 +164,58 @@ import TextProcessing
     func isStillFocused() -> Bool { setupTextTarget?.isStillFocused ?? (resolvedFocusedElement() != nil) }
 }
 
+/// A process builds one accessibility tree shared by its windows. Do not hold the lock during AX messaging.
+final class AccessibilityEnablementCache: Sendable {
+    private let processes = OSAllocatedUnfairLock(initialState: [pid_t]())
+
+    func enable(processIdentifier: pid_t, set: (String) -> AXError) {
+        let claimed = processes.withLock { identifiers in
+            guard !identifiers.contains(processIdentifier) else { return false }
+            if identifiers.count == 128 { identifiers.removeFirst() }
+            identifiers.append(processIdentifier)
+            return true
+        }
+        guard claimed else { return }
+        var result = set("AXManualAccessibility")
+        if result == .attributeUnsupported || result == .notImplemented {
+            result = set("AXEnhancedUserInterface")
+        }
+        if result != .success && result != .attributeUnsupported && result != .notImplemented {
+            processes.withLock { $0.removeAll { $0 == processIdentifier } }
+        }
+    }
+}
+
 enum Accessibility {
-    /// The focused element of `processIdentifier`. Chromium-based browsers and Electron apps build their accessibility
-    /// tree only once an assistive client asks, and then a moment later. When none is reported, both switches they
-    /// respond to are set (`AXManualAccessibility` for Electron, `AXEnhancedUserInterface` for Chrome) and the query
-    /// runs once more; if it still finds none, the caller asks again shortly.
+    private static let enablement = AccessibilityEnablementCache()
+
+    static func enableTree(of application: AXUIElement, processIdentifier: pid_t) {
+        enablement.enable(processIdentifier: processIdentifier) { attribute in
+            AXUIElementSetAttributeValue(application, attribute as CFString, kCFBooleanTrue)
+        }
+    }
+
     static func focusedElement(of processIdentifier: pid_t) -> AXUIElement? {
         let application = AXUIElementCreateApplication(processIdentifier)
         if let element = element(application, kAXFocusedUIElementAttribute) { return element }
-        AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(application, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        enableTree(of: application, processIdentifier: processIdentifier)
         return element(application, kAXFocusedUIElementAttribute)
+    }
+
+    /// Caller sets its own messaging timeout. An unsupported subrole is normal; a failed query is not proof of safety.
+    static func isUnprotectedEditor(_ element: AXUIElement) -> Bool {
+        guard let role = Accessibility.string(element, kAXRoleAttribute) else { return false }
+        let editable = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
+            || Accessibility.isSettable(element, kAXSelectedTextAttribute)
+        guard editable else { return false }
+        var subrole: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) {
+        case .success:
+            guard let name = subrole as? String, name != kAXSecureTextFieldSubrole else { return false }
+        case .attributeUnsupported, .noValue: break
+        default: return false
+        }
+        return !IsSecureEventInputEnabled()
     }
 
     static func children(_ element: AXUIElement, maximumCount: Int) -> [AXUIElement]? {

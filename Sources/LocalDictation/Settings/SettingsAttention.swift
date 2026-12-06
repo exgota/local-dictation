@@ -28,6 +28,7 @@ struct SettingsNotices: Equatable {
     var accessibilityOff = false
     var microphoneOff = false
     var model: ModelController.State = .ready
+    var vocabularyModel: ModelController.State = .notInstalled
     var functionKeyConflict = false
 }
 

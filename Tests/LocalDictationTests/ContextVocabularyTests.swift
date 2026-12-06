@@ -49,7 +49,7 @@ import XCTest
 
     // MARK: Privacy
 
-    func testHarvestingIsOffForPasswordManagersSecureFieldsSuppressedAndExcludedApps() {
+    func testHarvestingIsOffForPasswordManagersSecureFieldsSuppressedAndExcludedApps() async {
         var configuration = DictationConfiguration()
         configuration.profiles.overrides["com.example.private"] = .suppressed
         configuration.textRepair.excludedApplications = ["com.example.excluded"]
@@ -59,7 +59,9 @@ import XCTest
             let request = ContextVocabularyHarvester.request(for: blocked, configuration: configuration, learned: learned, manualTerms: ["Codex"])
             XCTAssertFalse(request.harvestsScreen, blocked.bundleIdentifier ?? "")
             XCTAssertFalse(request.harvestsDeveloper, blocked.bundleIdentifier ?? "")
-            XCTAssertEqual(request.personalTerms, ["Codex"])
+            XCTAssertTrue(request.personalTerms.isEmpty)
+            let terms = await ContextVocabularyHarvester.harvest(request)
+            XCTAssertTrue(terms.isEmpty)
         }
         let none = ContextVocabularyHarvester.request(for: nil, configuration: configuration, learned: learned, manualTerms: [])
         XCTAssertFalse(none.harvestsScreen)
@@ -79,11 +81,12 @@ import XCTest
         XCTAssertFalse(notes.harvestsDeveloper)
     }
 
-    func testBlockedHarvestReturnsOnlyRankedPersonalTerms() {
+    func testBlockedHarvestDiscardsEvenPreviouslyCapturedPersonalTerms() async {
         let request = ContextVocabularyRequest(
             processIdentifier: 0, bundleIdentifier: nil, focusedElement: nil, harvestsScreen: false, harvestsDeveloper: false,
             personalTerms: ["Codex", "codex", "Supabase", "Kioxia"], excludedTerms: ["kioxia"])
-        XCTAssertEqual(ContextVocabularyHarvester.harvest(request), ["Codex", "Supabase"])
+        let terms = await ContextVocabularyHarvester.harvest(request)
+        XCTAssertTrue(terms.isEmpty)
     }
 
     func testPersonalTermsPutSameApplicationLearnedTermsBeforeManualOnes() {
@@ -94,6 +97,119 @@ import XCTest
         let request = ContextVocabularyHarvester.request(
             for: target("com.apple.TextEdit"), configuration: DictationConfiguration(), learned: learned, manualTerms: ["Kioxia"])
         XCTAssertEqual(request.personalTerms, ["Supabase", "Codex", "Kioxia"])
+    }
+
+    func testSecureEventInputRejectsAllTiersEvenInAnAgentApp() async {
+        let request = ContextVocabularyHarvester.request(for: target("com.t3tools.t3code"), configuration: .init(),
+                                                        learned: .init(), manualTerms: ["Kioxia"], secureInput: true)
+        XCTAssertFalse(request.harvestsScreen)
+        XCTAssertFalse(request.harvestsDeveloper)
+        let terms = await ContextVocabularyHarvester.provider(for: request)()
+        XCTAssertTrue(terms.isEmpty)
+    }
+
+    func testTurningOffTheInstalledBoosterPersistsAndDisablesAllTiers() async throws {
+        var configuration = try JSONDecoder().decode(DictationConfiguration.self, from: Data("{}".utf8))
+        XCTAssertTrue(configuration.vocabularyBoostingEnabled)
+        configuration.vocabularyBoostingEnabled = false
+        let restored = try JSONDecoder().decode(DictationConfiguration.self, from: JSONEncoder().encode(configuration))
+        XCTAssertFalse(restored.vocabularyBoostingEnabled)
+        let request = ContextVocabularyHarvester.request(for: target("com.openai.chat"), configuration: restored,
+                                                        learned: .init(), manualTerms: ["Kioxia"])
+        XCTAssertFalse(request.harvestsScreen)
+        XCTAssertTrue(request.personalTerms.isEmpty)
+        let result = await ContextVocabularyHarvester.provider(for: request)()
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func testAgentProfilesAndWindowWalkAllowlist() {
+        for identifier in ["com.anthropic.claudefordesktop", "com.openai.chat"] {
+            XCTAssertEqual(ProfileResolver().profile(forBundleIdentifier: identifier), .chat)
+        }
+        for identifier in ["com.t3tools.t3code", "com.anthropic.claudefordesktop", "com.openai.chat", "com.google.Chrome",
+                           "com.apple.Safari", "com.tinyspeck.slackmacgap", "com.todesktop.230313mzl4w4u92", "com.apple.Notes"] {
+            XCTAssertTrue(WindowStaticText.supports(identifier))
+        }
+        XCTAssertFalse(WindowStaticText.supports("com.example.Unrelated"))
+    }
+
+    func testWindowWalkReadsOnlyVisibleTextLeavesOutsideChrome() {
+        let viewport = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let roles = ["AXWindow", "AXWebArea", "AXToolbar", "AXButton", "AXMenu", "AXGroup", "AXGroup",
+                     "AXHeading", "AXStaticText", "AXLink", "AXTextArea", "AXStaticText", "AXGroup"]
+        let values: [Int: String] = [7: "Meeting at Kioxia", 8: "Use CoreML", 9: "DSP"]
+        var read: [Int] = []
+        let texts = WindowStaticText.collect(root: 0, mayRead: { true }, attributes: { (index: Int) -> WindowStaticText.Attributes? in
+            .init(role: roles[index], subrole: index == 6 ? "AXLandmarkNavigation" : nil,
+                  identifier: index == 5 ? "thread-sidebar" : nil, frame: index == 11 ? viewport.offsetBy(dx: 0, dy: 200) : viewport, hidden: index == 12)
+        }, children: { index, _ in
+            switch index {
+            case 0: return [2, 3, 4, 5, 6, 1]
+            case 1: return [7, 8, 9, 10, 11, 12]
+            default: XCTFail("Descended into chrome or an input"); return []
+            }
+        }, value: { index in
+            read.append(index)
+            return values[index]
+        })
+        XCTAssertEqual(read, [7, 8, 9])
+        let terms = ContextVocabularyExtractor.screenTerms(in: texts, isOrdinaryWord: { ["meeting", "use"].contains($0) })
+        XCTAssertEqual(Set(terms), ["Kioxia", "CoreML", "DSP"])
+    }
+
+    func testWindowWalkBoundsNodeCountTextAndTime() {
+        let frame = CGRect(x: 0, y: 0, width: 40, height: 20)
+        var visits = 0
+        func sample(value: String, stopAt limit: Int) -> [String] {
+            visits = 0
+            return WindowStaticText.collect(root: 0, mayRead: { visits < limit }, attributes: { node in
+                visits += 1
+                return .init(role: node == 0 ? "AXWindow" : "AXStaticText", subrole: nil, identifier: nil, frame: frame)
+            }, children: { _, requested in
+                XCTAssertLessThan(requested, WindowStaticText.maximumNodes)
+                return Array(1...1000)
+            }, value: { _ in value })
+        }
+        XCTAssertEqual(sample(value: "X", stopAt: 1000).count, 119)
+        XCTAssertEqual(visits, 120)
+        XCTAssertEqual(sample(value: "X", stopAt: 7).count, 5)
+        XCTAssertEqual(visits, 7)
+        let large = sample(value: String(repeating: "x", count: 3200), stopAt: 1000)
+        XCTAssertEqual(large.map(\.count).reduce(0, +), WindowStaticText.maximumCharacters)
+        XCTAssertLessThanOrEqual(large.map(\.count).max() ?? 0, 800)
+    }
+
+    func testDeveloperFilesRejectSymlinkedDirectoriesAndGitReferences() throws {
+        let manager = FileManager.default
+        let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: directory) }
+        let metadata = directory.appendingPathComponent("metadata")
+        try manager.createDirectory(at: metadata, withIntermediateDirectories: true)
+        let head = metadata.appendingPathComponent("HEAD")
+        try Data("ref: refs/heads/example".utf8).write(to: head)
+        let linked = directory.appendingPathComponent(".git")
+        try manager.createSymbolicLink(at: linked, withDestinationURL: metadata)
+        XCTAssertNotNil(DeveloperContext.fileType(at: head.path, homeDirectory: directory.path))
+        XCTAssertNil(DeveloperContext.fileType(at: linked.appendingPathComponent("HEAD").path, homeDirectory: directory.path))
+        let linkedHead = directory.appendingPathComponent("HEAD")
+        try manager.createSymbolicLink(at: linkedHead, withDestinationURL: head)
+        XCTAssertNil(DeveloperContext.fileType(at: linkedHead.path, homeDirectory: directory.path))
+    }
+
+    func testAccessibilityWakeIsCachedPerPIDAndFallsBackOnlyWhenUnsupported() {
+        let cache = AccessibilityEnablementCache()
+        var writes: [String] = []
+        for pid: pid_t in [7, 8, 7, 8, 9] {
+            cache.enable(processIdentifier: pid) { attribute in
+                writes.append("\(pid) \(attribute)")
+                return pid == 8 && attribute == "AXManualAccessibility" ? .attributeUnsupported : .success
+            }
+        }
+        XCTAssertEqual(writes, ["7 AXManualAccessibility", "8 AXManualAccessibility", "8 AXEnhancedUserInterface", "9 AXManualAccessibility"])
+        cache.enable(processIdentifier: 10) { _ in .cannotComplete }
+        var retried = false
+        cache.enable(processIdentifier: 10) { _ in retried = true; return .success }
+        XCTAssertTrue(retried)
     }
 
     // MARK: Voice snippets

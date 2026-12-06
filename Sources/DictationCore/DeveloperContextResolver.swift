@@ -4,8 +4,7 @@ import Foundation
 /// without asking another application for anything: the window's document path, paths in its title, and the working
 /// directories of its descendant processes.
 ///
-/// It fails closed. Two distinct repositories, as in a terminal with tabs in two projects or an editor with two
-/// worktrees open, make the answer `.ambiguous`, and the dictation boosts no developer terms. Paths in folders that macOS
+/// It fails closed. When several process repositories remain, the focused window must name exactly one directory. Paths in folders that macOS
 /// protects with a privacy prompt (Desktop, Documents, Downloads, iCloud Drive, other volumes) and the user's Library
 /// are never examined, so resolving a repository can never raise such a prompt.
 public struct DeveloperContextResolver: Sendable {
@@ -35,7 +34,7 @@ public struct DeveloperContextResolver: Sendable {
     /// True for paths whose reading could raise a privacy prompt or that hold other applications' private data.
     public static func isProtectedLocation(_ path: String, homeDirectory: String) -> Bool {
         let path = standardized(path), home = standardized(homeDirectory)
-        if path.hasPrefix("/Volumes/") || path == "/Volumes" { return true }
+        if ["/Volumes", "/System/Volumes", "/Library"].contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return true }
         let protected = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"]
             .map { home + "/" + $0 }
         return protected.contains { path == $0 || path.hasPrefix($0 + "/") }
@@ -77,8 +76,7 @@ public struct DeveloperContextResolver: Sendable {
     }
 
     /// Resolves the repository. The window's own document and title paths decide first; an elided title path picks the
-    /// process directories it names; otherwise every process directory votes. Two distinct repositories at any step
-    /// make the answer ambiguous.
+    /// process directories it names; otherwise a unique basename in the focused window title can break a tie between process roots.
     public func resolve(documentPaths: [String], titles: [String], processDirectories: [String]) -> Resolution {
         let hints = titles.flatMap { Self.pathHints(inTitle: $0, homeDirectory: homeDirectory) }
         var direct = documentPaths.map(Self.standardized)
@@ -89,13 +87,27 @@ public struct DeveloperContextResolver: Sendable {
             case .elidedSuffix(let suffix): suffixes.append(suffix)
             }
         }
-        let directories = processDirectories.map(Self.standardized).filter { $0 != "/" && $0 != homeDirectory }
+        guard !direct.contains(where: { Self.isProtectedLocation($0, homeDirectory: homeDirectory) }) else { return .unresolved }
+        let directories = Set(processDirectories.map(Self.standardized)).filter { $0 != "/" && $0 != homeDirectory }
         if let decided = Self.decide(direct.compactMap(repositoryRoot(containing:))) { return decided }
         if !suffixes.isEmpty {
             let named = directories.filter { directory in suffixes.contains { directory.hasSuffix("/" + $0) } }
             if let decided = Self.decide(named.compactMap(repositoryRoot(containing:))) { return decided }
         }
-        return Self.decide(directories.compactMap(repositoryRoot(containing:))) ?? .unresolved
+        let roots = Set(directories.compactMap(repositoryRoot(containing:)))
+        guard roots.count > 1 else { return roots.first.map { .resolved(root: $0) } ?? .unresolved }
+        // Compare complete names. For example, "api" cannot identify a window titled "api-client".
+        let projectTitles = titles.map { title in
+            title.replacingOccurrences(of: #"(?:^|\s+[|–—-]\s*)(?:T3 Code|Cursor|Visual Studio Code)$"#,
+                                       with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        let matches = roots.filter { root in
+            let name = NSRegularExpression.escapedPattern(for: (root as NSString).lastPathComponent)
+            let pattern = "(?<![\\p{L}\\p{N}_.-])" + name + "(?![\\p{L}\\p{N}_.-])"
+            return projectTitles.contains { $0.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil }
+        }
+        guard matches.count == 1, let root = matches.first else { return .ambiguous }
+        return .resolved(root: root)
     }
 
     private static func decide(_ roots: [String]) -> Resolution? {
@@ -125,8 +137,16 @@ public struct DeveloperContextResolver: Sendable {
 
     static func standardized(_ path: String) -> String {
         guard !path.isEmpty else { return path }
-        let standardized = (path as NSString).standardizingPath
-        return standardized.count > 1 && standardized.hasSuffix("/") ? String(standardized.dropLast()) : standardized
+        // Lexical only: NSString.standardizingPath can resolve symlinks before the privacy check.
+        let absolute = path.hasPrefix("/")
+        var components: [Substring] = []
+        for component in path.split(separator: "/") where component != "." {
+            if component == ".." {
+                if !components.isEmpty, components.last != ".." { components.removeLast() }
+                else if !absolute { components.append(component) }
+            } else { components.append(component) }
+        }
+        return (absolute ? "/" : "") + components.joined(separator: "/")
     }
 }
 
@@ -143,7 +163,7 @@ public enum ContextTextWindow {
         guard !readsTail, let selection, selection.lowerBound >= 0, selection.upperBound <= characterCount else {
             return max(0, characterCount - span)..<characterCount
         }
-        return max(0, selection.lowerBound - charactersBefore)..<min(characterCount, selection.upperBound + charactersAfter)
+        return max(0, selection.lowerBound - charactersBefore)..<(selection.upperBound + min(characterCount - selection.upperBound, charactersAfter))
     }
 
     /// Bundle identifiers whose fields report a broken visible range.

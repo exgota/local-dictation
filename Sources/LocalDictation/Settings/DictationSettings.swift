@@ -75,6 +75,8 @@ struct DictationConfiguration: Codable, Equatable {
     var cueVolume = 0.5
     var computeTarget: EncoderComputeTarget = .neuralEngine
     var profiles = ProfileResolver()
+    /// Takes effect only after the user installs the optional model.
+    var vocabularyBoostingEnabled = true
     var vocabularyCorrectionsEnabled = false
     var correctionLearning = CorrectionLearningConfiguration()
     var textRepair = TextRepairConfiguration()
@@ -141,12 +143,14 @@ struct DictationConfiguration: Codable, Equatable {
         cueVolume = min(max(value(.cueVolume, defaults.cueVolume), 0), 1)
         computeTarget = value(.computeTarget, defaults.computeTarget)
         profiles = value(.profiles, defaults.profiles)
+        vocabularyBoostingEnabled = container.contains(.vocabularyBoostingEnabled) ? value(.vocabularyBoostingEnabled, false) : defaults.vocabularyBoostingEnabled
         vocabularyCorrectionsEnabled = value(.vocabularyCorrectionsEnabled, defaults.vocabularyCorrectionsEnabled)
         correctionLearning = value(.correctionLearning, defaults.correctionLearning)
         textRepair = value(.textRepair, defaults.textRepair)
         // An unreadable exclusion list cannot safely be replaced with an empty one.
         if invalid.contains(CodingKeys.textRepair.rawValue) || invalid.contains(CodingKeys.profiles.rawValue) {
             textRepair.mode = .off
+            vocabularyBoostingEnabled = false
         }
         keepsHistory = value(.keepsHistory, defaults.keepsHistory)
         transcriptFolder = value(.transcriptFolder, defaults.transcriptFolder)
@@ -170,6 +174,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(cueVolume, forKey: .cueVolume)
         try container.encode(computeTarget, forKey: .computeTarget)
         try container.encode(profiles, forKey: .profiles)
+        try container.encode(vocabularyBoostingEnabled, forKey: .vocabularyBoostingEnabled)
         try container.encode(vocabularyCorrectionsEnabled, forKey: .vocabularyCorrectionsEnabled)
         try container.encode(correctionLearning, forKey: .correctionLearning)
         try container.encode(textRepair, forKey: .textRepair)
@@ -182,7 +187,7 @@ struct DictationConfiguration: Codable, Equatable {
         case trigger, triggerMode, repasteChord, pauseChord, editChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
         case stopAndSubmitOnCommandReturn
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
-        case vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder, voiceSnippets
+        case vocabularyBoostingEnabled, vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder, voiceSnippets
     }
 }
 

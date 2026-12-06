@@ -7,6 +7,13 @@ Parakeet Ultra, CC BY 4.0
     https://huggingface.co/FluidInference/parakeet-ultra-coreml
   License: https://creativecommons.org/licenses/by/4.0/
 
+Parakeet TDT-CTC 110M (optional vocabulary model)
+  NVIDIA developed nvidia/parakeet-tdt_ctc-110m, CC BY 4.0.
+    https://huggingface.co/nvidia/parakeet-tdt_ctc-110m
+    https://creativecommons.org/licenses/by/4.0/
+  FluidInference converted the model to Core ML. Local Dictation uses the published model files without modification.
+    https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml/tree/accdafd8cf8a2ff1cabe3c11e54416b405d409aa
+
 Silero VAD, Copyright (c) 2020-present Silero Team, MIT License
   https://github.com/snakers4/silero-vad
   Core ML conversion: FluidInference/silero-vad-coreml, MIT License

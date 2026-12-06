@@ -83,6 +83,22 @@ final class DeveloperContextResolverTests: XCTestCase {
         XCTAssertEqual(resolution, .ambiguous)
     }
 
+    func testPlainWindowTitleMustNameExactlyOneCandidateDirectory() {
+        let roots = [home + "/Projects/agent", home + "/Projects/agent-tools"]
+        let resolver = resolver(repositories: Set(roots))
+        func resolve(_ title: String) -> DeveloperContextResolver.Resolution {
+            resolver.resolve(documentPaths: [], titles: [title], processDirectories: roots.map { $0 + "/Sources" })
+        }
+        XCTAssertEqual(resolve("Notes.swift — AGENT-tools — Cursor"), .resolved(root: roots[1]))
+        XCTAssertEqual(resolve("agent | T3 Code"), .resolved(root: roots[0]))
+        XCTAssertEqual(resolve("agent and agent-tools"), .ambiguous)
+        XCTAssertEqual(resolve("agent-tools-v2"), .ambiguous)
+        XCTAssertEqual(resolve("current worktree"), .ambiguous)
+        let sameName = [home + "/Projects/agent", home + "/worktrees/agent"]
+        XCTAssertEqual(self.resolver(repositories: Set(sameName)).resolve(documentPaths: [], titles: ["agent"],
+                                                                          processDirectories: sameName), .ambiguous)
+    }
+
     func testTwoDirectoriesInOneRepositoryResolve() {
         let resolution = resolver(repositories: ["/Users/tester/Projects/app"]).resolve(
             documentPaths: [], titles: [], processDirectories: ["/Users/tester/Projects/app", "/Users/tester/Projects/app/Tests", "/", home])

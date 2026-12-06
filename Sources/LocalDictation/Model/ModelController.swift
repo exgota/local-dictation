@@ -20,19 +20,21 @@ import Foundation
     }
 
     @Published private(set) var state: State = .notInstalled
-    let store = ModelStore(rootDirectory: ModelStore.defaultRootDirectory)
+    @Published private(set) var vocabularyModelState: State = .notInstalled
+    let store: ModelStore
     private var transcriber: SpeechTranscriber?
     private var voiceActivity: VoiceActivityDetector?
-    /// Acoustic vocabulary boosting, present only when the parakeet-ctc-110m model is already on disk. It is never
-    /// downloaded from here; without it dictation runs unboosted.
+    /// Available after the verified optional model loads. Speech readiness is independent.
     private(set) var vocabularyBooster: VocabularyBooster?
-    private var boosterLoad: Task<Void, Never>?
+    private var vocabularyInstallation: Task<Void, Never>?
     private var installation: Task<Void, Never>?
     private var computeTarget: EncoderComputeTarget
 
-    init(computeTarget: EncoderComputeTarget) {
+    init(computeTarget: EncoderComputeTarget, store: ModelStore = ModelStore(rootDirectory: ModelStore.defaultRootDirectory)) {
+        self.store = store
         self.computeTarget = computeTarget
         if store.isInstalled { load() }
+        loadVocabularyBoosterIfInstalled()
     }
 
     var isReady: Bool { state == .ready }
@@ -97,7 +99,6 @@ import Foundation
                 guard self.transcriber === transcriber else { return }
                 self.voiceActivity = voiceActivity
                 state = .ready
-                loadVocabularyBoosterIfInstalled()
                 let store = self.store
                 Task.detached(priority: .utility) {
                     do {
@@ -113,21 +114,44 @@ import Foundation
         }
     }
 
-    /// Loads the booster once, when its model is installed. A missing model is not an error.
+    func installVocabularyModel() {
+        guard vocabularyInstallation == nil, vocabularyBooster == nil, vocabularyModelState != .loading else { return }
+        vocabularyModelState = .installing(.downloading, fraction: 0)
+        vocabularyInstallation = Task {
+            defer { vocabularyInstallation = nil }
+            do {
+                try await store.installVocabularyModel { progress in
+                    Task { @MainActor in
+                        if case .installing = self.vocabularyModelState {
+                            self.vocabularyModelState = .installing(progress.phase, fraction: progress.fraction)
+                        }
+                    }
+                }
+                loadVocabularyBoosterIfInstalled()
+            } catch {
+                vocabularyModelState = Task.isCancelled ? .notInstalled : .failed(.download, message: error.localizedDescription)
+            }
+        }
+    }
+
+    func cancelVocabularyInstallation() {
+        vocabularyInstallation?.cancel()
+    }
+
     private func loadVocabularyBoosterIfInstalled() {
-        guard vocabularyBooster == nil, boosterLoad == nil else { return }
         guard let directory = VocabularyBooster.installedModelDirectory(modelRoot: store.rootDirectory) else {
-            dictationLog.notice("vocabulary boosting off: parakeet-ctc-110m is not installed")
+            vocabularyModelState = .notInstalled
             return
         }
-        boosterLoad = Task {
+        vocabularyModelState = .loading
+        Task {
             do {
+                try await store.verifyVocabularyModel()
                 vocabularyBooster = try await VocabularyBooster.loadLocal(from: directory)
-                dictationLog.notice("vocabulary boosting ready")
+                vocabularyModelState = .ready
             } catch {
-                dictationLog.notice("vocabulary boosting off: \(error.localizedDescription)")
+                vocabularyModelState = .failed(.load, message: error.localizedDescription)
             }
-            boosterLoad = nil
         }
     }
 
@@ -139,7 +163,7 @@ import Foundation
     ) -> StreamingTranscription? {
         guard state == .ready, let transcriber, let voiceActivity else { return nil }
         return StreamingTranscription(
-            transcriber: transcriber, voiceActivity: voiceActivity, vocabularyBooster: vocabularyBooster,
+            transcriber: transcriber, voiceActivity: voiceActivity, vocabularyBooster: vocabularyTermProvider == nil ? nil : vocabularyBooster,
             vocabularyTermProvider: vocabularyBooster == nil ? nil : vocabularyTermProvider,
             vocabularyBlockList: vocabularyBlockList, onActivity: onActivity)
     }

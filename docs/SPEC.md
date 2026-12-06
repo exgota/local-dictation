@@ -294,7 +294,7 @@ identifier. Per-app overrides in the settings take precedence over this table.
 | Profile | Apps | Steps |
 |---|---|---|
 | Verbatim (default) | everything not listed | vocabulary corrections only, and only when turned on |
-| Chat | Slack, Discord, Messages, Telegram, WhatsApp | all steps (vocabulary corrections only when turned on) |
+| Chat | Claude, ChatGPT, Slack, Discord, Messages, Telegram, WhatsApp | all steps (vocabulary corrections only when turned on) |
 | Code | VS Code, Cursor, Zed, Xcode, T3 Code | as Verbatim; never presses Return |
 | Terminal | Terminal, iTerm2, Warp, Ghostty | as Code; kept separate so features that edit text already in the field can skip terminals |
 | Suppressed | 1Password, Bitwarden, Passwords, Dashlane, LastPass, KeePassXC | nothing is inserted |
@@ -429,27 +429,37 @@ wrote, is never overwritten: nothing is learned or applied until it reads again.
 
 ### Context vocabulary
 
-When `parakeet-ctc-110m` is installed (beside the speech model or in FluidAudio's cache), `ModelController` loads
-`VocabularyBooster` from disk; it never downloads it. Each dictation then boosts at most 25 terms, chosen by
-`ContextVocabularyRanker` from three tiers gathered by `ContextVocabularyHarvester` on a global queue when recording
-starts:
+Settings > Text offers an optional 103 MB vocabulary booster. New installations and upgrades can dictate with
+Parakeet Ultra and Silero while the booster is absent, downloading or unavailable. Download verifies the two
+compiled Core ML components, vocabulary and tokenizer, 12 files totaling 102,802,455 bytes. Each file must match
+its pinned size and SHA-256 before publication. Cancellation and retry reuse verified files. The installer writes
+a separate receipt under `Models/parakeet-ctc-110m/<revision>/` when verification finishes. See the
+[pinned inventory](model/ctc_110m_manifest.json) and
+[FluidInference's conversion of NVIDIA's Parakeet model](https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml/tree/accdafd8cf8a2ff1cabe3c11e54416b405d409aa).
 
-1. Screen: the focused window's title and about 800 characters before and 200 after the insertion point. Ghostty
-   reports its whole buffer as visible, so its tail is read instead. `ContextVocabularyExtractor.screenTerms` keeps
-   identifiers, acronyms and names, and drops capitalized dictionary words unless they are capitalized mid-sentence
-   at least twice.
-2. Developer, in code editors and terminals only: the repository resolved from `AXDocument`, paths in the window title
-   (including `…/` and `‥/` elisions) and the working directories of the application's descendant processes, read in
-   process with `sysctl` and `proc_pidinfo`. No process is started and no Apple event is sent. Desktop, Documents,
-   Downloads, Library (and so iCloud Drive) and `/Volumes` are never examined. Two distinct repositories make the tier
-   empty. Terms come from the repository name, the branch in `.git/HEAD`, and the 12 most recently modified file names.
-3. Personal: learned spellings, then `vocabulary.json` spellings, when corrections are on.
+At launch and after the optional download, `ModelController` checks the receipt, verifies the file digests off the main thread, then loads
+the booster with `CtcModels.loadDirect`. Tokenization reads the same directory. Dictation can start during loading.
+Use during dictation in Settings > Text turns boosting and context collection off or back on for subsequent recordings.
+With the booster enabled, each recording ranks up to 25 terms from three sources:
 
-Terms in two tiers go first, then 12 screen, 6 developer and 5 personal slots; unused developer slots go to the screen,
-and other free slots to the remaining terms in turn. Each Accessibility element answers within 50 ms, the harvest stops
-adding work after 400 ms, and `StreamingTranscription` waits for it at most 150 ms once recording has stopped. Screen and
-developer tiers are off for Secure Event Input, password fields, password managers, "Do not insert" apps and apps
-excluded from repair. Harvested terms are never logged, written to disk or added to a repair request.
+1. The screen supplies the focused window title and about 800 characters before and 200 after the insertion point.
+   Ghostty supplies the tail of its scrollback. In T3 Code, Claude, ChatGPT, Cursor, Slack, Chrome, Safari and Notes,
+   a worker also samples visible static text, headings and links inside the focused window. It visits up to 120
+   accessibility nodes and collects up to 4,000 UTF-16 units of pane text, skipping controls, navigation regions
+   and sidebars. Focus and secure input are checked again after reading. Dictionary and spell checks remove ordinary
+   words unless capitalized mid-sentence at least twice. Acronyms and technical identifiers can qualify directly.
+2. In code editors and terminals, window document and title paths (including elided paths) and descendant process
+   working directories identify a repository. If those processes point to several repositories, an exact directory
+   name in the window title must identify just one. The app reads the branch and up to 12 recent file names. It uses
+   `sysctl` and `proc_pidinfo` in process, skips symlinked and protected paths, and launches no helper.
+3. When corrections are enabled, learned spellings and manual vocabulary supply personal terms.
+
+Terms in multiple sources rank first. The initial allocation gives 12 places to the screen, six to the repository
+and five to personal vocabulary. Remaining places go to other qualifying terms. Accessibility requests use a
+50 ms timeout and harvesting has a 400 ms work budget. Stopping a recording gives a pending vocabulary provider
+at most another 150 ms. Chromium and Electron accessibility enablement is cached by process identifier.
+Secure Event Input, password fields, password managers, suppressed profiles and repair exclusions disable all tiers.
+The harvested vocabulary stays in memory for the recording and never enters an application log or a repair request.
 
 Learned corrections are applied in the deterministic vocabulary step only. They are not added to the repair glossary,
 so cloud repair never receives the list.

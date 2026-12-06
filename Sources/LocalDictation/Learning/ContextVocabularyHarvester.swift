@@ -24,7 +24,7 @@ struct ContextVocabularyRequest: @unchecked Sendable {
 /// Gathers the ranked boosting terms for one dictation, at most 25.
 ///
 /// Tier 1 reads the focused window's title and up to 1,000 characters of the focused field around the insertion
-/// point. Tier 2 resolves the developer repository the window belongs to, in this process only: the window's
+/// point, plus a bounded sample of visible static text in supported apps. Tier 2 resolves the developer repository the window belongs to, in this process only: the window's
 /// `AXDocument` and title, and the working directories of the application's descendant processes read with `sysctl`
 /// and `proc_pidinfo`. It starts no process, sends no Apple event and reads no other application's files; it reads
 /// only `.git/HEAD` and file names inside the resolved repository, never in a folder macOS guards with a privacy
@@ -39,20 +39,20 @@ enum ContextVocabularyHarvester {
     static let maximumDescendantProcesses = 64
     static let maximumRecentFiles = 12
 
-    /// The request for a dictation into `target`. Without a target, or where the target fails a protection, only the
-    /// user's own vocabulary is offered.
+    /// The request for a dictation into `target`. Without a target, or where the target fails a protection, no
+    /// vocabulary is offered.
     @MainActor static func request(
         for target: InsertionTarget?, configuration: DictationConfiguration, learned: LearnedCorrections,
-        manualTerms: [String]
+        manualTerms: [String], secureInput: Bool = IsSecureEventInputEnabled()
     ) -> ContextVocabularyRequest {
-        let personal = learned.boostingTerms(preferringApplication: target?.bundleIdentifier) + manualTerms
         let excluded = Set(learned.blockedBoosts.filter { $0.original.isEmpty }.map(\.term))
-        guard let target, target.setupTextTarget == nil, !target.wasSecure, !IsSecureEventInputEnabled(),
+        guard configuration.vocabularyBoostingEnabled, let target, target.setupTextTarget == nil, !target.wasSecure, !secureInput,
               TranscriptRepairPermission.context(for: target, configuration: configuration).permitsRepair else {
             return ContextVocabularyRequest(
                 processIdentifier: target?.processIdentifier ?? 0, bundleIdentifier: target?.bundleIdentifier, focusedElement: nil,
-                harvestsScreen: false, harvestsDeveloper: false, personalTerms: personal, excludedTerms: excluded)
+                harvestsScreen: false, harvestsDeveloper: false, personalTerms: [], excludedTerms: excluded)
         }
+        let personal = learned.boostingTerms(preferringApplication: target.bundleIdentifier) + manualTerms
         let profile = configuration.profiles.profile(forBundleIdentifier: target.bundleIdentifier)
         return ContextVocabularyRequest(
             processIdentifier: target.processIdentifier, bundleIdentifier: target.bundleIdentifier,
@@ -60,88 +60,101 @@ enum ContextVocabularyHarvester {
             harvestsDeveloper: profile == .code || profile == .terminal, personalTerms: personal, excludedTerms: excluded)
     }
 
-    /// A provider for `StreamingTranscription`. The harvest runs on a global queue, never on the main thread or the
-    /// concurrency pool, because Accessibility calls block until the application answers.
+    /// Blocking AX and file reads run on a global queue. Only the short spell-check pass requires AppKit’s main thread.
     static func provider(for request: ContextVocabularyRequest) -> @Sendable () async -> [String] {
         {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: harvest(request)) }
-            }
+            // Use the existing local deadline race so even an unresponsive AX or spelling service cannot delay dictation.
+            (try? await TranscriptRepairCoordinator.withDeadline(.seconds(harvestBudget)) { await harvest(request) }) ?? []
         }
     }
 
-    static func harvest(_ request: ContextVocabularyRequest) -> [String] {
+    static func harvest(_ request: ContextVocabularyRequest) async -> [String] {
+        guard request.harvestsScreen, request.processIdentifier > 0, !IsSecureEventInputEnabled() else { return [] }
         let deadline = monotonicSeconds() + harvestBudget
-        let isOrdinaryWord = WordLexicon.system.isOrdinaryWord
-        var candidates = ContextVocabularyRanker.Candidates(personal: request.personalTerms)
-        var developerState = "off"
-        if request.harvestsScreen, request.processIdentifier > 0, !IsSecureEventInputEnabled() {
-            let window = WindowReading(request, deadline: deadline)
-            if !window.isSecure {
-                candidates.screen = ContextVocabularyExtractor.screenTerms(in: window.texts, isOrdinaryWord: isOrdinaryWord)
+        let reading: (ContextVocabularyRanker.Candidates, [String])? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let window = WindowReading(request, deadline: deadline) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let ordinary = WordLexicon.system.isOrdinaryWord
+                var candidates = ContextVocabularyRanker.Candidates(personal: request.personalTerms)
+                let screen = ContextVocabularyExtractor.screenCandidates(in: window.texts, isOrdinaryWord: ordinary)
+                candidates.screen = screen.map(\.term)
+                let checkSpelling = screen.filter(\.needsSpellCheck).map(\.term)
                 if request.harvestsDeveloper, monotonicSeconds() < deadline {
-                    let developer = DeveloperContext.read(
-                        processIdentifier: request.processIdentifier, documentPaths: window.documentPaths,
-                        titles: window.titles, deadline: deadline)
-                    developerState = developer.state
+                    let developer = DeveloperContext.read(processIdentifier: request.processIdentifier, documentPaths: window.documentPaths,
+                                                          titles: window.titles, deadline: deadline)
                     candidates.developer = ContextVocabularyExtractor.developerTerms(
                         repositoryName: developer.repositoryName, branch: developer.branch, fileNames: developer.recentFileNames,
-                        isOrdinaryWord: isOrdinaryWord)
+                        isOrdinaryWord: ordinary)
                 }
+                continuation.resume(returning: (candidates, checkSpelling))
             }
         }
-        let ranked = ContextVocabularyRanker.rank(candidates, excludedTerms: request.excludedTerms)
-        // Counts only. The terms themselves never reach the log.
-        dictationLog.notice("context vocabulary: \(ranked.count) terms from \(candidates.screen.count) screen, \(candidates.developer.count) developer (\(developerState)), \(candidates.personal.count) personal")
-        return ranked
+        guard let (sample, checkSpelling) = reading, !Task.isCancelled, !IsSecureEventInputEnabled() else { return [] }
+        var candidates = sample
+        if !checkSpelling.isEmpty {
+            let words = checkSpelling.map { $0.lowercased() }
+            let unknown = await WordLexicon.unrecognizedScreenWords(words, before: deadline)
+            candidates.screen.removeAll { checkSpelling.contains($0) && !unknown.contains($0.lowercased()) }
+        }
+        guard !IsSecureEventInputEnabled() else { return [] }
+        return ContextVocabularyRanker.rank(candidates, excludedTerms: request.excludedTerms)
     }
 }
 
-/// Tier 1: the focused window's title and document, and the text around the focused field's insertion point.
+/// Reads only from the window that owns the current input. An unreadable or changed focus fails closed.
 private struct WindowReading {
     var titles: [String] = []
     var documentPaths: [String] = []
     var texts: [String] = []
-    var isSecure = false
 
-    init(_ request: ContextVocabularyRequest, deadline: TimeInterval) {
+    init?(_ request: ContextVocabularyRequest, deadline: TimeInterval) {
         let application = AXUIElementCreateApplication(request.processIdentifier)
-        AXUIElementSetMessagingTimeout(application, ContextVocabularyHarvester.messagingTimeout)
-        if let window = Accessibility.element(application, kAXFocusedWindowAttribute) {
-            AXUIElementSetMessagingTimeout(window, ContextVocabularyHarvester.messagingTimeout)
-            if let title = Accessibility.string(window, kAXTitleAttribute), !title.isEmpty { titles.append(title) }
-            if let document = Accessibility.string(window, kAXDocumentAttribute), let url = URL(string: document), url.isFileURL {
-                documentPaths.append(url.path)
-            }
+        func mayRead() -> Bool {
+            monotonicSeconds() < deadline && !IsSecureEventInputEnabled()
+                && NSWorkspace.shared.frontmostApplication?.processIdentifier == request.processIdentifier
         }
-        guard monotonicSeconds() < deadline,
-              let element = request.focusedElement ?? Accessibility.element(application, kAXFocusedUIElementAttribute) else {
-            texts = titles
-            return
+        guard mayRead(), AXUIElementSetMessagingTimeout(application, ContextVocabularyHarvester.messagingTimeout) == .success else { return nil }
+        if WindowStaticText.requiresTreeEnablement(request.bundleIdentifier) {
+            Accessibility.enableTree(of: application, processIdentifier: request.processIdentifier)
         }
-        AXUIElementSetMessagingTimeout(element, ContextVocabularyHarvester.messagingTimeout)
-        guard Accessibility.string(element, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else {
-            isSecure = true
-            return
+        guard mayRead(), let element = Accessibility.element(application, kAXFocusedUIElementAttribute),
+              request.focusedElement.map({ CFEqual($0, element) }) ?? true,
+              AXUIElementSetMessagingTimeout(element, ContextVocabularyHarvester.messagingTimeout) == .success,
+              Accessibility.isUnprotectedEditor(element), mayRead(),
+              let window = Accessibility.element(application, kAXFocusedWindowAttribute),
+              AXUIElementSetMessagingTimeout(window, ContextVocabularyHarvester.messagingTimeout) == .success else { return nil }
+        if let title = Accessibility.string(window, kAXTitleAttribute), !title.isEmpty { titles.append(String(title.prefix(512))) }
+        if mayRead(), let document = Accessibility.string(window, kAXDocumentAttribute), let url = URL(string: document), url.isFileURL {
+            documentPaths.append(url.path)
         }
-        if let title = Accessibility.string(element, kAXTitleAttribute), !title.isEmpty { titles.append(title) }
         texts = titles
-        guard monotonicSeconds() < deadline else { return }
-        if let text = Self.textAroundInsertionPoint(of: element, readsTail: ContextTextWindow.readsTail(bundleIdentifier: request.bundleIdentifier)) {
+        if mayRead(), let text = Self.textAroundInsertionPoint(of: element, readsTail: ContextTextWindow.readsTail(bundleIdentifier: request.bundleIdentifier)) {
             texts.append(text)
         }
+        // Leave time to confirm focus and rank the sample even if the application has a very large AX tree.
+        if mayRead(), WindowStaticText.supports(request.bundleIdentifier) {
+            texts += WindowStaticText.read(window: window, deadline: deadline - 0.1)
+        }
+        guard mayRead(), let currentWindow = Accessibility.element(application, kAXFocusedWindowAttribute), CFEqual(window, currentWindow),
+              mayRead(), let current = Accessibility.element(application, kAXFocusedUIElementAttribute), CFEqual(element, current),
+              mayRead(), Accessibility.isUnprotectedEditor(current), mayRead() else { return nil }
     }
 
     /// Reads only the window of text the screen tier uses. Where the field cannot return a range of its text, its
     /// value is read whole and sliced, up to 200,000 characters.
     private static func textAroundInsertionPoint(of element: AXUIElement, readsTail: Bool) -> String? {
         let selection = Accessibility.selectedRange(element).flatMap { range -> Range<Int>? in
-            range.location >= 0 && range.length >= 0 ? range.location..<(range.location + range.length) : nil
+            guard range.location >= 0, range.length >= 0, range.length <= Int.max - range.location else { return nil }
+            return range.location..<(range.location + range.length)
         }
         if let characterCount = Accessibility.integer(element, kAXNumberOfCharactersAttribute) {
             guard let window = ContextTextWindow.range(characterCount: characterCount, selection: selection, readsTail: readsTail)
             else { return nil }
-            if let text = Accessibility.string(element, forRange: CFRange(location: window.lowerBound, length: window.count)) {
+            let length = min(window.count, ContextTextWindow.charactersBefore + ContextTextWindow.charactersAfter)
+            if let text = Accessibility.string(element, forRange: CFRange(location: window.lowerBound, length: length)) {
                 return text
             }
         }
@@ -150,14 +163,13 @@ private struct WindowReading {
         else { return nil }
         let utf16 = value.utf16
         let start = utf16.index(utf16.startIndex, offsetBy: window.lowerBound)
-        let end = utf16.index(utf16.startIndex, offsetBy: window.upperBound)
+        let end = utf16.index(utf16.startIndex, offsetBy: min(window.upperBound, window.lowerBound + ContextTextWindow.charactersBefore + ContextTextWindow.charactersAfter))
         return String(utf16[start..<end]) ?? String(decoding: Array(utf16[start..<end]), as: UTF16.self)
     }
 }
 
 /// Tier 2: the repository the window belongs to, and what its `.git/HEAD` and recently changed file names say.
-private struct DeveloperContext {
-    var state: String
+struct DeveloperContext {
     var repositoryName: String?
     var branch: String?
     var recentFileNames: [String] = []
@@ -169,15 +181,18 @@ private struct DeveloperContext {
     static func read(processIdentifier: pid_t, documentPaths: [String], titles: [String], deadline: TimeInterval) -> DeveloperContext {
         let home = NSHomeDirectory()
         let resolver = DeveloperContextResolver(homeDirectory: home) { directory in
-            FileManager.default.fileExists(atPath: directory + "/.git")
+            guard monotonicSeconds() < deadline,
+                  let kind = fileType(at: directory + "/.git", homeDirectory: home) else { return false }
+            return kind == S_IFREG || kind == S_IFDIR
         }
         let directories = ProcessTable.workingDirectories(
             ofDescendantsOf: processIdentifier, limit: ContextVocabularyHarvester.maximumDescendantProcesses)
-        switch resolver.resolve(documentPaths: documentPaths, titles: titles, processDirectories: directories) {
-        case .ambiguous: return DeveloperContext(state: "ambiguous")
-        case .unresolved: return DeveloperContext(state: "unresolved")
+        let resolution = resolver.resolve(documentPaths: documentPaths, titles: titles, processDirectories: directories)
+        guard monotonicSeconds() < deadline else { return DeveloperContext() }
+        switch resolution {
+        case .ambiguous, .unresolved: return DeveloperContext()
         case .resolved(let root):
-            var context = DeveloperContext(state: "resolved", repositoryName: (root as NSString).lastPathComponent)
+            var context = DeveloperContext(repositoryName: (root as NSString).lastPathComponent)
             context.branch = branch(repositoryRoot: root, homeDirectory: home)
             if monotonicSeconds() < deadline { context.recentFileNames = recentFileNames(in: root, deadline: deadline) }
             return context
@@ -186,32 +201,51 @@ private struct DeveloperContext {
 
     private static func branch(repositoryRoot root: String, homeDirectory: String) -> String? {
         let dotGit = root + "/.git"
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dotGit, isDirectory: &isDirectory) else { return nil }
         var gitDirectory = dotGit
-        if !isDirectory.boolValue {
-            guard let contents = try? String(contentsOfFile: dotGit, encoding: .utf8),
+        if fileType(at: dotGit, homeDirectory: homeDirectory) == S_IFREG {
+            guard let contents = readReference(at: dotGit, homeDirectory: homeDirectory),
                   let resolved = DeveloperContextResolver.gitDirectory(fromWorktreeFile: contents, repositoryRoot: root) else { return nil }
             gitDirectory = resolved
         }
-        guard !DeveloperContextResolver.isProtectedLocation(gitDirectory, homeDirectory: homeDirectory),
-              let head = try? String(contentsOfFile: gitDirectory + "/HEAD", encoding: .utf8) else { return nil }
+        guard let head = readReference(at: gitDirectory + "/HEAD", homeDirectory: homeDirectory) else { return nil }
         return DeveloperContextResolver.branchName(fromHead: head)
+    }
+
+    /// Reject symlinks component by component. Resolving one could probe a protected target before we know its path.
+    static func fileType(at path: String, homeDirectory: String) -> mode_t? {
+        guard path.hasPrefix("/"), !DeveloperContextResolver.isProtectedLocation(path, homeDirectory: homeDirectory) else { return nil }
+        var prefix = ""
+        var information = stat()
+        for component in path.split(separator: "/") {
+            guard component != ".." else { return nil }
+            prefix += "/" + component
+            guard lstat(prefix, &information) == 0, (information.st_mode & S_IFMT) != S_IFLNK else { return nil }
+        }
+        return information.st_mode & S_IFMT
+    }
+
+    private static func readReference(at path: String, homeDirectory: String) -> String? {
+        guard fileType(at: path, homeDirectory: homeDirectory) == S_IFREG,
+              let file = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: 4097), data.count <= 4096 else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     /// The names of the most recently modified files, at most four levels deep and 3,000 entries in, skipping hidden
     /// files and build output.
     private static func recentFileNames(in root: String, deadline: TimeInterval) -> [String] {
         let rootURL = URL(fileURLWithPath: root, isDirectory: true)
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isDirectoryKey]
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isDirectoryKey, .isSymbolicLinkKey]
         guard let enumerator = FileManager.default.enumerator(
             at: rootURL, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var files: [(name: String, modified: Date)] = []
         var visited = 0
         while let url = enumerator.nextObject() as? URL {
             visited += 1
-            if visited > 3_000 || (visited % 100 == 0 && monotonicSeconds() >= deadline) { break }
+            if visited > 3_000 || monotonicSeconds() >= deadline { break }
             guard let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isSymbolicLink == true { enumerator.skipDescendants(); continue }
             if values.isDirectory == true {
                 if skippedDirectories.contains(url.lastPathComponent) || enumerator.level >= 4 { enumerator.skipDescendants() }
                 continue

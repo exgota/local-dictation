@@ -35,12 +35,15 @@ struct AppExceptionEntry: Identifiable {
         "com.microsoft.vscode": "Visual Studio Code", "com.apple.dt.xcode": "Xcode",
         "com.todesktop.230313mzl4w4u92": "Cursor", "dev.zed.zed": "Zed", "com.t3tools.t3code": "T3 Code", "com.tinyspeck.slackmacgap": "Slack",
         "com.hnc.discord": "Discord", "ru.keepcoder.telegram": "Telegram", "net.whatsapp.whatsapp": "WhatsApp",
-        "com.apple.mobilesms": "Messages",
+        "com.apple.mobilesms": "Messages", "com.anthropic.claudefordesktop": "Claude", "com.openai.chat": "ChatGPT",
     ]
 }
 
 struct TextPane: View {
     @ObservedObject var settings: DictationSettings
+    let vocabularyModel: ModelController.State
+    let downloadVocabulary: () -> Void
+    let cancelVocabularyDownload: () -> Void
     @State private var showsCorrections = false
     @State private var showsLearnedCorrections = false
     @State private var showsVoiceSnippets = false
@@ -65,6 +68,24 @@ struct TextPane: View {
             }
             SettingsGroupSeparator()
             Section {
+                LabeledContent("Vocabulary booster:") {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if vocabularyModel == .ready {
+                            Toggle("Use during dictation", isOn: $settings.configuration.vocabularyBoostingEnabled)
+                        } else {
+                            HStack(spacing: 8) {
+                                SpeechModelStatus(model: vocabularyModel, download: downloadVocabulary,
+                                                  cancelDownload: cancelVocabularyDownload, downloadTitle: "Download (103 MB)")
+                            }
+                        }
+                        if case .failed(_, let message) = vocabularyModel {
+                            Text(message).font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Helps recognize names and terms from the active window.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 LabeledContent("Voice snippets:") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {

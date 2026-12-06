@@ -130,6 +130,18 @@ extension ContextVocabularyExtractor {
     public static func screenTerms(
         in texts: [String], isOrdinaryWord: (String) -> Bool, maximumCount: Int = defaultMaxTerms
     ) -> [String] {
+        screenCandidates(in: texts, isOrdinaryWord: isOrdinaryWord, maximumCount: maximumCount).map(\.term)
+    }
+
+    public struct ScreenCandidate: Sendable {
+        public let term: String
+        /// A plain capitalized spelling that the word list did not recognize and that lacks corroborating repetition.
+        public let needsSpellCheck: Bool
+    }
+
+    public static func screenCandidates(
+        in texts: [String], isOrdinaryWord: (String) -> Bool, maximumCount: Int = defaultMaxTerms
+    ) -> [ScreenCandidate] {
         guard maximumCount > 0 else { return [] }
         struct Tally { var canonical: String; var score: Int; var order: Int; var midSentenceCapitals: Int }
         var tallies: [String: Tally] = [:]
@@ -150,12 +162,17 @@ extension ContextVocabularyExtractor {
                 }
             }
         }
-        let kept = tallies.filter { lower, tally in
-            let isPlainWord = lower.allSatisfy(\.isLetter)
-            guard isPlainWord, isOrdinaryWord(lower) else { return true }
-            return tally.midSentenceCapitals >= 2
+        let ranked = tallies.values.sorted { ($0.score, -$0.order) > ($1.score, -$1.order) }
+        var result: [ScreenCandidate] = []
+        for tally in ranked {
+            let term = tally.canonical
+            let plainCapital = term.first?.isUppercase == true && term.dropFirst().allSatisfy(\.isLowercase)
+            let needsSpellCheck = plainCapital && tally.midSentenceCapitals < 2
+            if needsSpellCheck && isOrdinaryWord(term.lowercased()) { continue }
+            result.append(.init(term: term, needsSpellCheck: needsSpellCheck))
+            if result.count == maximumCount { break }
         }
-        return kept.values.sorted { ($0.score, -$0.order) > ($1.score, -$1.order) }.prefix(maximumCount).map(\.canonical)
+        return result
     }
 
     /// Tier 2: identifiers from a repository's name, branch and recently changed file names, in that order. Names are

@@ -20,7 +20,9 @@ import Combine
             suspendShortcuts: { controller.setHotkeysSuspended($0, for: .shortcutCapture) },
             previewSound: { controller.playStartCuePreview() },
             openPermission: { permissions.openSystemSettings(anchor: $0) },
-            download: { model.install() }, cancelDownload: { model.cancelInstallation() }, checkForUpdates: checkForUpdates))
+            download: { model.install() }, cancelDownload: { model.cancelInstallation() },
+            downloadVocabulary: { model.installVocabularyModel() }, cancelVocabularyDownload: { model.cancelVocabularyInstallation() },
+            checkForUpdates: checkForUpdates))
         let window = Self.makeWindow(SettingsTabViewController(presentation: presentation))
         window.setFrameAutosaveName("Settings")
         super.init(window: window)
@@ -72,7 +74,8 @@ import Combine
     private func updateNotices(_ context: SettingsContext) {
         let notices = SettingsNotices(accessibilityOff: !context.permissions.accessibilityGranted,
                                       microphoneOff: !context.permissions.microphoneGranted,
-                                      model: context.model.state, functionKeyConflict: functionKeyConflict)
+                                      model: context.model.state, vocabularyModel: context.model.vocabularyModelState,
+                                      functionKeyConflict: functionKeyConflict)
         if presentation.notices != notices { presentation.notices = notices }
     }
 

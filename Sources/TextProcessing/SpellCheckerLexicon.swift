@@ -7,6 +7,20 @@ extension WordLexicon {
     @MainActor public static let spellChecked = WordLexicon.system.recognizing { word in
         MainActor.assumeIsolated { SpellChecker.recognizes(word) }
     }
+
+    /// Spell checks a bounded screen shortlist using a temporary document. Its words never enter the learning cache.
+    @MainActor public static func unrecognizedScreenWords(_ words: [String], before deadline: TimeInterval) -> Set<String> {
+        let document = NSSpellChecker.uniqueSpellDocumentTag()
+        defer { NSSpellChecker.shared.closeSpellDocument(withTag: document) }
+        var unknown: Set<String> = []
+        for word in words {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+            let result = NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0, language: "en", wrap: false,
+                                                             inSpellDocumentWithTag: document, wordCount: nil)
+            if result.location != NSNotFound { unknown.insert(word) }
+        }
+        return unknown
+    }
 }
 
 @MainActor private enum SpellChecker {
