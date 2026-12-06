@@ -148,7 +148,7 @@ import XCTest
             case 1: return [7, 8, 9, 10, 11, 12]
             default: XCTFail("Descended into chrome or an input"); return []
             }
-        }, value: { index in
+        }, value: { index, _ in
             read.append(index)
             return values[index]
         })
@@ -168,7 +168,7 @@ import XCTest
             }, children: { _, requested in
                 XCTAssertLessThan(requested, WindowStaticText.maximumNodes)
                 return Array(1...1000)
-            }, value: { _ in value })
+            }, value: { _, _ in value })
         }
         XCTAssertEqual(sample(value: "X", stopAt: 1000).count, 119)
         XCTAssertEqual(visits, 120)
@@ -177,6 +177,104 @@ import XCTest
         let large = sample(value: String(repeating: "x", count: 3200), stopAt: 1000)
         XCTAssertEqual(large.map(\.count).reduce(0, +), WindowStaticText.maximumCharacters)
         XCTAssertLessThanOrEqual(large.map(\.count).max() ?? 0, 800)
+    }
+
+    func testEmptyVisibleChildrenFallBackToChildrenButReadFailuresStop() {
+        for status in [AXError.success, .attributeUnsupported, .noValue] {
+            var requests: [String] = []
+            let children = WindowStaticText.children { name -> (AXError, [Int]) in
+                requests.append(name)
+                return name == kAXVisibleChildrenAttribute ? (status, []) : (.success, [4, 5])
+            }
+            XCTAssertEqual(children, [4, 5])
+            XCTAssertEqual(requests, [kAXVisibleChildrenAttribute, kAXChildrenAttribute])
+        }
+        for status in [AXError.success, .cannotComplete] {
+            let children = WindowStaticText.children { name -> (AXError, [Int]) in
+                XCTAssertEqual(name, kAXVisibleChildrenAttribute)
+                return (status, status == .success ? [1] : [])
+            }
+            XCTAssertEqual(children, status == .success ? [1] : [])
+        }
+    }
+
+    func testReadingRootSkipsBrowserChromeButKeepsAncestorClippingAndExclusions() {
+        let window = CGRect(x: 0, y: 0, width: 300, height: 200)
+        let scroll = window.insetBy(dx: 12, dy: 12)
+        // Field -> inner scroll -> web area -> outer scroll -> browser wrapper -> window.
+        let roles = ["AXTextArea", "AXScrollArea", "AXWebArea", "AXScrollArea", "AXUnknown", "AXWindow"]
+        func root(roles: [String], focusedWindow: Int = 5, hidden: Int? = nil, allowsScrollAreaRoot: Bool = true) -> (Int, CGRect)? {
+            WindowStaticText.readingRoot(window: focusedWindow, field: 0, allowsScrollAreaRoot: allowsScrollAreaRoot, mayRead: { true }, parent: {
+                $0 + 1 < roles.count ? $0 + 1 : nil
+            }, attributes: { index in
+                .init(role: roles[index], subrole: nil, identifier: nil, frame: index == 3 ? scroll : window,
+                      hidden: hidden == index)
+            })
+        }
+        XCTAssertEqual(root(roles: roles)?.0, 2)
+        XCTAssertEqual(root(roles: roles)?.1, scroll)
+        XCTAssertNil(root(roles: roles, focusedWindow: 9))
+        XCTAssertNil(root(roles: roles, hidden: 4))
+        XCTAssertNil(root(roles: ["AXTextArea", "AXWebArea", "AXToolbar", "AXWindow"], focusedWindow: 3))
+        XCTAssertEqual(root(roles: ["AXTextArea", "AXScrollArea", "AXGroup", "AXWindow"], focusedWindow: 3)?.0, 1)
+        XCTAssertEqual(root(roles: ["AXTextArea", "AXScrollArea", "AXWindow"], focusedWindow: 2, allowsScrollAreaRoot: false)?.0, 2)
+        XCTAssertEqual(root(roles: ["AXTextArea", "AXGroup", "AXWindow"], focusedWindow: 2)?.0, 2)
+        var visits = 0
+        let fallback = WindowStaticText.readingRoot(window: 5, field: 0, allowsScrollAreaRoot: false, mayRead: { true }, parent: { _ in 1 }, attributes: { _ in
+            visits += 1
+            return .init(role: "AXWebArea", subrole: nil, identifier: nil, frame: window)
+        })
+        XCTAssertEqual(fallback?.0, 5)
+        XCTAssertEqual(visits, 32)
+    }
+
+    func testTextFrameAllowsOnePointOverflowButRejectsClippedAndOffscreenLabels() {
+        let viewport = CGRect(x: 100, y: 100, width: 200, height: 100)
+        let frames = [viewport, CGRect(x: 99, y: 99, width: 60, height: 15),
+                      CGRect(x: 98, y: 100, width: 60, height: 15), CGRect(x: 95, y: 70, width: 4, height: 4)]
+        let labels = WindowStaticText.collect(root: 0, mayRead: { true }, attributes: {
+            .init(role: $0 == 0 ? "AXWebArea" : "AXStaticText", subrole: nil, identifier: nil, frame: frames[$0])
+        }, children: { _, _ in [1, 2, 3] }, value: { index, _ in String(index) })
+        XCTAssertEqual(labels, ["1"])
+    }
+
+    func testChromiumTextRolesRespectVisibilityAndSecureRegionsWithUnsupportedAttributes() throws {
+        var noAttribute = AXError.attributeUnsupported
+        let unsupported = try XCTUnwrap(AXValueCreate(.axError, &noAttribute))
+        let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
+        var point = viewport.origin
+        var size = viewport.size
+        let position = try XCTUnwrap(AXValueCreate(.cgPoint, &point))
+        let dimensions = try XCTUnwrap(AXValueCreate(.cgSize, &size))
+        let roles = ["AXWebArea", "AXHeading", "AXParagraph", "AXStaticText", "AXLink", "AXStaticText",
+                     "AXGroup", "AXGroup", "AXGroup", "AXTextField", "AXGroup"]
+        let strings = [1: ["AXTitle": "Heading", "AXValue": "unused"], 3: ["AXValue": "Text", "AXTitle": "unused"],
+                       4: ["AXValue": "Link"], 5: ["AXValue": "", "AXTitle": "Fallback"]]
+        var read: [Int] = []
+        let sample = WindowStaticText.collect(root: 0, mayRead: { true }, attributes: { index in
+            var values: [AnyObject] = [roles[index] as NSString, unsupported, unsupported, position, dimensions,
+                                       unsupported, unsupported, unsupported]
+            switch index {
+            case 6: values[6] = kCFBooleanTrue
+            case 7: values[7] = kCFBooleanFalse
+            case 8: values[1] = "AXLandmarkNavigation" as NSString
+            case 9: values[1] = kAXSecureTextFieldSubrole as NSString
+            case 10: values[5] = "sidebar" as NSString
+            default: break
+            }
+            return WindowStaticText.attributes(values)
+        }, children: { node, _ in
+            switch node {
+            case 0: return [1, 2, 4, 5, 6, 7, 8, 9, 10]
+            case 2: return [3]
+            default: XCTFail("Entered an excluded subtree"); return []
+            }
+        }, value: { node, role in
+            read.append(node)
+            return WindowStaticText.label(role: role) { strings[node]?[$0] }
+        })
+        XCTAssertEqual(sample, ["Heading", "Text", "Link", "Fallback"])
+        XCTAssertEqual(read, [1, 3, 4, 5])
     }
 
     func testDeveloperFilesRejectSymlinkedDirectoriesAndGitReferences() throws {

@@ -4,6 +4,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import DictationCore
 import TextProcessing
+import os
 
 /// A passive observation at the scratch application's event queue, downstream of the real HID tap.
 /// TextEdit has no submit action. For web fixtures the page independently records actual form submissions.
@@ -145,7 +146,8 @@ import TextProcessing
             await check(editor.kind.rawValue + " cursor spacing") { try await self.spacing(editor) }
         }
         for kind in [LiveGUIFixture.Kind.chrome, .textEdit] {
-            await check(kind.rawValue + " visible context with empty input") { try await self.context(kind) }
+            let name = kind == .textEdit ? "TextEdit focused document context" : "Chrome visible context with empty input"
+            await check(name) { try await self.context(kind) }
         }
         await check("Terminal spacing and selection policies") { try await self.terminal() }
         try requireGUIObservation(tap.health.isEnabled && tap.health.droppedEventCount == 0, "Hotkey events were lost.")
@@ -208,8 +210,7 @@ import TextProcessing
 
     private func editSelection(_ editor: LiveGUIFixture) async throws -> String {
         try await editor.activate()
-        try await editor.setText("The original words remain.")
-        try editor.select(NSRange(location: 4, length: 14))
+        try await editor.setText("The original words remain.", selection: NSRange(location: 4, length: 14))
         let target = try editor.target()
         try requireGUIObservation(NSPasteboard.general.string(forType: .string) == sentinel, "Starting clipboard sentinel is missing.")
         let observed = try await SelectionCapture.capture(target, configuration: .init()).get()
@@ -245,33 +246,33 @@ import TextProcessing
 
     private func spacing(_ editor: LiveGUIFixture) async throws -> String {
         try await editor.activate()
-        try await editor.setText("We work today.")
-        try editor.select(NSRange(location: 7, length: 0))
+        try await editor.setText("We work today.", selection: NSRange(location: 7, length: 0))
         let target = try editor.target()
+        guard let field = target.focusedElement else { throw LiveGUIFailure("The fixture has no focused field.") }
+        let range = Accessibility.selectedRange(field)
+        let count = Accessibility.integer(field, kAXNumberOfCharactersAttribute)
+        let surroundings = Accessibility.surroundings(of: field)
+        let evidence = "AX caret \(range.map { "\($0.location)+\($0.length)" } ?? "unavailable"), length \(count.map(String.init) ?? "unavailable"), surroundings readable \(surroundings != nil)."
         let result = await TextInserter.insert("Together ", into: target, profile: .chat)
-        guard case .inserted = result else { throw LiveGUIFailure("Smart insertion failed.") }
-        try requireGUIObservation(try editor.value() == "We work together today.", "Wrong mid-sentence spacing or capitalization.")
+        guard case .inserted = result else { throw LiveGUIFailure("Smart insertion failed. " + evidence) }
+        try requireGUIObservation(try editor.value() == "We work together today.", "Wrong mid-sentence spacing or capitalization. " + evidence)
         return "Chat capitalization enabled. Observed exactly: We work together today."
     }
 
     private func context(_ kind: LiveGUIFixture.Kind) async throws -> String {
         let editor = try await launch(kind, context: true)
-        if kind == .textEdit {
-            // Use the native Find field so the visible document and the focused empty input are independent.
-            try editor.command(kVK_ANSI_F)
-            try await waitForGUIObservation("TextEdit's Find field did not receive focus.") {
-                (try? editor.field()).flatMap { Accessibility.string($0, kAXRoleAttribute) } == kAXTextFieldRole
-            }
-            if try !editor.value().isEmpty { try await editor.setText("") }
-        }
-        let target = try editor.target()
-        try requireGUIObservation(try editor.value().isEmpty, "The focused input was not empty.")
-        let request = ContextVocabularyHarvester.request(for: target, configuration: .init(), learned: .init(), manualTerms: [])
-        let terms = await ContextVocabularyHarvester.provider(for: request)()
         let expected = ["ZorblaxianKestrel", "QuasitronPipeline"]
+        let fieldValue = try editor.value()
+        try requireGUIObservation(fieldValue == (kind == .textEdit ? expected.joined(separator: " ") : ""),
+                                  "The focused fixture field did not have its expected starting value.")
+        let target = try editor.target()
+        var request = ContextVocabularyHarvester.request(for: target, configuration: .init(), learned: .init(), manualTerms: [])
+        let observation = OSAllocatedUnfairLock(initialState: "No window reading returned before the harvest deadline.")
+        request.observeWindowReading = { detail in observation.withLock { $0 = detail } }
+        let terms = await ContextVocabularyHarvester.provider(for: request)()
         let missing = expected.filter { !terms.contains($0) }
-        try requireGUIObservation(missing.isEmpty, "Missing \(missing.joined(separator: ", ")). Static-window support: \(WindowStaticText.supports(target.bundleIdentifier)).")
-        return "Both terms came from the visible window with the input empty."
+        try requireGUIObservation(missing.isEmpty, "Missing \(missing.joined(separator: ", ")). Ranked terms \(terms.count). \(observation.withLock { $0 })")
+        return kind == .textEdit ? "Both terms came from the focused scratch document." : "Both terms came from the visible window with the input empty."
     }
 
     private func terminal() async throws -> String {

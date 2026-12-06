@@ -30,6 +30,7 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
     let application: NSRunningApplication
     let document: URL?
     let marker: String
+    let webPage: URL?
     var pid: pid_t { application.processIdentifier }
     var isWeb: Bool { kind == .chrome || kind == .electron }
 
@@ -45,6 +46,7 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
         configuration.arguments = ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"]
         var documents: [URL] = []
         var executable: URL?
+        var webPage: URL?
         switch kind {
         case .terminal:
             executable = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
@@ -55,6 +57,7 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
             documents = [document]
         case .chrome, .electron:
             let page = root.appendingPathComponent("verification.html")
+            webPage = page
             try html(marker: marker, context: context).write(to: page, atomically: true, encoding: .utf8)
             configuration.arguments = ["--user-data-dir=" + root.appendingPathComponent("profile").path, "--no-first-run",
                 "--no-default-browser-check", "--disable-search-engine-choice-screen", "--disable-background-networking",
@@ -91,7 +94,7 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
               application.bundleURL?.resolvingSymlinksInPath() == executable.resolvingSymlinksInPath() else {
             throw LiveGUIFailure("Launch did not return a fresh \(kind.rawValue) process.")
         }
-        let fixture = Self(kind: kind, application: application, document: documents.first, marker: marker)
+        let fixture = Self(kind: kind, application: application, document: documents.first, marker: marker, webPage: webPage)
         do {
             try await fixture.activate()
             if fixture.isWeb {
@@ -153,7 +156,7 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
         return value
     }
 
-    func select(_ range: NSRange) throws {
+    private func select(_ range: NSRange) throws {
         let field = try field()
         var requested = CFRange(location: range.location, length: range.length)
         guard let value = AXValueCreate(.cfRange, &requested),
@@ -162,13 +165,31 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
         else { throw LiveGUIFailure("Cannot position the fixture selection.") }
     }
 
-    func setText(_ text: String) async throws {
+    func setText(_ text: String, selection: NSRange? = nil) async throws {
+        let range = selection ?? NSRange(location: text.utf16.count, length: 0)
+        if let webPage {
+            // Reload only the verified scratch page. The new DOM acknowledges the actual selection
+            // in its window title, even on Chromium versions where AX cannot write the range.
+            let generation = UUID().uuidString
+            let seed = WebSelection(text: text, start: range.location, end: NSMaxRange(range), generation: generation)
+            let encoded = try JSONEncoder().encode(seed).base64EncodedString()
+            try Self.html(marker: marker, context: false, encodedSelection: encoded).write(to: webPage, atomically: true, encoding: .utf8)
+            try command(kVK_ANSI_R)
+            let receipt = "|\(generation)|\(range.location)|\(NSMaxRange(range))|"
+            try await waitForGUIObservation("The scratch page did not confirm its DOM value and selection.") {
+                guard let window = try? self.window(), let title = Accessibility.string(window, kAXTitleAttribute),
+                      title.contains(receipt), let field = try? self.field(),
+                      Accessibility.string(field, kAXRoleAttribute) == kAXTextAreaRole else { return false }
+                return Accessibility.string(field, kAXValueAttribute) == text
+            }
+            return
+        }
         let field = try field()
         guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString) == .success else {
             throw LiveGUIFailure("Cannot seed the scratch document.")
         }
         try await waitForGUIObservation("Scratch document did not accept the starting text.") { (try? value()) == text }
-        try select(NSRange(location: text.utf16.count, length: 0))
+        try select(range)
     }
 
     /// Only the stop chord goes through HID. Other fixture setup and undo shortcuts are PID-targeted.
@@ -194,7 +215,14 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
         return try JSONDecoder().decode([Submission].self, from: data)
     }
 
-    private static func html(marker: String, context: Bool) -> String {
+    private struct WebSelection: Encodable {
+        let text: String
+        let start: Int
+        let end: Int
+        let generation: String
+    }
+
+    private static func html(marker: String, context: Bool, encodedSelection: String = "") -> String {
         """
         <!doctype html><meta charset="utf-8"><title>\(marker)|W10=|</title>
         \(context ? "<p>ZorblaxianKestrel QuasitronPipeline</p>" : "")
@@ -202,6 +230,17 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
         <script>
         const field = document.querySelector('textarea'), form = field.form, submissions = [];
         let pasteTime = null;
+        const encodedSelection = '\(encodedSelection)';
+        if (encodedSelection) {
+          window.addEventListener('pageshow', () => {
+            const bytes = Uint8Array.from(atob(encodedSelection), character => character.charCodeAt(0));
+            const seed = JSON.parse(new TextDecoder().decode(bytes));
+            field.value = seed.text;
+            field.focus();
+            field.setSelectionRange(seed.start, seed.end);
+            document.title = '\(marker)|W10=|' + [seed.generation, field.selectionStart, field.selectionEnd, ''].join('|');
+          });
+        }
         field.addEventListener('input', event => {
           if (event.inputType === 'insertFromPaste') pasteTime = performance.now();
         });

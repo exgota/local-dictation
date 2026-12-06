@@ -19,6 +19,9 @@ struct ContextVocabularyRequest: @unchecked Sendable {
     let personalTerms: [String]
     /// Terms the user undid wherever the booster put them.
     let excludedTerms: Set<String>
+    #if MOON_DIAGNOSTICS
+    var observeWindowReading: (@Sendable (String) -> Void)?
+    #endif
 }
 
 /// Gathers the ranked boosting terms for one dictation, at most 25.
@@ -111,6 +114,10 @@ private struct WindowReading {
     var texts: [String] = []
 
     init?(_ request: ContextVocabularyRequest, deadline: TimeInterval) {
+        #if MOON_DIAGNOSTICS
+        var details = "Focus or editor validation failed before reading."
+        defer { request.observeWindowReading?(details) }
+        #endif
         let application = AXUIElementCreateApplication(request.processIdentifier)
         func mayRead() -> Bool {
             monotonicSeconds() < deadline && !IsSecureEventInputEnabled()
@@ -134,13 +141,27 @@ private struct WindowReading {
         if mayRead(), let text = Self.textAroundInsertionPoint(of: element, readsTail: ContextTextWindow.readsTail(bundleIdentifier: request.bundleIdentifier)) {
             texts.append(text)
         }
+        #if MOON_DIAGNOSTICS
+        details = "Focused-field samples \(texts.count - titles.count)."
+        #endif
         // Leave time to confirm focus and rank the sample even if the application has a very large AX tree.
         if mayRead(), WindowStaticText.supports(request.bundleIdentifier) {
-            texts += WindowStaticText.read(window: window, deadline: deadline - 0.1)
+            let sample = WindowStaticText.read(window: window, focusedElement: element,
+                                               allowsScrollAreaRoot: !WindowStaticText.requiresTreeEnablement(request.bundleIdentifier),
+                                               deadline: deadline - 0.1)
+            texts += sample.texts
+            #if MOON_DIAGNOSTICS
+            details = "Root \(sample.rootRole), visited \(sample.visited), static labels \(sample.texts.count)."
+            #endif
         }
         guard mayRead(), let currentWindow = Accessibility.element(application, kAXFocusedWindowAttribute), CFEqual(window, currentWindow),
               mayRead(), let current = Accessibility.element(application, kAXFocusedUIElementAttribute), CFEqual(element, current),
-              mayRead(), Accessibility.isUnprotectedEditor(current), mayRead() else { return nil }
+              mayRead(), Accessibility.isUnprotectedEditor(current), mayRead() else {
+            #if MOON_DIAGNOSTICS
+            details += " Final focus, editor or deadline check failed."
+            #endif
+            return nil
+        }
     }
 
     /// Reads only the window of text the screen tier uses. Where the field cannot return a range of its text, its
