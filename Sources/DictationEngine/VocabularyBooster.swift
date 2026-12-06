@@ -37,6 +37,8 @@ public actor VocabularyBooster {
     public struct PreparedVocabulary: Sendable {
         fileprivate let session: VocabularyBoostingSession
         public let terms: [String]
+        /// Replacements the user undid, never applied again.
+        public let blockList: VocabularyBoostBlockList
     }
 
     public struct RescoreResult: Sendable {
@@ -44,6 +46,29 @@ public actor VocabularyBooster {
         public let tokenTimings: [TokenTiming]
         public let wasModified: Bool
         public let hadCandidates: Bool
+        /// The replacements applied, empty when the window was left as recognized.
+        public let replacements: [VocabularyBoostReplacement]
+
+        init(text: String, tokenTimings: [TokenTiming], wasModified: Bool, hadCandidates: Bool,
+             replacements: [VocabularyBoostReplacement] = []) {
+            self.text = text
+            self.tokenTimings = tokenTimings
+            self.wasModified = wasModified
+            self.hadCandidates = hadCandidates
+            self.replacements = replacements
+        }
+    }
+
+    public enum LoadError: Error { case notInstalled }
+
+    /// Where an installed parakeet-ctc-110m model may sit: beside the speech model, then in FluidAudio's own cache.
+    public static func installedModelDirectory(modelRoot: URL) -> URL? {
+        let folder = CtcModelVariant.ctc110m.repo.folderName
+        let candidates = [
+            modelRoot.appendingPathComponent(folder, isDirectory: true),
+            CtcModels.defaultCacheDirectory(for: .ctc110m),
+        ]
+        return candidates.first { CtcModels.modelsExist(at: $0) }
     }
 
     private let ctcModels: CtcModels
@@ -57,12 +82,14 @@ public actor VocabularyBooster {
         self.configuration = configuration
     }
 
-    /// Loads an already-installed parakeet-ctc-110m model directory from disk without network access.
+    /// Loads an already-installed parakeet-ctc-110m model directory from disk. It never downloads: an incomplete
+    /// directory throws `LoadError.notInstalled`.
     public static func loadLocal(
         from ctcDirectory: URL,
         configuration: Configuration = .gate2Default
     ) async throws -> VocabularyBooster {
-        let models = try await CtcModels.load(from: ctcDirectory, variant: .ctc110m)
+        guard CtcModels.modelsExist(at: ctcDirectory) else { throw LoadError.notInstalled }
+        let models = try await CtcModels.loadDirect(from: ctcDirectory, variant: .ctc110m)
         return VocabularyBooster(
             ctcModels: models,
             configuration: configuration
@@ -71,7 +98,7 @@ public actor VocabularyBooster {
 
     /// Tokenizes up to `maxTerms` terms, deduplicated case-insensitively in order, and builds the rescoring session.
     /// Returns nil when no term is usable or the session cannot be built, so the dictation runs without boosting.
-    public func prepare(terms: [String]) async -> PreparedVocabulary? {
+    public func prepare(terms: [String], blockList: VocabularyBoostBlockList = .init()) async -> PreparedVocabulary? {
         let cappedTerms = ContextVocabularyExtractor.extract(explicitTerms: terms, maxTerms: configuration.maxTerms)
         guard !cappedTerms.isEmpty else { return nil }
         let thresholds = VocabularyBoostingSession.Thresholds(
@@ -86,7 +113,7 @@ public actor VocabularyBooster {
                 config: VocabularyBoostingSession.itnDefaultConfig,
                 thresholds: thresholds
             )
-            return PreparedVocabulary(session: session, terms: cappedTerms)
+            return PreparedVocabulary(session: session, terms: cappedTerms, blockList: blockList)
         } catch {
             return nil
         }
@@ -120,20 +147,23 @@ public actor VocabularyBooster {
         }
 
         // Apply meaning-safety filter: reject the entire rescore if any applied swap violates
-        // digit/number preservation or negation polarity safety.
+        // digit/number preservation or negation polarity safety, or repeats a swap the user undid.
         let applied = output.replacements.filter(\.shouldReplace)
         guard !applied.isEmpty else {
             return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
         }
+        var replacements: [VocabularyBoostReplacement] = []
         for replacement in applied {
             guard let replacementWord = replacement.replacementWord,
                   VocabularyEditSafetyGuard.isSafeReplacement(
                     original: replacement.originalWord,
                     replacement: replacementWord
-                  )
+                  ),
+                  vocabulary.blockList.permits(original: replacement.originalWord, term: replacementWord)
             else {
                 return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
             }
+            replacements.append(VocabularyBoostReplacement(original: replacement.originalWord, term: replacementWord))
         }
 
         let projectedTimings = Self.projectWordTimings(
@@ -144,7 +174,8 @@ public actor VocabularyBooster {
             text: output.text,
             tokenTimings: projectedTimings ?? tokenTimings,
             wasModified: true,
-            hadCandidates: true
+            hadCandidates: true,
+            replacements: replacements
         )
     }
 

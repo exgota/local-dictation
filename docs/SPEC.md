@@ -247,7 +247,19 @@ noneditable replacements are refused before each attempt. Parent recreation, lay
 still cause conservative fallback. Replacement during an unconfirmed Accessibility attempt cannot prove non-delivery
 from the stale object's unchanged value, so it stops as uncertain without a paste retry. The parked moon offers recovery without displaying transcript text.
 
+Before inserting, `TextInserter` reads up to two characters on each side of the selection (`AXStringForRange`, 50 ms
+timeout) and `CursorInsertionFormatter` fits the text to them: a space after a word or closing punctuation, no space
+after an opening bracket, slash or `@`, no doubled spaces, a trailing space before a following word, and no dictated
+period before a period or comma already in the field. Profiles that capitalize lowercase an ordinary first word in the
+middle of a sentence and capitalize one after a sentence end; names, acronyms and "I" keep their capitals. The
+`.terminal` profile is never changed, and neither is a field whose selection lies outside its reported length, as a
+stale Chromium caret does.
+
 ## Text processing
+
+Voice snippets (`VoiceSnippetExpander`, stored as `voiceSnippets` in `settings.json`) run after the steps below: a
+trigger matches whole words, ignoring case and punctuation, as the whole dictation (replaced by the saved text exactly)
+or as a run of words inside it. Repair edits the text before expansion, so saved text never reaches a repair model.
 
 Each step is optional and runs in this order:
 
@@ -398,8 +410,34 @@ wrote, is never overwritten: nothing is learned or applied until it reads again.
   some of the time. An applied entry is never withdrawn this way, and neither is the pair corrected in the same edit.
 - A proposal that is not confirmed within 30 days is dropped. The file holds at most 500 entries; proposals are dropped
   first, oldest first, and applied entries never.
-- `LearnedCorrections.boostingTerms` lists the applied spellings, most observed first, for a recognizer that accepts
-  vocabulary hints. Nothing consumes it yet.
+- `LearnedCorrections.boostingTerms(preferringApplication:)` lists the applied spellings, those learned in the target
+  application first, then most observed first. The context vocabulary uses it as part of Tier 3.
+- An edit that removes a word the acoustic booster inserted records a `(term, original)` pair in `blockedBoosts` in the
+  same file. The booster rejects any later window whose rescoring would make that replacement again.
+
+### Context vocabulary
+
+When `parakeet-ctc-110m` is installed (beside the speech model or in FluidAudio's cache), `ModelController` loads
+`VocabularyBooster` from disk; it never downloads it. Each dictation then boosts at most 25 terms, chosen by
+`ContextVocabularyRanker` from three tiers gathered by `ContextVocabularyHarvester` on a global queue when recording
+starts:
+
+1. Screen: the focused window's title and about 800 characters before and 200 after the insertion point. Ghostty
+   reports its whole buffer as visible, so its tail is read instead. `ContextVocabularyExtractor.screenTerms` keeps
+   identifiers, acronyms and names, and drops capitalized dictionary words unless they are capitalized mid-sentence
+   at least twice.
+2. Developer, in code editors and terminals only: the repository resolved from `AXDocument`, paths in the window title
+   (including `…/` and `‥/` elisions) and the working directories of the application's descendant processes, read in
+   process with `sysctl` and `proc_pidinfo`. No process is started and no Apple event is sent. Desktop, Documents,
+   Downloads, Library (and so iCloud Drive) and `/Volumes` are never examined. Two distinct repositories make the tier
+   empty. Terms come from the repository name, the branch in `.git/HEAD`, and the 12 most recently modified file names.
+3. Personal: learned spellings, then `vocabulary.json` spellings, when corrections are on.
+
+Terms in two tiers go first, then 12 screen, 6 developer and 5 personal slots; unused developer slots go to the screen,
+and other free slots to the remaining terms in turn. Each Accessibility element answers within 50 ms, the harvest stops
+adding work after 400 ms, and `StreamingTranscription` waits for it at most 150 ms once recording has stopped. Screen and
+developer tiers are off for Secure Event Input, password fields, password managers, "Do not insert" apps and apps
+excluded from repair. Harvested terms are never logged, written to disk or added to a repair request.
 
 Learned corrections are applied in the deterministic vocabulary step only. They are not added to the repair glossary,
 so cloud repair never receives the list.

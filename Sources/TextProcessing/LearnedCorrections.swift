@@ -64,7 +64,23 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
         }
     }
 
+    /// A vocabulary term the acoustic booster put in place of a recognized word, and the user changed back. The booster
+    /// never makes that replacement again.
+    public struct BlockedBoost: Codable, Equatable, Hashable, Sendable {
+        public var term: String
+        public var original: String
+        public var blocked: Date
+
+        public init(term: String, original: String, blocked: Date = Date()) {
+            self.term = term
+            self.original = original
+            self.blocked = blocked
+        }
+    }
+
     public static let currentVersion = 1
+    /// The most blocked replacements kept, newest first.
+    public static let blockedBoostCapacity = 200
     /// The most entries kept. Proposals are dropped first, oldest first. Applied entries are never dropped.
     public static let capacity = 500
     /// A proposal that is not confirmed within this time is dropped.
@@ -72,10 +88,13 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
 
     public var version: Int
     public var corrections: [Entry]
+    /// Replacements by the acoustic booster that the user undid. Files written before this list existed read as empty.
+    public var blockedBoosts: [BlockedBoost]
 
-    public init(corrections: [Entry] = []) {
+    public init(corrections: [Entry] = [], blockedBoosts: [BlockedBoost] = []) {
         version = Self.currentVersion
         self.corrections = corrections
+        self.blockedBoosts = blockedBoosts
     }
 
     /// A file written by a later version is refused rather than misread.
@@ -86,6 +105,7 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .version, in: container, debugDescription: "written by a later version")
         }
         corrections = try container.decode([Entry].self, forKey: .corrections)
+        blockedBoosts = try container.decodeIfPresent([BlockedBoost].self, forKey: .blockedBoosts) ?? []
     }
 
     public static func load(from url: URL) throws -> LearnedCorrections {
@@ -171,6 +191,36 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
         return summary
     }
 
+    /// Blocks each boosted replacement the edit undid: the user removed the term the booster inserted, whether they
+    /// typed the recognized word back, typed something else or deleted it. Returns how many were newly blocked.
+    @discardableResult public mutating func recordBoostReversals(
+        _ findings: [CorrectionFinding], boosted: [BlockedBoost], at date: Date = Date()
+    ) -> Int {
+        guard !boosted.isEmpty, !findings.isEmpty else { return 0 }
+        let date = Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.rounded(.down))
+        var added = 0
+        for finding in findings {
+            let removed = " " + finding.substitution.removed.map(Self.wordKey).joined(separator: " ") + " "
+            let inserted = " " + finding.substitution.inserted.map(Self.wordKey).joined(separator: " ") + " "
+            for boost in boosted {
+                let term = " " + Self.wordKey(boost.term) + " "
+                guard term.count > 2, removed.contains(term), !inserted.contains(term),
+                      !blockedBoosts.contains(where: { Self.key($0.term) == Self.key(boost.term) && Self.key($0.original) == Self.key(boost.original) })
+                else { continue }
+                blockedBoosts.insert(BlockedBoost(term: boost.term, original: boost.original, blocked: date), at: 0)
+                added += 1
+            }
+        }
+        if blockedBoosts.count > Self.blockedBoostCapacity { blockedBoosts.removeLast(blockedBoosts.count - Self.blockedBoostCapacity) }
+        return added
+    }
+
+    /// Lowercase words without edge punctuation, as the booster compares them.
+    private static func wordKey(_ phrase: String) -> String {
+        phrase.lowercased().split(whereSeparator: \.isWhitespace)
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     public mutating func remove(_ identifiers: Set<String>) {
         corrections.removeAll { identifiers.contains($0.id) }
     }
@@ -226,10 +276,22 @@ public struct LearnedCorrections: Codable, Equatable, Sendable {
 
     /// The spellings of the applied entries, most often observed first, without repeats. A recognizer that accepts
     /// vocabulary hints can be biased toward these terms.
-    public var boostingTerms: [String] {
+    public var boostingTerms: [String] { boostingTerms(preferringApplication: nil) }
+
+    /// The spellings of the applied entries for one dictation: those learned in `bundleIdentifier` first, then the rest,
+    /// each group most often observed first, without repeats.
+    public func boostingTerms(preferringApplication bundleIdentifier: String?) -> [String] {
         var seen = Set<String>()
+        let isSameApplication: (Entry) -> Bool = { entry in
+            guard let bundleIdentifier, let entryIdentifier = entry.applicationBundleIdentifier else { return false }
+            return entryIdentifier.caseInsensitiveCompare(bundleIdentifier) == .orderedSame
+        }
         return corrections.filter(\.isActive)
-            .sorted { ($0.observations, $0.lastObserved) > ($1.observations, $1.lastObserved) }
+            .sorted { left, right in
+                let leftSame = isSameApplication(left), rightSame = isSameApplication(right)
+                if leftSame != rightSame { return leftSame }
+                return (left.observations, left.lastObserved) > (right.observations, right.lastObserved)
+            }
             .compactMap { seen.insert(Self.key($0.canonical)).inserted ? $0.canonical : nil }
     }
 

@@ -24,6 +24,15 @@
 - A speech model that fails to load now says “Couldn’t load” instead of “Download failed”.
 - App rules and Excluded apps end in an Add App… row, and each app has its own remove button, replacing the
   plus and minus buttons under the list.
+- Voice snippets: say a phrase such as “my calendly” and Local Dictation inserts the text you saved for it. Edit them
+  in Settings → Text. A snippet's saved text is never sent to a repair model.
+- Dictated text now fits the text around the cursor: one space between words, no doubled spaces, no stray capital in
+  the middle of a sentence, and no doubled period before existing punctuation. Terminals are left exactly as before.
+- When the parakeet-ctc-110m model is already installed, dictation boosts up to 25 terms chosen for each dictation:
+  names read from the focused window, identifiers from the developer repository it belongs to, and your own learned
+  and manual vocabulary. The terms stay in memory for that dictation only. Without the model, nothing changes and
+  nothing is downloaded.
+- Changing a boosted word back where it was typed stops the booster from making that replacement again.
 
 ## 1.2 (December 3, 2026)
 

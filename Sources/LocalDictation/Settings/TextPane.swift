@@ -43,6 +43,7 @@ struct TextPane: View {
     @ObservedObject var settings: DictationSettings
     @State private var showsCorrections = false
     @State private var showsLearnedCorrections = false
+    @State private var showsVoiceSnippets = false
 
     var body: some View {
         Form {
@@ -64,11 +65,29 @@ struct TextPane: View {
             }
             SettingsGroupSeparator()
             Section {
+                LabeledContent("Voice snippets:") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            Text(Self.snippetSummary(settings.configuration.voiceSnippets.count))
+                            Button("Edit…") { showsVoiceSnippets = true }.accessibilityLabel("Edit voice snippets")
+                        }
+                        Text("Say a phrase such as “my calendly” to insert the link saved for it.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            SettingsGroupSeparator()
+            Section {
                 ApplicationList(settings: settings, exclusions: false)
             }
         }
         .sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
         .sheet(isPresented: $showsLearnedCorrections) { LearnedCorrectionsSheet(settings: settings) }
+        .sheet(isPresented: $showsVoiceSnippets) { VoiceSnippetsSheet(settings: settings) }
+    }
+
+    static func snippetSummary(_ count: Int) -> String {
+        count == 0 ? "None" : count == 1 ? "1 snippet" : "\(count) snippets"
     }
 }
 

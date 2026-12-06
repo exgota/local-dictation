@@ -26,6 +26,8 @@ import TextProcessing
     struct Source: Equatable {
         var applicationName: String?
         var bundleIdentifier: String?
+        /// Words the acoustic booster replaced in the inserted text. An edit that removes one blocks it.
+        var boostedReplacements: [VocabularyBoostReplacement] = []
     }
 
     private struct Session {
@@ -181,12 +183,16 @@ extension CorrectionObserver {
     /// Follows the field for corrections to the text just inserted into `target`. Learning must be turned on, and the
     /// target must pass the protections that text repair observes: no password field, no Secure Event Input, no
     /// password manager, no "Do not insert" profile and no excluded application.
-    func follow(_ text: String, in target: InsertionTarget, configuration: DictationConfiguration) {
+    func follow(
+        _ text: String, in target: InsertionTarget, configuration: DictationConfiguration,
+        boostedReplacements: [VocabularyBoostReplacement] = []
+    ) {
         guard configuration.correctionLearning.isEnabled, configuration.vocabularyCorrectionsEnabled,
               TranscriptRepairPermission.context(for: target, configuration: configuration).permitsRepair,
               let field = AccessibilityCorrectionField(target: target) else { return }
         begin(insertedText: text, field: field.field,
-              source: .init(applicationName: target.applicationName, bundleIdentifier: target.bundleIdentifier))
+              source: .init(applicationName: target.applicationName, bundleIdentifier: target.bundleIdentifier,
+                            boostedReplacements: boostedReplacements))
     }
 
     /// A key went down and reached the focused application. Return and Enter may send the text.

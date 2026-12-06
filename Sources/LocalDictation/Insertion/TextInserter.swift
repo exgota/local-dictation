@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import DictationCore
+import TextProcessing
 
 @MainActor struct InsertionTargetAccessibility {
     var frontmostProcessIdentifier: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
@@ -228,6 +229,35 @@ enum Accessibility {
         return range
     }
 
+    /// Up to two characters on each side of the selection, for `CursorInsertionFormatter`. Nil when the field does not
+    /// expose its selection and length, or reports a selection outside its text, as web views with a stale caret do.
+    /// The element answers within 50 ms or the read is abandoned.
+    static func surroundings(of element: AXUIElement) -> CursorInsertionFormatter.Surroundings? {
+        AXUIElementSetMessagingTimeout(element, 0.05)
+        defer { AXUIElementSetMessagingTimeout(element, 0) }
+        guard let selection = selectedRange(element), selection.location >= 0, selection.length >= 0,
+              let characterCount = integer(element, kAXNumberOfCharactersAttribute),
+              selection.location + selection.length <= characterCount else { return nil }
+        let beforeStart = max(0, selection.location - 2)
+        let afterStart = selection.location + selection.length
+        let afterLength = min(2, characterCount - afterStart)
+        guard let before = string(element, forRange: CFRange(location: beforeStart, length: selection.location - beforeStart)),
+              let after = string(element, forRange: CFRange(location: afterStart, length: afterLength)) else { return nil }
+        return .init(before: before, after: after, beginsField: selection.location == 0)
+    }
+
+    /// The text in `range`, in UTF-16 units. An empty range reads as an empty string without asking the application.
+    static func string(_ element: AXUIElement, forRange range: CFRange) -> String? {
+        guard range.length > 0 else { return range.length == 0 ? "" : nil }
+        var range = range
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &value) == .success
+        else { return nil }
+        return value as? String
+    }
+
     static func isSettable(_ element: AXUIElement, _ attribute: String) -> Bool {
         var settable: DarwinBoolean = false
         return AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success && settable.boolValue
@@ -249,11 +279,13 @@ enum Accessibility {
         self.clipboardChangeCount = clipboardChangeCount
     }
 
-    /// Probes the target's focused element, then inserts `text`. Text is never sent to a different element.
+    /// Probes the target's focused element, then inserts `text`, fitted to the characters around the insertion point
+    /// by `CursorInsertionFormatter`. Text is never sent to a different element. `profile` defaults to the built-in
+    /// profile of the target's application. `onFormatted` receives the text as it is sent, before it lands.
     /// `onLanded` runs after Accessibility confirms arrival, or on the first clipboard read before the clipboard is restored.
     static func insert(
-        _ text: String, into target: InsertionTarget, clipboardChangeCount: Int? = nil,
-        onLanded: @escaping @MainActor () -> Void = {}
+        _ text: String, into target: InsertionTarget, profile: TranscriptProfile? = nil, clipboardChangeCount: Int? = nil,
+        onLanded: @escaping @MainActor () -> Void = {}, onFormatted: @MainActor (String) -> Void = { _ in }
     ) async -> InjectionOutcome {
         let clipboardChangeCount = clipboardChangeCount ?? NSPasteboard.general.changeCount
         guard !Task.isCancelled else { return .cancelled }
@@ -271,7 +303,12 @@ enum Accessibility {
             for: description,
             applicationIgnoresAccessibilityInsertion: applicationsIgnoringAccessibilityInsertion.contains(target.applicationKey))
         let inserter = TextInserter(target: target, element: element, clipboardChangeCount: clipboardChangeCount, onLanded: onLanded)
-        return await InjectionChain.run(prefixedForInsertionPoint(text, in: element), decision: decision, injector: inserter)
+        let profile = profile ?? ProfileResolver().profile(forBundleIdentifier: target.bundleIdentifier)
+        let formatted = CursorInsertionFormatter.format(
+            text, surroundings: profile == .terminal ? nil : Accessibility.surroundings(of: element), profile: profile,
+            adjustsCapitalization: profile.defaultOptions().capitalizeFirst, isOrdinaryWord: WordLexicon.system.isOrdinaryWord)
+        onFormatted(formatted)
+        return await InjectionChain.run(formatted, decision: decision, injector: inserter)
     }
 
     /// Applications whose fields accepted an Accessibility insertion and read back unchanged during this session.
@@ -406,23 +443,6 @@ enum Accessibility {
         if alreadyCopied { return true }
         pasteboard.clearContents()
         return pasteboard.setString(text, forType: .string)
-    }
-
-    /// Adds a separating space when the text starts with a character that is neither whitespace nor punctuation and the
-    /// insertion point directly follows a non-space character, so consecutive dictations do not run together. Applies
-    /// only where Accessibility exposes the text and selection.
-    private static func prefixedForInsertionPoint(_ text: String, in element: AXUIElement) -> String {
-        guard let first = text.first, !first.isWhitespace, !first.isPunctuation,
-            let range = Accessibility.selectedRange(element), range.location > 0
-        else { return text }
-        var previous = CFRange(location: range.location - 1, length: 1)
-        guard let parameter = AXValueCreate(.cfRange, &previous) else { return text }
-        var characterValue: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(
-                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &characterValue) == .success,
-            let character = (characterValue as? String)?.last
-        else { return text }
-        return character.isWhitespace ? text : " " + text
     }
 }
 

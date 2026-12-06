@@ -1,3 +1,4 @@
+import DictationCore
 import DictationEngine
 import Foundation
 
@@ -22,6 +23,10 @@ import Foundation
     let store = ModelStore(rootDirectory: ModelStore.defaultRootDirectory)
     private var transcriber: SpeechTranscriber?
     private var voiceActivity: VoiceActivityDetector?
+    /// Acoustic vocabulary boosting, present only when the parakeet-ctc-110m model is already on disk. It is never
+    /// downloaded from here; without it dictation runs unboosted.
+    private(set) var vocabularyBooster: VocabularyBooster?
+    private var boosterLoad: Task<Void, Never>?
     private var installation: Task<Void, Never>?
     private var computeTarget: EncoderComputeTarget
 
@@ -92,6 +97,7 @@ import Foundation
                 guard self.transcriber === transcriber else { return }
                 self.voiceActivity = voiceActivity
                 state = .ready
+                loadVocabularyBoosterIfInstalled()
                 let store = self.store
                 Task.detached(priority: .utility) {
                     do {
@@ -107,10 +113,35 @@ import Foundation
         }
     }
 
-    /// A transcription that runs while recording. Nil until the model is ready.
-    func makeStreamingTranscription(onActivity: @escaping @Sendable (StreamingTranscription.Activity) -> Void) -> StreamingTranscription? {
+    /// Loads the booster once, when its model is installed. A missing model is not an error.
+    private func loadVocabularyBoosterIfInstalled() {
+        guard vocabularyBooster == nil, boosterLoad == nil else { return }
+        guard let directory = VocabularyBooster.installedModelDirectory(modelRoot: store.rootDirectory) else {
+            dictationLog.notice("vocabulary boosting off: parakeet-ctc-110m is not installed")
+            return
+        }
+        boosterLoad = Task {
+            do {
+                vocabularyBooster = try await VocabularyBooster.loadLocal(from: directory)
+                dictationLog.notice("vocabulary boosting ready")
+            } catch {
+                dictationLog.notice("vocabulary boosting off: \(error.localizedDescription)")
+            }
+            boosterLoad = nil
+        }
+    }
+
+    /// A transcription that runs while recording. Nil until the model is ready. The vocabulary provider and block list
+    /// are used only when the booster is loaded; the provider is not even started otherwise.
+    func makeStreamingTranscription(
+        vocabularyTermProvider: (@Sendable () async -> [String])? = nil, vocabularyBlockList: VocabularyBoostBlockList = .init(),
+        onActivity: @escaping @Sendable (StreamingTranscription.Activity) -> Void
+    ) -> StreamingTranscription? {
         guard state == .ready, let transcriber, let voiceActivity else { return nil }
-        return StreamingTranscription(transcriber: transcriber, voiceActivity: voiceActivity, onActivity: onActivity)
+        return StreamingTranscription(
+            transcriber: transcriber, voiceActivity: voiceActivity, vocabularyBooster: vocabularyBooster,
+            vocabularyTermProvider: vocabularyBooster == nil ? nil : vocabularyTermProvider,
+            vocabularyBlockList: vocabularyBlockList, onActivity: onActivity)
     }
 }
 

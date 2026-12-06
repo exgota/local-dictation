@@ -52,7 +52,7 @@ public enum ContextVocabularyExtractor {
     /// The cap that won on the 772-clip held-out Gate 2 set.
     public static let defaultMaxTerms = 25
 
-    private static let commonWords: Set<String> = [
+    static let commonWords: Set<String> = [
         "a", "about", "above", "account", "action", "actions", "active", "add", "address", "admin",
         "after", "all", "allow", "also", "always", "am", "an", "and", "any", "app", "application",
         "apply", "apps", "archive", "are", "area", "as", "ask", "at", "auto", "back", "bar", "base",
@@ -192,7 +192,7 @@ public enum ContextVocabularyExtractor {
         return tokens.filter { !$0.isEmpty }
     }
 
-    private static func trimEdgePunctuation(_ token: String) -> String {
+    static func trimEdgePunctuation(_ token: String) -> String {
         var result = token
         while let first = result.first, first == "." || first == "-" || first == "_" {
             result.removeFirst()
@@ -203,7 +203,7 @@ public enum ContextVocabularyExtractor {
         return result
     }
 
-    private static func signalScore(for token: String) -> Int? {
+    static func signalScore(for token: String) -> Int? {
         guard token.count >= 2, token.count <= 48 else { return nil }
         guard token.contains(where: \.isLetter) else { return nil }
         // Ignore pure URLs/paths with too many slashes or hex hashes.
@@ -224,7 +224,7 @@ public enum ContextVocabularyExtractor {
         return nil
     }
 
-    private static func hasCamelOrPascalCase(_ token: String) -> Bool {
+    static func hasCamelOrPascalCase(_ token: String) -> Bool {
         let chars = Array(token)
         guard chars.count >= 3 else { return false }
         var seenLower = false
@@ -235,7 +235,7 @@ public enum ContextVocabularyExtractor {
         return false
     }
 
-    private static func prefers(_ candidate: String, over existing: String) -> Bool {
+    static func prefers(_ candidate: String, over existing: String) -> Bool {
         let candidateUpper = candidate.filter(\.isUppercase).count
         let existingUpper = existing.filter(\.isUppercase).count
         return candidateUpper > existingUpper

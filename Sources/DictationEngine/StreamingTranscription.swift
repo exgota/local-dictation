@@ -36,6 +36,20 @@ public struct StreamingTranscriptionResult: Sendable {
     /// Model time of the chunks that finished transcribing after the recording ended. This is the model's share of the
     /// wait after the user stops.
     public let processingSecondsAfterEnd: Double
+    /// Words the vocabulary booster replaced, so an edit that undoes one can block it for later dictations.
+    public let boostedReplacements: [VocabularyBoostReplacement]
+
+    public init(
+        text: String, audioSeconds: Double, transcribedSeconds: Double, chunkCount: Int, processingSecondsAfterEnd: Double,
+        boostedReplacements: [VocabularyBoostReplacement] = []
+    ) {
+        self.text = text
+        self.audioSeconds = audioSeconds
+        self.transcribedSeconds = transcribedSeconds
+        self.chunkCount = chunkCount
+        self.processingSecondsAfterEnd = processingSecondsAfterEnd
+        self.boostedReplacements = boostedReplacements
+    }
 }
 
 /// Transcribes while recording using overlapping model windows. The capture stream retains every sample until the
@@ -54,13 +68,18 @@ public final class StreamingTranscription: Sendable {
     ///   - vocabularyTerms: Terms known when the dictation starts, such as the user's own vocabulary. They rank first.
     ///   - vocabularyTermProvider: Terms gathered while the user speaks, such as context read from the screen. It starts
     ///     with the dictation, off the main thread, and is awaited right before the first window is rescored, so a slow
-    ///     provider delays only that window. The combined list is tokenized once and reused for every window.
+    ///     provider delays only that window. The combined list is tokenized once and reused for every window. Once the
+    ///     recording has ended the provider gets at most `providerDeadlineAfterEnd`, and while it records at most
+    ///     `providerDeadlineWhileRecording`; a provider that misses its deadline is ignored, so a slow application never
+    ///     holds back the transcript.
+    ///   - vocabularyBlockList: Replacements the user undid, which the booster never applies again.
     public init(
         transcriber: SpeechTranscriber,
         voiceActivity: VoiceActivityDetector,
         vocabularyBooster: VocabularyBooster? = nil,
         vocabularyTerms: [String] = [],
         vocabularyTermProvider: (@Sendable () async -> [String])? = nil,
+        vocabularyBlockList: VocabularyBoostBlockList = .init(),
         onActivity: @escaping @Sendable (Activity) -> Void = { _ in }
     ) {
         let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
@@ -74,6 +93,7 @@ public final class StreamingTranscription: Sendable {
                 vocabularyBooster: vocabularyBooster,
                 vocabularyTerms: vocabularyTerms,
                 vocabularyTermProvider: vocabularyTermProvider,
+                vocabularyBlockList: vocabularyBlockList,
                 ended: ended,
                 onActivity: onActivity
             )
@@ -103,6 +123,7 @@ public final class StreamingTranscription: Sendable {
         vocabularyBooster: VocabularyBooster?,
         vocabularyTerms: [String],
         vocabularyTermProvider: (@Sendable () async -> [String])?,
+        vocabularyBlockList: VocabularyBoostBlockList,
         ended: OSAllocatedUnfairLock<TimeInterval?>,
         onActivity: @Sendable (Activity) -> Void
     ) async throws -> StreamingTranscriptionResult {
@@ -120,6 +141,7 @@ public final class StreamingTranscription: Sendable {
         var transcribedSamples = 0
         var chunkCount = 0
         var processingAfterEnd = 0.0
+        var boostedReplacements: [VocabularyBoostReplacement] = []
         let warmUp = Task { try? await transcriber.warmUpIfIdle() }
         defer { warmUp.cancel() }
         let providedTerms = vocabularyBooster == nil ? nil : vocabularyTermProvider.map { provider in Task { await provider() } }
@@ -131,8 +153,13 @@ public final class StreamingTranscription: Sendable {
         func vocabulary(for booster: VocabularyBooster) async -> VocabularyBooster.PreparedVocabulary? {
             if !hasPreparedVocabulary {
                 hasPreparedVocabulary = true
-                let terms = vocabularyTerms + (await providedTerms?.value ?? [])
-                preparedVocabulary = terms.isEmpty ? nil : await booster.prepare(terms: terms)
+                var provided: [String] = []
+                if let providedTerms {
+                    let deadline = ended.withLock({ $0 }) == nil ? providerDeadlineWhileRecording : providerDeadlineAfterEnd
+                    provided = await Self.value(of: providedTerms, within: deadline) ?? []
+                }
+                let terms = vocabularyTerms + provided
+                preparedVocabulary = terms.isEmpty ? nil : await booster.prepare(terms: terms, blockList: vocabularyBlockList)
             }
             return preparedVocabulary
         }
@@ -176,6 +203,7 @@ public final class StreamingTranscription: Sendable {
                 if rescored.wasModified {
                     windowText = rescored.text
                     windowTokenTimings = rescored.tokenTimings
+                    boostedReplacements.append(contentsOf: rescored.replacements)
                 }
             }
             let offset = Double(start - SpeechTranscriber.leadingSilenceSamples) / Double(sampleRate)
@@ -245,6 +273,31 @@ public final class StreamingTranscription: Sendable {
         return StreamingTranscriptionResult(
             text: completedTexts.joined(separator: " "), audioSeconds: Double(totalSamples) / Double(sampleRate),
             transcribedSeconds: Double(transcribedSamples) / Double(sampleRate), chunkCount: chunkCount,
-            processingSecondsAfterEnd: processingAfterEnd)
+            processingSecondsAfterEnd: processingAfterEnd, boostedReplacements: boostedReplacements)
+    }
+
+    /// The longest wait for the vocabulary provider once the user has stopped recording.
+    public static let providerDeadlineAfterEnd: TimeInterval = 0.15
+    /// The longest wait for the vocabulary provider while the recording continues.
+    public static let providerDeadlineWhileRecording: TimeInterval = 1
+
+    /// The task's value, or nil when it does not finish within `seconds`. The wait ends at the deadline even though the
+    /// task keeps running; the caller cancels it.
+    static func value<Value: Sendable>(of task: Task<Value, Never>, within seconds: TimeInterval) async -> Value? {
+        let race = OSAllocatedUnfairLock<CheckedContinuation<Value?, Never>?>(initialState: nil)
+        return await withCheckedContinuation { continuation in
+            race.withLock { $0 = continuation }
+            func resume(_ value: Value?) {
+                race.withLock { pending in
+                    pending?.resume(returning: value)
+                    pending = nil
+                }
+            }
+            Task { resume(await task.value) }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                resume(nil)
+            }
+        }
     }
 }

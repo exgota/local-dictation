@@ -41,7 +41,7 @@ import os
     private lazy var correctionObserver = CorrectionObserver { [weak self] conclusion, source in
         self?.pipeline.learnCorrections(
             from: conclusion.edit, keptPassage: conclusion.keptPassage, applicationName: source.applicationName,
-            bundleIdentifier: source.bundleIdentifier)
+            bundleIdentifier: source.bundleIdentifier, boostedReplacements: source.boostedReplacements)
     }
 
     /// The dictation being recorded.
@@ -306,7 +306,7 @@ import os
         let maximumDuration = TimeInterval(settings.configuration.maximumRecordingMinutes * 60)
         let streaming = RecordingTranscription(
             maximumSamples: Int(maximumDuration) * SpeechAudioFormat.sampleRate,
-            stream: makeStream(recording: identifier),
+            stream: makeStream(recording: identifier, target: target),
             onLimit: { [weak self] in
                 Task { @MainActor in
                     guard self?.recording?.identifier == identifier else { return }
@@ -447,7 +447,7 @@ import os
             }
             await self.deliver(result.text, prepared: prepared, finalText: finalText, audioSeconds: result.audioSeconds,
                                target: target, delivery: identifier, recovery: recovery,
-                               clipboardChangeCount: clipboardChangeCount)
+                               clipboardChangeCount: clipboardChangeCount, boostedReplacements: result.boostedReplacements)
         }
         deliveries[identifier] = Delivery(appearance: headsUpDisplay.stoppedAppearance, task: task, streaming: streaming,
                                           lifecycle: lifecycle, target: target, clipboardChangeCount: clipboardChangeCount)
@@ -459,8 +459,24 @@ import os
         updateHeadsUpDisplay()
     }
 
-    private func makeStream(recording identifier: UUID) -> StreamingTranscription? {
-        model.makeStreamingTranscription(onActivity: { [weak self] activity in
+    /// A transcription for one recording. When the vocabulary booster is loaded, the boosting terms for `target` are
+    /// harvested off the main thread while the user speaks; without a target only the user's own vocabulary is offered.
+    private func makeStream(recording identifier: UUID, target: InsertionTarget?) -> StreamingTranscription? {
+        var provider: (@Sendable () async -> [String])?
+        var blockList = VocabularyBoostBlockList()
+        if model.vocabularyBooster != nil {
+            let configuration = settings.configuration
+            let learned = configuration.vocabularyCorrectionsEnabled ? settings.learnedCorrections.corrections : LearnedCorrections()
+            if configuration.vocabularyCorrectionsEnabled { settings.learnedCorrections.refresh() }
+            let manual = configuration.vocabularyCorrectionsEnabled ? pipeline.vocabulary.corrections.map(\.canonical) : []
+            let request = ContextVocabularyHarvester.request(
+                for: target, configuration: configuration, learned: learned, manualTerms: manual)
+            provider = ContextVocabularyHarvester.provider(for: request)
+            blockList = VocabularyBoostBlockList(settings.learnedCorrections.corrections.blockedBoosts.map {
+                VocabularyBoostReplacement(original: $0.original, term: $0.term)
+            })
+        }
+        return model.makeStreamingTranscription(vocabularyTermProvider: provider, vocabularyBlockList: blockList, onActivity: { [weak self] activity in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.speechActivityChanged(activity, recording: identifier) }
             }
@@ -471,7 +487,7 @@ import os
         var pending = deliveries.map { ($0.key, $0.value.streaming) }
         if let recording { pending.append((recording.identifier, recording.streaming)) }
         for (identifier, transcription) in pending where transcription.needsModel {
-            if model.isReady, let stream = makeStream(recording: identifier) { transcription.modelReady(stream) }
+            if model.isReady, let stream = makeStream(recording: identifier, target: nil) { transcription.modelReady(stream) }
             else if case .failed = model.state { transcription.modelUnavailable() }
         }
         if recording == nil { updateHeadsUpDisplay() }
@@ -531,7 +547,8 @@ import os
     /// checks that the delivery was not cancelled, so a cancelled dictation never inserts.
     private func deliver(_ rawText: String, prepared: TranscriptPipeline.Prepared, finalText text: String,
                          audioSeconds: Double, target: InsertionTarget?, delivery: UUID,
-                         recovery: DictationMiss? = nil, clipboardChangeCount: Int) async {
+                         recovery: DictationMiss? = nil, clipboardChangeCount: Int,
+                         boostedReplacements: [VocabularyBoostReplacement] = []) async {
         guard !rawText.isEmpty else {
             finishDelivery(delivery, outcome: .refused("No speech was recognized."))
             return
@@ -574,13 +591,17 @@ import os
             return
         }
         correctionObserver.concludeBeforeInsertion()
-        let outcome = await TextInserter.insert(text, into: target, clipboardChangeCount: clipboardChangeCount, onLanded: { [weak self] in self?.deliveryLanded(delivery) })
+        var insertedText = text
+        let outcome = await TextInserter.insert(
+            text, into: target, profile: prepared.profile, clipboardChangeCount: clipboardChangeCount,
+            onLanded: { [weak self] in self?.deliveryLanded(delivery) }, onFormatted: { insertedText = $0 })
         guard deliveries[delivery] != nil else { return }
         // Finish the dictation first, then write history: the write is the last suspension and touches no session state.
         switch outcome {
         case .inserted(let method):
             finishDelivery(delivery, outcome: .inserted(application: target.applicationName, method: method, profile: prepared.profile.rawValue))
-            correctionObserver.follow(text, in: target, configuration: settings.configuration)
+            correctionObserver.follow(insertedText, in: target, configuration: settings.configuration,
+                                      boostedReplacements: boostedReplacements)
         case .refusedSecureField:
             showMiss(text, reason: .secureField, clipboard: .preserve, delivery: delivery)
         case .noEditableFocus:

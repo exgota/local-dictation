@@ -77,6 +77,8 @@ struct DictationConfiguration: Codable, Equatable {
     var textRepair = TextRepairConfiguration()
     var keepsHistory = false
     var transcriptFolder = TranscriptFolderConfiguration()
+    /// Spoken phrases replaced with saved text. Settings written before snippets existed read as none.
+    var voiceSnippets: [VoiceSnippet] = []
 
     var hotkeyConfiguration: HotkeyConfiguration {
         HotkeyConfiguration(
@@ -135,6 +137,7 @@ struct DictationConfiguration: Codable, Equatable {
         }
         keepsHistory = value(.keepsHistory, defaults.keepsHistory)
         transcriptFolder = value(.transcriptFolder, defaults.transcriptFolder)
+        voiceSnippets = value(.voiceSnippets, defaults.voiceSnippets)
         invalidKeys = invalid
     }
 
@@ -157,12 +160,13 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(textRepair, forKey: .textRepair)
         try container.encode(keepsHistory, forKey: .keepsHistory)
         try container.encode(transcriptFolder, forKey: .transcriptFolder)
+        try container.encode(voiceSnippets, forKey: .voiceSnippets)
     }
 
     private enum CodingKeys: String, CodingKey {
         case trigger, triggerMode, repasteChord, pauseChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
-        case vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder
+        case vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder, voiceSnippets
     }
 }
 
