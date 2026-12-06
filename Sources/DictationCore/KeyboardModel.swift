@@ -103,6 +103,10 @@ public struct KeyChord: Codable, Hashable, Sendable {
     /// Re-paste the last transcript: ⌥⇧V.
     public static let defaultRepaste = KeyChord(keyCode: VirtualKey.letterV, modifiers: [.option, .shift])
 
+    /// F18 with no modifiers, the additional trigger. No Apple keyboard has F18, so the key is free for a mouse button
+    /// that the mouse's own software maps to it.
+    public static let mouseButtonTrigger = KeyChord(keyCode: 79, modifiers: [])
+
     /// Packs into the low 32 bits of a `UInt64` for lock-free sharing with the event tap thread. Bit 31 is always set,
     /// so zero means no chord.
     var packed: UInt64 { 1 << 31 | UInt64(modifiers.rawValue) << 16 | UInt64(keyCode) }

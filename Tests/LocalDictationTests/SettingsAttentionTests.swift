@@ -26,8 +26,10 @@ import XCTest
         update = "2"
         XCTAssertEqual(items.map(\.id), [.microphone, .speechModel, .accessibility, .functionKey, .folder, .update])
         notices.microphoneOff = false
-        notices.model = .failed("irrelevant")
+        notices.model = .failed(.download, message: "irrelevant")
         XCTAssertEqual(items.first?.detail, "Download failed")
+        notices.model = .failed(.load, message: "irrelevant")
+        XCTAssertEqual(items.first?.detail, "Couldn’t load")
         notices.model = .installing(.downloading, fraction: 0.5)
         XCTAssertEqual(items.first?.id, .accessibility)
         notices.accessibilityOff = false
@@ -97,10 +99,51 @@ import XCTest
         XCTAssertNil(store.problem)
         store.record(.http(404), for: repair, in: settings, test: true)
         XCTAssertEqual(store.problem, .missingModel)
+        settings.configuration.cueVolume = 0.9
+        XCTAssertEqual(store.problem, .missingModel, "A change outside repair leaves the problem in place")
+        settings.configuration.textRepair.modelID = "another"
+        XCTAssertNil(store.problem)
+        store.record(.http(404), for: settings.configuration.textRepair, in: settings, test: true)
         settings.configuration.textRepair.mode = .off
         XCTAssertNil(store.problem)
         store.record(.http(401), for: repair, in: settings, test: true)
         XCTAssertNil(store.problem)
+    }
+
+    func testProblemsMarkTheirTabsButAnUpdateDoesNot() throws {
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let settings = DictationSettings(fileURL: fileURL)
+        settings.pendingUpdateVersion = "2"
+        settings.configuration.textRepair.mode = .off
+        let presentation = SettingsPresentation(settings: settings, availability: .disabledInSystemSettings)
+        let tabs = SettingsTabViewController(presentation: presentation, initialPane: .text)
+        let window = SettingsWindowController.makeWindow(tabs)
+        defer { window.close() }
+        window.layoutIfNeeded()
+        // A marked tab shows its glyph with the caution triangle and names its problems in the help tag. The system
+        // indicator badge is never used.
+        func marked() -> [String] {
+            tabs.updateAttentionMarks()
+            let items = window.toolbar?.items ?? []
+            XCTAssertTrue(items.allSatisfy { $0.badge == nil })
+            return items.compactMap { item in
+                guard let pane = SettingsPane(rawValue: item.itemIdentifier.rawValue) else { return nil }
+                let warning = SettingsTabGlyph.image(for: pane, showsWarning: true)
+                XCTAssertEqual(item.image === warning, item.toolTip != nil, item.label)
+                return item.image === warning ? item.label : nil
+            }
+        }
+        XCTAssertEqual(marked(), [])
+        settings.configuration.textRepair.mode = .appleIntelligence
+        presentation.notices = .init(microphoneOff: true)
+        XCTAssertEqual(marked(), ["General", "Repair"])
+        XCTAssertEqual(window.toolbar?.items.first?.toolTip, "Microphone access is off")
+        XCTAssertEqual(window.toolbar?.items.first { $0.label == "Repair" }?.toolTip, "Apple Intelligence is off")
+        settings.configuration.textRepair.mode = .off
+        presentation.notices = .init()
+        XCTAssertEqual(marked(), [])
+        XCTAssertTrue((window.toolbar?.items ?? []).allSatisfy { $0.image === SettingsTabGlyph.image(for: SettingsPane(rawValue: $0.itemIdentifier.rawValue)!) })
     }
 
     func testDimmedAppleIntelligenceSegmentRetainsStoredSelectionAndRejectsActions() throws {

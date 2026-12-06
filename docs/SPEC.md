@@ -160,16 +160,20 @@ and downloaded with it.
   permission. It does not need Input Monitoring.
 - The trigger is Fn, Right Option, Right Command, or any non-modifier key with an exact set of modifiers (the set can be
   empty). A key with an exact set of modifiers is a chord.
+- F18 with no modifiers is an additional trigger that acts exactly like the configured one. No Apple keyboard has
+  F18, so a mouse button mapped to F18 in the mouse's own software, such as Logitech G HUB, starts and stops dictation
+  without a remapping tool running in the background. A mouse cannot send Fn itself. It is on by default and stored as
+  `acceptsAdditionalTrigger`. Use F18 as a second dictation key, in the Advanced row of General, turns it off.
 - A press counts only when it is clean: no other modifier is held when the trigger goes down, and no other key goes down
   before the trigger comes up. Shortcuts that combine the trigger with another key, such as Fn with an arrow key,
   therefore keep working.
 - The app has three modes. Toggle, the default, starts or stops recording on each clean press. Hold records while the
   trigger is held. Hold-with-double-tap-to-lock behaves as hold and, after a quick double tap (each tap at most 0.3 s,
   with at most 0.35 s between them), keeps recording on until the next clean press.
-- The tap swallows these keys: the trigger when it is an ordinary key, the re-paste chord (⌥⇧V by default), which
-  inserts the last transcript again, the pause chord (unset by default), which turns the trigger and re-paste hotkeys
-  off and on, and Escape while a dictation is active. It also swallows the autorepeats and key-ups of a swallowed
-  key-down. Modifier changes always pass through.
+- The tap swallows these keys: the trigger when it is an ordinary key, F18 while the additional trigger is on, the
+  re-paste chord (⌥⇧V by default), which inserts the last transcript again, the pause chord (unset by default), which
+  turns the trigger and re-paste hotkeys off and on, and Escape while a dictation is active. It also swallows the
+  autorepeats and key-ups of a swallowed key-down. Modifier changes always pass through.
 - When macOS disables the tap, for a timeout or by user input, the callback re-enables it at once and the main thread
   logs the event.
 - Secure Event Input is a macOS mode that an app enables to keep key events from other processes. While another app
@@ -338,20 +342,56 @@ repair while recording revokes consent for that dictation. Unreadable privacy se
 
 ## Interface
 
-Settings uses a fixed 680 × 500 pt window with a native sidebar, pane title and grouped forms. The four panes are:
+Settings uses toolbar tabs in a 520 pt wide window. The title follows the selected tab, and the last tab chosen is
+restored. All four panes are built once and stacked; switching tabs only changes which one is visible, so it loads
+nothing and the window keeps one height, that of the tallest pane, up to 620 pt, scrolling beyond that. The window
+changes size only when the tallest pane does, without animation, keeping its top edge in place. Each pane is a two-column
+form: right-aligned labels and controls on one leading edge, with whitespace between groups. The tab icons share the
+moon’s 1-bit ordered dither. The four panes are:
 
-- **General** contains dictation key, recording mode, shortcuts, microphone, sounds, silence stop and recording limit.
-  Shortcut capture temporarily passes keys through the global event tap to the recorder.
-- **Models & repair** shows the Parakeet Ultra download state and a single repair mode. Cloud reveals its fallback
-  switch, provider, Custom URL if needed, API key and model picker. An unavailable Apple Intelligence segment
-  explains how to enable it. Unsupported Macs omit the segment and fallback switch.
-- **Text & rules** controls formatting, corrections and per-app insertion profiles.
-- **Privacy & history** manages repair exclusions, saved dictation history and the transcript folder.
+- **General** shows the Parakeet Ultra download state, an Update row while a new version waits, the dictation key,
+  recording mode, shortcuts, microphone, sounds, silence stop and recording limit. The Advanced row holds the F18 second dictation
+  key. Shortcut capture temporarily passes keys through the global event tap to the recorder. A recorder refuses,
+  with a beep, a chord that the dictation key, Paste last dictation or Pause all shortcuts already uses, and keeps
+  listening. A speech model that downloaded but failed to load reads “Couldn’t load”, not “Download failed”.
+- **Text** controls formatting, corrections and per-app insertion profiles.
+- **Repair** holds a single repair mode and the apps excluded from repair. Cloud reveals its disclosure, provider,
+  Custom URL if needed, API key, model picker and offline fallback. An unavailable Apple Intelligence segment explains
+  how to enable it. Unsupported Macs omit the segment and fallback.
+- **History** manages saved dictation history and the transcript folder.
 
-The attention banner appears only for an actionable problem or an available update. It prioritizes microphone access,
-speech model availability, Accessibility, the fn key conflict, the cloud configuration, disabled Apple Intelligence,
-a failed transcript write and a pending update. Selecting an item takes the user to the affected pane and control.
-Network timeouts and rate limits do not raise sidebar warnings. The status menu retains Open at login.
+Problems are shown where they occur; nothing gathers at the top of a pane. Microphone access, Accessibility, the fn
+key conflict, Apple Intelligence turned off in macOS and a failed transcript write are each written under the control
+they break, as a System Settings footer: one caption-sized sentence that ends in the link that fixes it, such as
+“Microphone access is off. Turn it on in System Settings.” Accessibility and the fn key conflict sit under Dictation
+key and read as one footer, microphone access sits under Microphone, Apple Intelligence under Repair’s Mode, and the
+transcript folder under History’s Folder, where “Choose another folder…” opens the folder panel. A blocking problem has
+an orange filled triangle and primary text. The fn key conflict is advisory, because fn still works when macOS also
+uses it, so it has an outlined triangle and secondary text; Apple Intelligence is advisory unless it is the chosen
+mode. Each footnote’s help tag says why it matters. The link is a link-style button, so the pointer becomes a pointing
+hand over its words only. The speech model keeps its status beside its name: Download,
+“Download failed” or “Couldn’t load” with Try again, or the progress bar. The cloud configuration shows its problems in
+its own fields.
+
+A tab whose pane holds an actionable problem carries a small caution triangle cut into the lower right of its dithered
+glyph. The glyph stays a template image, so the triangle takes the toolbar’s tint: the accent color on the selected
+tab, grey on the others. The tab’s help tag names each problem on it. Problems are microphone access, speech model
+availability, Accessibility, the fn key conflict, the cloud configuration, disabled Apple Intelligence and a failed
+transcript write. An available update is news, not a problem: it is an Update row in General with Install Update…, and
+it does not mark a tab. Choosing a marked tab highlights the first affected control and focuses it when it is a text
+field. Network timeouts and rate limits do not mark tabs. A cloud model or key problem clears only when the repair
+settings change or a request succeeds. The status menu retains Open at login.
+
+VoiceOver reads each footnote’s sentence, then its link as a button. Two footnotes can both link “System Settings”, so
+each button is labeled with its subject, such as “Open System Settings, Accessibility access”, and carries the help tag
+as its hint. A problem that appears while Settings is open is announced at high priority.
+Hidden panes are removed from the accessibility tree, so the labels the columns form lifts out of each pane are read
+only for the selected pane.
+
+When `settings.json` cannot be written, a warning alert titled “Your Change Wasn’t Saved” explains,
+without the file name or the system error, that the change lasts until the app quits, and suggests checking free
+space. The system error goes to the log. Try Again writes the file again; another failure shows the alert again. The
+alert is a sheet on the settings window, or an application-modal alert when no window is key.
 
 Corrections opens a table over the existing `vocabulary.json` format. Replace shows every mishearing, comma-separated.
 Both columns show the full cell text in a native hover tooltip, so clipped corrections remain readable.
@@ -359,17 +399,20 @@ Untouched forms round-trip without normalization, including when only their repl
 atomically. Unreadable files and concurrent external edits are reported without overwriting them.
 
 App rules lists installed built-in applications and saved overrides alphabetically. Built-in entries can be overridden.
+The list ends in an Add App… row (Exclude App… for Excluded apps). Each removable row shows a remove button while the
+pointer is over it and offers Remove in its context menu; built-in entries have neither.
 Removing a custom rule restores its inherited formatting and retains any separate privacy exclusion. Excluded apps
 always skip local and cloud repair. Known password managers and “Do not insert” profiles also skip repair.
 
-History opens from Settings or, while enabled, from the status menu. Its list has no row separators or alternating
+History opens from Settings or from the status menu while history is enabled or still holds dictations, so
+dictations saved before history was turned off can still be read or cleared. Its list has no row separators or alternating
 backgrounds. The selected dictation appears in full below, with selectable text, Add Correction, and Copy. Add Correction
 starts with the selected words. Clear History requires confirmation. Empty states are No Dictations and No Selection.
 The existing SQLite archive and Markdown format are unchanged, and history remains off by default.
 
 ![Settings in Dark appearance](screenshots/settings-dark.png)
 ![Corrections in Dark appearance](screenshots/corrections-dark.png)
-![Text and rules in Dark appearance](screenshots/settings-text-rules-dark.png)
+![Text settings in Dark appearance](screenshots/settings-text-dark.png)
 ![History in Dark appearance](screenshots/history-dark.png)
 
 Settings images show native windows populated with sample preferences. Corrections and History use offscreen views with synthetic content.
@@ -445,7 +488,7 @@ The four steps follow live permission and model state:
    shows 96% after 50 seconds and 98% after 80. When the model is usable the line shows “Ready, 100%” for one second while the moon plays its
    completion, then Try it follows. A model that was already usable when setup opened goes straight to Try it. The
    percentage never moves back, including through a failure and Try Again. Failure keeps the headline and shows “The
-   download stopped.” with Try Again. Failures never retry automatically, and the moon keeps its last progress. The download
+   download stopped.”, or “The model couldn’t load.” when the files downloaded but did not load, with Try Again. Failures never retry automatically, and the moon keeps its last progress. The download
    session's idle timeout is 15 seconds, and a timeout or missing connection is not retried, so a lost connection
    shows “The download stopped.” within about 15 seconds.
 4. Try it: the completion ring, “Now press fn and talk.”, “Press fn again to stop.” and a real single-line text field.
@@ -542,7 +585,7 @@ The startup timing flag `--measure-moon-startup` is available only under `DEBUG`
 ### Menu and icon
 
 The menu is an `NSMenu`. It starts with Start dictation (Stop dictation while recording), followed by Paste last
-text, Show history when history is enabled, and Pause all shortcuts or Resume all shortcuts. After a separator:
+text, Show history when history is enabled or still holds dictations, and Pause all shortcuts or Resume all shortcuts. After a separator:
 Install update… only while a scheduled update awaits attention, Open at login with its checkmark, Settings, and
 Quit Local Dictation. Install update… calls Sparkle's `checkForUpdates` to bring the standard alert into focus.
 Start dictation has no shortcut legend. Paste last text and Pause all shortcuts use native key equivalents for
@@ -579,6 +622,19 @@ services. Its menu image uses the real menu model with AppKit text and separator
 native menu tracking or compositor vibrancy. The latter exercises the same Park renderer as the live coin.
 On a desktop, `--render-settings DIRECTORY` captures only the diagnostic Settings windows in both appearances.
 Its temporary preferences, model catalogs and credential-status fixture are isolated from the installed app.
+`LOCAL_DICTATION_RENDER_SET=attention` limits it to the fixture states that show problems, and
+`LOCAL_DICTATION_DUMP_ACCESSIBILITY=1` writes the accessibility tree VoiceOver reads beside each dark image. The
+`attention_resolved_live` fixture grants microphone access while the window is on screen, to exercise the live update.
+
+Debug builds also accept `--preview-settings FIXTURE`, which opens the Settings window in one of those fixture states
+and leaves it open for clicking until the window is closed or Command-Q is pressed. The fixtures are `general`,
+`general_downloading`, `general_failed`, `attention_one_problem`, `attention_update_only`, `attention_all_problems`,
+`attention_folder`, `attention_other_tab`, `attention_repair` and `attention_resolved_live`.
+`LOCAL_DICTATION_PREVIEW_APPEARANCE=dark` or `light` forces an appearance. Settings live in a temporary folder that is
+removed on quit, the key store never opens Keychain, and the remembered tab is not written. Every fix is simulated and
+printed to the terminal: a System Settings link grants its access 0.8 seconds later, Download runs a 4-second download,
+Install Update… clears the update, and the Keyboard Settings and Apple Intelligence links clear their problem. Choose
+another folder… opens a real folder panel, but the choice is written only to the temporary settings.
 
 Park has a committed 3,408-frame RGBA-hash and opacity baseline for the shader fold and its smoke exit.
 It covers 1×/2×, 60 fps entry and release, delayed misses during stop motion, hold, early departure, secure fields,

@@ -10,7 +10,12 @@ import Foundation
         case installing(InstallationProgress.Phase, fraction: Double)
         case loading
         case ready
-        case failed(String)
+        case failed(FailureStage, message: String)
+    }
+
+    /// Whether the download or the loading of a downloaded model failed.
+    enum FailureStage: Equatable {
+        case download, load
     }
 
     @Published private(set) var state: State = .notInstalled
@@ -33,7 +38,7 @@ import Foundation
         case .installing(let phase, let fraction): return "Installing (\(phase), \(Int(fraction * 100)) %)"
         case .loading: return "Loading"
         case .ready: return "Ready"
-        case .failed(let message): return "Failed: \(message)"
+        case .failed(let stage, let message): return stage == .download ? "Download failed: \(message)" : "Load failed: \(message)"
         }
     }
 
@@ -54,7 +59,7 @@ import Foundation
                 load()
             } catch {
                 installation = nil
-                state = .failed(error.localizedDescription)
+                state = .failed(.download, message: error.localizedDescription)
             }
         }
     }
@@ -97,7 +102,7 @@ import Foundation
                 }
             } catch {
                 guard self.transcriber === transcriber else { return }
-                state = .failed(error.localizedDescription)
+                state = .failed(.load, message: error.localizedDescription)
             }
         }
     }

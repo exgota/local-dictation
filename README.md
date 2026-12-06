@@ -58,14 +58,14 @@ before 1.1 cannot check, so install the latest version by hand once.
 - **Cleanup depends on the app.** Most apps get the words as recognized. Slack, Discord, Telegram, WhatsApp and Messages
   get light cleanup: "um" and similar fillers go, "comma" and "new line" become punctuation, sentences are capitalized,
   and "scratch that" deletes the last sentence of the current dictation. Turn on Remove fillers and format text in
-  Settings for the same cleanup in other apps, or set an app’s style in Text & rules. Terminals and code editors stay
+  Settings for the same cleanup in other apps, or set an app’s style in Settings → Text. Terminals and code editors stay
   unformatted, and known password managers receive nothing, unless you change them there.
 - **Corrections** are your own replacement rules for words it keeps getting wrong, for example "cloud code" to Claude
-  Code. In Text & rules, turn on Apply corrections and choose Edit….
+  Code. In Settings → Text, turn on Apply corrections and choose Edit….
 - **Text repair** can fix misheard technical terms after formatting. Local repair uses Apple Intelligence when available.
-  In Models & repair, choose Cloud to use OpenAI, Anthropic, OpenRouter or a custom OpenAI-compatible server.
+  In Settings → Repair, choose Cloud to use OpenAI, Anthropic, OpenRouter or a custom OpenAI-compatible server.
   Saving a key loads the provider’s models. A local server can work without a key. Test sends a fixed sample sentence.
-  Hosted providers may charge for requests. To skip all repair in an app, add it to Excluded apps in Privacy & history.
+  Hosted providers may charge for requests. To skip all repair in an app, add it to Excluded apps in Repair.
 - **History and text files** are optional and off by default. History shows your dictations with Copy and Add
   Correction. Text files go in the Transcripts folder on your Desktop by default, in a folder for each day, as Markdown,
   a plain-text format.

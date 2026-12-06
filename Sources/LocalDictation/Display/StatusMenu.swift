@@ -8,7 +8,8 @@ import DictationCore
         var pasteChord: KeyChord? = .defaultRepaste
         var pauseChord: KeyChord?
         var canPaste = false
-        var keepsHistory = false
+        /// History is on, or it still holds dictations saved before it was turned off.
+        var showsHistory = false
         var paused = false
         var opensAtLogin = false
         var hasPendingUpdate = false
@@ -23,7 +24,7 @@ import DictationCore
         setShortcut(state.pasteChord, on: paste)
         paste.isEnabled = state.canPaste
         menu.addItem(paste)
-        if state.keepsHistory { menu.addItem(item("Show history", #selector(ApplicationDelegate.showHistory))) }
+        if state.showsHistory { menu.addItem(item("Show history", #selector(ApplicationDelegate.showHistory))) }
         let pause = item(state.paused ? "Resume all shortcuts" : "Pause all shortcuts", #selector(ApplicationDelegate.togglePause))
         setShortcut(state.pauseChord, on: pause)
         menu.addItem(pause)

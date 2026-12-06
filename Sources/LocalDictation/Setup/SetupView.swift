@@ -89,7 +89,7 @@ struct SetupPresentation {
             let size = (Double(bytes) / 1_000_000).formatted(.number.precision(.fractionLength(0))) + " MB"
             let percent = "\(Int((overallProgress * 100).rounded(.down)))%"
             switch model {
-            case .failed: return "The download stopped."
+            case .failed(let stage, _): return stage == .download ? "The download stopped." : "The model couldn’t load."
             case .ready: return "Ready, 100%"
             case .loading: return "Preparing for this Mac, \(percent)"
             default: return "Downloading \(size), \(percent)"

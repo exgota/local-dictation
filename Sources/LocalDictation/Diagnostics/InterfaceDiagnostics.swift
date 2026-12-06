@@ -54,8 +54,18 @@ extension EnvironmentValues {
         print("Rendered production interface views without starting application services.")
     }
 
-    private static func renderSettings(directory: URL, fixtureDirectory: URL, captureWindow: Bool) throws {
-        let customURL = "http://localhost:11434/v1"
+    /// Rules shown in the Repair pane's application list, without reading the installed applications.
+    static let applicationRules = [
+        AppExceptionEntry(id: "com.apple.MobileSMS", name: "Messages",
+                          url: URL(fileURLWithPath: "/System/Applications/Messages.app"), builtIn: true),
+        AppExceptionEntry(id: "com.apple.Notes", name: "Notes",
+                          url: URL(fileURLWithPath: "/System/Applications/Notes.app"), builtIn: false),
+    ]
+    private static let customURL = "http://localhost:11434/v1"
+
+    /// Settings backed by files in `fixtureDirectory`, with a cached model catalog and a key store that never opens
+    /// Keychain. Nothing is read from or written to the user's own settings.
+    static func makeFixtureSettings(fixtureDirectory: URL) throws -> DictationSettings {
         let catalogURL = fixtureDirectory.appendingPathComponent("catalog.json")
         var cache: [String: CloudModelCatalogStore.Cached] = [:]
         for provider in [CloudRepairProvider.openrouter, .custom] {
@@ -73,21 +83,22 @@ extension EnvironmentValues {
         settings.configuration.keepsHistory = true
         settings.configuration.vocabularyCorrectionsEnabled = true
         settings.configuration.textRepair.excludedApplications = ["com.apple.MobileSMS"]
-        let applicationRules = [
-            AppExceptionEntry(id: "com.apple.MobileSMS", name: "Messages",
-                              url: URL(fileURLWithPath: "/System/Applications/Messages.app"), builtIn: true),
-            AppExceptionEntry(id: "com.apple.Notes", name: "Notes",
-                              url: URL(fileURLWithPath: "/System/Applications/Notes.app"), builtIn: false),
-        ]
+        return settings
+    }
+
+    private static func renderSettings(directory: URL, fixtureDirectory: URL, captureWindow: Bool) throws {
+        let settings = try makeFixtureSettings(fixtureDirectory: fixtureDirectory)
+        // LOCAL_DICTATION_RENDER_SET=attention renders only the states that show problems, for comparing designs.
+        let attentionOnly = ProcessInfo.processInfo.environment["LOCAL_DICTATION_RENDER_SET"] == "attention"
         for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
             func pane(_ name: String, _ pane: SettingsPane, notices: SettingsNotices = .init(),
-                      availability: AppleIntelligenceAvailability = .available, expanded: Bool = false) throws {
+                      availability: AppleIntelligenceAvailability = .available, hasStoredHistory: Bool = false,
+                      sheet: NSAlert? = nil, change: ((SettingsPresentation) -> Void)? = nil) throws {
                 NSApp.appearance = NSAppearance(named: appearance)
-                let view = SettingsView(settings: settings, notices: notices, availability: availability, initialPane: pane, startsExpanded: expanded)
-                    .environment(\.diagnosticApplicationRules, applicationRules)
-                let hosting = NSHostingController(rootView: view)
-                hosting.sizingOptions = []
-                let window = SettingsWindowController.makeWindow(hosting)
+                let presentation = SettingsPresentation(settings: settings, notices: notices, availability: availability)
+                presentation.hasStoredHistory = hasStoredHistory
+                presentation.diagnosticApplicationRules = applicationRules
+                let window = SettingsWindowController.makeWindow(SettingsTabViewController(presentation: presentation, initialPane: pane))
                 window.appearance = NSAppearance(named: appearance)
                 if captureWindow {
                     window.center()
@@ -95,48 +106,85 @@ extension EnvironmentValues {
                     ApplicationPresence.activate()
                 }
                 window.layoutIfNeeded()
-                let deadline = Date().addingTimeInterval(0.45)
-                while Date() < deadline {
-                    if let event = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
-                    NSApp.updateWindows()
+                if let sheet {
+                    sheet.window.appearance = NSAppearance(named: appearance)
+                    sheet.beginSheetModal(for: window) { _ in }
+                }
+                func runEvents(for seconds: TimeInterval) {
+                    let deadline = Date().addingTimeInterval(seconds)
+                    while Date() < deadline {
+                        if let event = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+                        NSApp.updateWindows()
+                    }
+                }
+                runEvents(for: sheet == nil ? 0.45 : 0.9)
+                // A change made while the window is on screen exercises the live update path, not only the first layout.
+                if let change {
+                    change(presentation)
+                    runEvents(for: 0.6)
                 }
                 window.layoutIfNeeded()
                 window.makeFirstResponder(nil)
+                // LOCAL_DICTATION_DUMP_ACCESSIBILITY=1 writes the accessibility tree VoiceOver reads, beside each image.
+                if ProcessInfo.processInfo.environment["LOCAL_DICTATION_DUMP_ACCESSIBILITY"] == "1", theme == "dark" {
+                    try accessibilityLines(window, depth: 0).joined(separator: "\n")
+                        .write(to: directory.appendingPathComponent(name + "_accessibility.txt"), atomically: true, encoding: .utf8)
+                }
                 guard let frame = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
                 if captureWindow {
-                    let capture = Process()
-                    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                    capture.arguments = ["-x", "-o", "-l", String(window.windowNumber),
-                                         directory.appendingPathComponent(name + "_" + theme + ".png").path]
-                    try capture.run()
-                    capture.waitUntilExit()
-                    guard capture.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+                    let output = directory.appendingPathComponent(name + "_" + theme + ".png")
+                    try captureWindowImage(window.windowNumber, to: output)
+                    if let sheet {
+                        // A sheet is its own window. Both are captured by window number, so other windows on screen
+                        // never appear, and the sheet is drawn over the parent where it sits.
+                        let sheetOutput = directory.appendingPathComponent(name + "_" + theme + "_sheet.png")
+                        try captureWindowImage(sheet.window.windowNumber, to: sheetOutput)
+                        try composite(sheetOutput, over: output, at: NSPoint(
+                            x: sheet.window.frame.minX - window.frame.minX, y: window.frame.maxY - sheet.window.frame.maxY),
+                            parentWidth: window.frame.width)
+                        try FileManager.default.removeItem(at: sheetOutput)
+                    }
                 } else { try capture(frame, name: name + "_" + theme, directory: directory) }
+                if let sheet { window.endSheet(sheet.window) }
                 window.close()
             }
+            /// Each fixture state in turn, then the clean state again.
+            func attentionPanes(_ fixtures: [SettingsAttentionFixture]) throws {
+                for fixture in fixtures {
+                    fixture.apply(to: settings)
+                    try pane(fixture.name, fixture.pane, notices: fixture.notices, availability: fixture.availability,
+                             change: fixture.change)
+                }
+                SettingsAttentionFixture.clean.apply(to: settings)
+            }
             settings.configuration.textRepair.mode = .appleIntelligence
+            if attentionOnly {
+                try attentionPanes(SettingsAttentionFixture.attention)
+                continue
+            }
             try pane("general", .general)
-            try pane("models_repair", .modelsAndRepair)
-            try pane("text_rules", .textAndRules)
-            try pane("privacy_history", .privacyAndHistory)
-            try pane("models_apple_intelligence_off", .modelsAndRepair, availability: .disabledInSystemSettings)
-            try pane("models_downloading", .modelsAndRepair, notices: .init(model: .installing(.downloading, fraction: 0.42)))
-            try pane("models_failed", .modelsAndRepair, notices: .init(model: .failed("Unavailable")))
-            settings.pendingUpdateVersion = "1.4"
-            let notices = SettingsNotices(accessibilityOff: true, microphoneOff: true, model: .notInstalled, functionKeyConflict: true)
-            try pane("general_all_notices", .general, notices: notices)
-            try pane("warning_banner", .modelsAndRepair, notices: notices)
-            try pane("sidebar_attention_expanded", .general, notices: notices, expanded: true)
-            settings.pendingUpdateVersion = nil
+            try pane("text", .text)
+            try pane("repair", .repair)
+            try pane("history", .history)
+            try pane("repair_apple_intelligence_off", .repair, availability: .disabledInSystemSettings)
+            try pane("general_downloading", .general, notices: .init(model: .installing(.downloading, fraction: 0.42)))
+            try pane("general_failed", .general, notices: .init(model: .failed(.download, message: "Unavailable")))
+            try pane("general_save_failed", .general, sheet: SettingsWindowController.makeSaveFailureAlert())
+            try pane("general_load_failed", .general, notices: .init(model: .failed(.load, message: "Unavailable")))
+            settings.configuration.keepsHistory = false
+            try pane("history_off_with_saved_dictations", .history, hasStoredHistory: true)
+            try pane("history_off_empty", .history)
+            settings.configuration.keepsHistory = true
+            try attentionPanes(SettingsAttentionFixture.attention.filter { $0.name.hasPrefix("attention_") })
             settings.configuration.textRepair.provider = .openrouter
             settings.configuration.textRepair.mode = .cloud
-            try pane("models_repair_cloud", .modelsAndRepair)
+            try pane("repair_cloud", .repair)
             settings.configuration.textRepair.modelID = "sample/second"
-            try pane("models_cloud_model_list", .modelsAndRepair)
+            try pane("repair_cloud_model_list", .repair)
             settings.configuration.textRepair.modelID = ""
             settings.configuration.textRepair.baseURL = customURL
             settings.configuration.textRepair.provider = .custom
-            try pane("models_cloud_custom", .modelsAndRepair)
+            try pane("repair_cloud_custom", .repair)
         }
         NSApp.appearance = NSAppearance(named: .darkAqua)
     }
@@ -147,10 +195,10 @@ extension EnvironmentValues {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let states: [(String, StatusMenu.State)] = [
-            ("menu", .init(canPaste: true, keepsHistory: true, opensAtLogin: true)),
+            ("menu", .init(canPaste: true, showsHistory: true, opensAtLogin: true)),
             ("menu_empty", .init()),
             ("menu_recording", .init(recording: true, canPaste: true)),
-            ("menu_update_available", .init(canPaste: true, keepsHistory: true, opensAtLogin: true, hasPendingUpdate: true)),
+            ("menu_update_available", .init(canPaste: true, showsHistory: true, opensAtLogin: true, hasPendingUpdate: true)),
         ]
         for (name, state) in states {
             let menu = NSMenu()
@@ -179,6 +227,60 @@ extension EnvironmentValues {
         try capture(frame, name: "move-to-applications", directory: directory)
         try "The production NSAlert frame view, dark at 2x. The alert was not shown and no application was moved or relaunched.\n"
             .write(to: directory.appendingPathComponent("render.txt"), atomically: true, encoding: .utf8)
+    }
+
+    /// Each accessibility element under `object` with its role, label, value and help, indented by depth. The
+    /// accessors are read through key-value coding, which every AppKit and SwiftUI accessibility element answers.
+    private static func accessibilityLines(_ object: Any, depth: Int) -> [String] {
+        guard depth < 60, let object = object as? NSObject else { return [] }
+        func read(_ key: String) -> Any? {
+            object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
+        }
+        let role = read("accessibilityRole") as? String ?? "?"
+        let label = read("accessibilityLabel") as? String ?? ""
+        let title = read("accessibilityTitle") as? String ?? ""
+        let value = read("accessibilityValue").map { "\($0)" } ?? ""
+        let help = read("accessibilityHelp") as? String ?? ""
+        let isElement = read("isAccessibilityElement") as? Bool ?? false
+        var lines: [String] = []
+        if isElement || !label.isEmpty || !title.isEmpty {
+            var line = String(repeating: "  ", count: depth) + role
+            if !label.isEmpty { line += " label=\"\(label)\"" }
+            if !title.isEmpty { line += " title=\"\(title)\"" }
+            if !value.isEmpty { line += " value=\"\(value)\"" }
+            if !help.isEmpty { line += " help=\"\(help.replacingOccurrences(of: "\n", with: " | "))\"" }
+            lines.append(line)
+        }
+        for child in read("accessibilityChildren") as? [Any] ?? [] { lines += accessibilityLines(child, depth: depth + 1) }
+        return lines
+    }
+
+    private static func captureWindowImage(_ windowNumber: Int, to output: URL) throws {
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l", String(windowNumber), output.path]
+        try capture.run()
+        capture.waitUntilExit()
+        guard capture.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    /// Draws the image at `overlay` onto the image at `base`, offset by `point` in window points from the top left.
+    private static func composite(_ overlay: URL, over base: URL, at point: NSPoint, parentWidth: CGFloat) throws {
+        guard let baseImage = NSImage(contentsOf: base)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let overlayImage = NSImage(contentsOf: overlay)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let context = CGContext(data: nil, width: baseImage.width, height: baseImage.height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let scale = CGFloat(baseImage.width) / parentWidth
+        let height = CGFloat(baseImage.height)
+        context.draw(baseImage, in: CGRect(x: 0, y: 0, width: CGFloat(baseImage.width), height: height))
+        let size = CGSize(width: CGFloat(overlayImage.width), height: CGFloat(overlayImage.height))
+        context.draw(overlayImage, in: CGRect(x: point.x * scale, y: height - point.y * scale - size.height, width: size.width, height: size.height))
+        guard let result = context.makeImage(),
+              let data = NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:])
+        else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: base)
     }
 
     private static func capture<Content: View>(_ view: Content, name: String, title: String = "Local Dictation Settings", directory: URL) throws {

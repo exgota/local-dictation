@@ -38,67 +38,47 @@ struct RepairModeControl: NSViewRepresentable {
     }
 }
 
-struct ModelsAndRepairPane: View {
+struct RepairPane: View {
     @ObservedObject var settings: DictationSettings
     @ObservedObject var catalogs: CloudModelCatalogStore
-    let model: ModelController.State
     let availability: AppleIntelligenceAvailability
     let focused: FocusState<SettingsAnchor?>.Binding
-    let download: () -> Void
-    let cancelDownload: () -> Void
     private struct EditorIdentity: Hashable {
         let field: SettingsAnchor
         let endpoint: RepairEndpoint?
     }
     @State private var editingEndpoint = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
     private var repair: TextRepairConfiguration { settings.configuration.textRepair }
 
     var body: some View {
         Form {
-            Section("Speech model") {
-                LabeledContent("Parakeet Ultra") {
-                    switch model {
-                    case .ready: Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .notInstalled: Button("Download", action: download)
-                    case .failed:
-                        Text("Download failed").foregroundStyle(.red)
-                        Button("Try again", action: download)
-                    case .loading: ProgressView().controlSize(.small)
-                    case .installing(_, let fraction):
-                        ProgressView(value: fraction).frame(maxWidth: 105)
-                        Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                        Button("Cancel", action: cancelDownload)
-                    }
-                }.settingsAnchor(.speechModel)
-            }
-            Section("Text repair") {
-                LabeledContent("Mode") {
+            Section {
+                LabeledContent("Mode:") {
                     RepairModeControl(mode: $settings.configuration.textRepair.mode, availability: availability).fixedSize()
                 }
                 availabilityRow
                 if repair.mode == .cloud {
-                    if availability != .unsupported {
-                        Toggle("Fall back to Apple Intelligence offline", isOn: Binding(get: {
-                            repair.offlineFallback && availability != .disabledInSystemSettings
-                        }, set: { settings.configuration.textRepair.offlineFallback = $0 }))
-                        .disabled(availability == .disabledInSystemSettings)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Picker("Provider", selection: Binding(get: { repair.provider }, set: { provider in
-                            var updated = repair
-                            updated.provider = provider
-                            updated.modelID = ""
-                            settings.configuration.textRepair = updated
-                        })) {
-                            ForEach(CloudRepairProvider.allCases.filter { $0 != .custom }, id: \.self) {
-                                Text($0.displayName).tag($0)
-                            }
-                            Divider()
-                            Text(CloudRepairProvider.custom.displayName).tag(CloudRepairProvider.custom)
+                    Text(RepairModeControl.disclosure + ". Audio stays on this Mac.").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if repair.mode == .cloud {
+                SettingsGroupSeparator()
+                Section {
+                    Picker("Provider:", selection: Binding(get: { repair.provider }, set: { provider in
+                        var updated = repair
+                        updated.provider = provider
+                        updated.modelID = ""
+                        settings.configuration.textRepair = updated
+                    })) {
+                        ForEach(CloudRepairProvider.allCases.filter { $0 != .custom }, id: \.self) {
+                            Text($0.displayName).tag($0)
                         }
-                        Text(RepairModeControl.disclosure).font(.caption).foregroundStyle(.secondary)
-                    }
+                        Divider()
+                        Text(CloudRepairProvider.custom.displayName).tag(CloudRepairProvider.custom)
+                    }.fixedSize()
                     if repair.provider == .custom {
                         RepairBaseURLField(settings: settings, editingEndpoint: $editingEndpoint, focused: focused).settingsAnchor(.baseURL)
                     }
@@ -108,25 +88,30 @@ struct ModelsAndRepairPane: View {
                     CloudModelPicker(settings: settings, catalogs: catalogs, endpoint: repair.endpoint, focused: focused)
                         .id(EditorIdentity(field: .model, endpoint: repair.endpoint))
                         .disabled(editingEndpoint).settingsAnchor(.model)
+                    if availability != .unsupported {
+                        Toggle("Fall back to Apple Intelligence offline", isOn: Binding(get: {
+                            repair.offlineFallback && availability != .disabledInSystemSettings
+                        }, set: { settings.configuration.textRepair.offlineFallback = $0 }))
+                        .disabled(availability == .disabledInSystemSettings)
+                    }
                 }
             }
-        }.animation(reduceMotion ? nil : .snappy(duration: 0.22), value: repair.mode)
+            SettingsGroupSeparator()
+            Section {
+                ApplicationList(settings: settings, exclusions: true)
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: repair.mode)
+        .onAppear { catalogs.load(settings) }
+        .onChange(of: repair.mode) { catalogs.load(settings) }
+        .onChange(of: repair.endpoint) { catalogs.load(settings) }
     }
 
     @ViewBuilder private var availabilityRow: some View {
         if availability == .disabledInSystemSettings {
-            HStack {
-                let chosen = repair.mode == .appleIntelligence
-                if chosen { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-                VStack(alignment: .leading) {
-                    Text(chosen ? "Apple Intelligence is off in System Settings" : "Turn on Apple Intelligence in System Settings")
-                    if chosen { Text("Turn it on, or choose another mode.").font(.caption).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                Button("Open Settings") {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension")!)
-                }.fixedSize()
-            }.settingsAnchor(.appleIntelligence)
+            SettingsProblemFootnote(problem: .appleIntelligence(chosen: repair.mode == .appleIntelligence) {
+                openURL(SettingsAttention.appleIntelligenceSettingsURL)
+            })
         } else if availability == .preparing && (repair.mode == .appleIntelligence || (repair.mode == .cloud && repair.offlineFallback)) {
             Text("Apple Intelligence is getting ready").foregroundStyle(.secondary)
         }
@@ -142,14 +127,14 @@ private struct RepairBaseURLField: View {
     private var saved: String { settings.configuration.textRepair.baseURL }
 
     var body: some View {
-        VStack(alignment: .leading) {
-            LabeledContent("Base URL") {
+        LabeledContent("Base URL:") {
+            VStack(alignment: .leading, spacing: 4) {
                 TextField("Base URL", text: $draft, prompt: Text("https://api.example.com/v1"))
-                    .labelsHidden().textFieldStyle(.roundedBorder).autocorrectionDisabled().frame(maxWidth: 255)
+                    .labelsHidden().textFieldStyle(.roundedBorder).autocorrectionDisabled().frame(width: 260)
                     .focused(focused, equals: .baseURL).onSubmit { commit() }
-            }
-            if !draft.isEmpty, case .failure(let reason) = RepairEndpoint.validate(draft), committed || reason == .insecure {
-                Text(reason.rawValue).font(.caption).foregroundStyle(.red)
+                if !draft.isEmpty, case .failure(let reason) = RepairEndpoint.validate(draft), committed || reason == .insecure {
+                    Text(reason.rawValue).font(.caption).foregroundStyle(.red)
+                }
             }
         }
         .onChange(of: saved, initial: true) { draft = saved; committed = true; editingEndpoint = false }

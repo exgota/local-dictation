@@ -81,7 +81,7 @@ public final class TappedKeyEventQueue: @unchecked Sendable {
 /// key-downs it swallowed.
 ///
 /// The tap swallows these key-downs: the trigger key when it is an ordinary key (a modifier-only trigger has no chord),
-/// the re-paste chord, the pause chord, and Escape while a dictation is active. While paused, the trigger key and the
+/// the additional trigger key, the re-paste chord, the pause chord, and Escape while a dictation is active. While paused, the trigger keys and the
 /// re-paste chord pass through. The tap also swallows the autorepeats and the key-up of every key-down it swallowed.
 /// Modifier changes always pass through.
 public final class EventTapSharedState: Sendable {
@@ -91,6 +91,7 @@ public final class EventTapSharedState: Sendable {
 
     private let status = Atomic<UInt64>(0)
     private let triggerChord = Atomic<UInt64>(0)
+    private let additionalTriggerChord = Atomic<UInt64>(0)
     private let repasteChord = Atomic<UInt64>(0)
     private let pauseChord = Atomic<UInt64>(0)
     /// One bit per virtual key code, 0 to 63 in the low word and 64 to 127 in the high word. A set bit means the tap
@@ -104,6 +105,7 @@ public final class EventTapSharedState: Sendable {
 
     public func publish(configuration: HotkeyConfiguration) {
         triggerChord.store(configuration.trigger.chord?.packed ?? 0, ordering: .releasing)
+        additionalTriggerChord.store(configuration.additionalTrigger?.packed ?? 0, ordering: .releasing)
         repasteChord.store(configuration.repasteChord?.packed ?? 0, ordering: .releasing)
         pauseChord.store(configuration.pauseChord?.packed ?? 0, ordering: .releasing)
     }
@@ -139,7 +141,9 @@ public final class EventTapSharedState: Sendable {
         }
     }
 
-    private func matchesTrigger(_ event: TappedKeyEvent) -> Bool { matches(triggerChord, event) }
+    private func matchesTrigger(_ event: TappedKeyEvent) -> Bool {
+        matches(triggerChord, event) || matches(additionalTriggerChord, event)
+    }
 
     private func matches(_ chord: borrowing Atomic<UInt64>, _ event: TappedKeyEvent) -> Bool {
         guard let chord = KeyChord(packed: chord.load(ordering: .acquiring)) else { return false }
