@@ -50,8 +50,8 @@ struct CloudModelPicker: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            LabeledContent("Model") {
+        LabeledContent("Model:") { VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
                 if let placeholder {
                     Picker("Model", selection: .constant(0)) { Text(placeholder).tag(0) }.labelsHidden().disabled(true)
                 } else {
@@ -87,9 +87,9 @@ struct CloudModelPicker: View {
                         .buttonStyle(.borderless).frame(width: 22).help("Refresh models").accessibilityLabel("Refresh models")
                         .disabled(placeholder != nil || catalogs.status == .unreadableKey)
                 }
-            }
+            }.fixedSize()
             if placeholder == nil && manual {
-                TextField("Model ID", text: $draft, prompt: Text(recommended ?? "Model ID")).labelsHidden().textFieldStyle(.roundedBorder)
+                TextField("Model ID", text: $draft, prompt: Text(recommended ?? "Model ID")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 260)
                     .accessibilityLabel("Model ID").autocorrectionDisabled().focused(focused, equals: .model)
                     .onAppear { draft = repair.modelID }
                     .onSubmit { commit(); focused.wrappedValue = nil }
@@ -99,7 +99,7 @@ struct CloudModelPicker: View {
                 Text(note).font(.caption).foregroundStyle(catalogs.status == .failed ? Color.red : .secondary)
                     .accessibilityAddTraits(.updatesFrequently)
             }
-        }
+        } }
     }
 
     private func recommendedTitle(_ id: String) -> String {

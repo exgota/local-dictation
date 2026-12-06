@@ -36,12 +36,19 @@ public struct HotkeyConfiguration: Equatable, Sendable {
     public var mode: TriggerMode
     public var repasteChord: KeyChord?
     public var pauseChord: KeyChord?
+    /// A second ordinary key that acts exactly like the trigger, so that a mouse button mapped to that key in the mouse's
+    /// own software starts and stops dictation too.
+    public var additionalTrigger: KeyChord?
 
-    public init(trigger: TriggerKey, mode: TriggerMode, repasteChord: KeyChord?, pauseChord: KeyChord?) {
+    public init(
+        trigger: TriggerKey, mode: TriggerMode, repasteChord: KeyChord?, pauseChord: KeyChord?,
+        additionalTrigger: KeyChord? = nil
+    ) {
         self.trigger = trigger
         self.mode = mode
         self.repasteChord = repasteChord
         self.pauseChord = pauseChord
+        self.additionalTrigger = additionalTrigger
     }
 }
 
@@ -57,7 +64,13 @@ public struct HotkeyStateMachine: Sendable {
     public static let doubleTapInterval: TimeInterval = 0.35
 
     public var configuration: HotkeyConfiguration {
-        didSet { if configuration.trigger != oldValue.trigger || configuration.mode != oldValue.mode { resetTrigger() } }
+        didSet {
+            if configuration.trigger != oldValue.trigger || configuration.mode != oldValue.mode
+                || configuration.additionalTrigger != oldValue.additionalTrigger
+            {
+                resetTrigger()
+            }
+        }
     }
     /// While paused, only Escape and the pause chord produce actions.
     public var isPaused = false
@@ -107,7 +120,7 @@ public struct HotkeyStateMachine: Sendable {
         case .keyDown(let keyCode, let flags, let isRepeat, let time):
             return handleKeyDown(keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: time)
         case .keyUp(let keyCode, _, let time):
-            guard case .key(let chord) = configuration.trigger, keyCode == chord.keyCode, triggerPress.isDown else { return [] }
+            guard triggerChord(forKeyCode: keyCode) != nil, triggerPress.isDown else { return [] }
             return release(time: time)
         case .deadlineElapsed(let time):
             if case .awaitingSecondTap(let deadline) = session, time >= deadline {
@@ -137,7 +150,7 @@ public struct HotkeyStateMachine: Sendable {
     private mutating func handleKeyDown(keyCode: UInt16, flags: UInt64, isRepeat: Bool, time: TimeInterval)
         -> [HotkeyAction]
     {
-        if case .key(let chord) = configuration.trigger, keyCode == chord.keyCode {
+        if let chord = triggerChord(forKeyCode: keyCode) {
             if isRepeat || triggerPress.isDown { return [] }
             if chord.matches(keyCode: keyCode, flags: flags) { return press(time: time, clean: true) }
         }
@@ -154,6 +167,13 @@ public struct HotkeyStateMachine: Sendable {
     }
 
     // MARK: Trigger
+
+    /// The ordinary-key trigger, configured or additional, whose key code is `keyCode`.
+    private func triggerChord(forKeyCode keyCode: UInt16) -> KeyChord? {
+        if let chord = configuration.trigger.chord, chord.keyCode == keyCode { return chord }
+        if let chord = configuration.additionalTrigger, chord.keyCode == keyCode { return chord }
+        return nil
+    }
 
     private mutating func press(time: TimeInterval, clean: Bool) -> [HotkeyAction] {
         triggerPress = clean ? .clean(startTime: time) : .unclean

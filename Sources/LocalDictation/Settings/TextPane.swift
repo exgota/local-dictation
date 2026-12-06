@@ -39,32 +39,38 @@ struct AppExceptionEntry: Identifiable {
     ]
 }
 
-struct TextAndRulesPane: View {
+struct TextPane: View {
     @ObservedObject var settings: DictationSettings
     @State private var showsCorrections = false
 
     var body: some View {
         Form {
-            Section("Formatting") {
+            Section {
                 Toggle("Remove fillers and format text", isOn: Binding(
                     get: { settings.configuration.profiles.defaultProfile == .chat },
                     set: { settings.configuration.profiles.defaultProfile = $0 ? .chat : .verbatim }))
-            }
-            Section("Corrections") {
-                Toggle("Apply corrections", isOn: $settings.configuration.vocabularyCorrectionsEnabled)
-                LabeledContent("Corrections") {
+                HStack(spacing: 10) {
+                    Toggle("Apply corrections", isOn: $settings.configuration.vocabularyCorrectionsEnabled)
                     Button("Edit…") { showsCorrections = true }.accessibilityLabel("Edit corrections")
-                }.disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+                        .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+                }
             }
-            ApplicationRulesSection(settings: settings, exclusions: false)
+            SettingsGroupSeparator()
+            Section {
+                ApplicationList(settings: settings, exclusions: false)
+            }
         }.sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
     }
 }
 
-struct ApplicationRulesSection: View {
+/// The app rules table, or the apps excluded from repair, as one labeled row. The list ends in an Add App… row, and
+/// each removable row carries its own remove button, shown while the pointer is over the row.
+struct ApplicationList: View {
     @ObservedObject var settings: DictationSettings
     let exclusions: Bool
-    @State private var selection: String?
+    @State private var hoveredEntry: String?
+    @State private var addedEntry: String?
+    @State private var listHeight: CGFloat = 0
     #if DEBUG || MOON_DIAGNOSTICS
     @Environment(\.diagnosticApplicationRules) private var diagnosticApplicationRules
     #endif
@@ -81,44 +87,50 @@ struct ApplicationRulesSection: View {
     }
 
     var body: some View {
-        Section {
-            let applications = entries
-            if !applications.isEmpty {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(applications) { entry in
-                            row(entry).padding(.vertical, 4)
-                            if entry.id != applications.last?.id { Divider() }
+        LabeledContent(exclusions ? "Excluded apps:" : "App rules:") {
+            VStack(alignment: .leading, spacing: 6) {
+                let applications = entries
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(applications) { entry in
+                                row(entry).padding(.horizontal, 6).padding(.vertical, 3).id(entry.id)
+                                Divider().padding(.leading, 34)
+                            }
+                            addRow.padding(.horizontal, 6).padding(.vertical, 5)
                         }
+                        .scrollTargetLayout()
+                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollPosition(id: $addedEntry, anchor: .center)
+                    .frame(height: min(max(listHeight, 30), 140))
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(CGFloat(applications.count) * 40, exclusions ? 150 : 80))
-            }
-            SettingsAddRemoveControl(removeEnabled: removable, add: add, remove: remove).fixedSize()
-        } header: { Text(exclusions ? "Excluded apps" : "App rules") } footer: {
-            if exclusions {
-                Text("No local or cloud repair runs in these apps. Password managers and apps set to “Do not insert” are always skipped.")
-                    .font(.caption).foregroundStyle(.secondary)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .frame(width: 300)
+                .alignmentGuide(.firstTextBaseline) { _ in 22 }
+                Text(exclusions ? "Password managers and apps set to “Do not insert” are always skipped."
+                                : "Other apps follow Remove fillers and format text.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).frame(width: 300, alignment: .leading)
             }
         }
     }
 
     private func row(_ entry: AppExceptionEntry) -> some View {
-        HStack {
-            Button { selection = entry.id } label: {
-                HStack {
-                    Image(nsImage: entry.url.map { NSWorkspace.shared.icon(forFile: $0.path) }
-                          ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!)
-                        .resizable().frame(width: 20, height: 20)
-                    VStack(alignment: .leading) {
-                        Text(entry.name)
-                        if !exclusions && entry.builtIn { Text("Built in").font(.caption).foregroundStyle(.secondary) }
-                    }
-                    Spacer()
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            .accessibilityAddTraits(selection == entry.id ? .isSelected : [])
+        let removable = exclusions || !entry.builtIn
+        return HStack {
+            HStack {
+                Image(nsImage: entry.url.map { NSWorkspace.shared.icon(forFile: $0.path) }
+                      ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!)
+                    .resizable().frame(width: 20, height: 20).accessibilityHidden(true)
+                VStack(alignment: .leading) {
+                    Text(entry.name)
+                    if !exclusions && entry.builtIn { Text("Built in").font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+            }.accessibilityElement(children: .combine)
             if !exclusions {
                 Picker("Text style for " + entry.name, selection: profileBinding(entry.id)) {
                     Text("Unformatted").tag(0)
@@ -127,11 +139,34 @@ struct ApplicationRulesSection: View {
                     Text("Do not insert").tag(3)
                 }.labelsHidden().fixedSize()
             }
+            // Every row keeps the remove button's slot, hidden until hover and empty for built-in entries, so the
+            // pickers line up and do not shift when the button appears.
+            Button { remove(entry.id) } label: {
+                Image(systemName: "minus.circle.fill").foregroundStyle(Color(nsColor: .secondaryLabelColor))
+            }
+            .buttonStyle(.borderless)
+            .help("Remove " + entry.name)
+            .accessibilityLabel("Remove " + entry.name)
+            .opacity(removable && hoveredEntry == entry.id ? 1 : 0)
+            .disabled(!removable)
+            .accessibilityHidden(!removable)
         }
-        .background(selection == entry.id ? Color.accentColor.opacity(0.14) : .clear)
+        .contentShape(Rectangle())
+        .onHover { hoveredEntry = $0 ? entry.id : (hoveredEntry == entry.id ? nil : hoveredEntry) }
+        .contextMenu { if removable { Button("Remove") { remove(entry.id) } } }
     }
 
-    private var removable: Bool { entries.contains { $0.id == selection && (exclusions || !$0.builtIn) } }
+    private var addRow: some View {
+        Button(action: add) {
+            Label(exclusions ? "Exclude App…" : "Add App…", systemImage: "plus.circle.fill")
+                .labelStyle(SettingsAddRowLabelStyle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.accentColor)
+        .pointerStyle(.link)
+    }
 
     private func profileBinding(_ identifier: String) -> Binding<Int> {
         Binding(get: {
@@ -154,19 +189,28 @@ struct ApplicationRulesSection: View {
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.prompt = "Add"
         guard panel.runModal() == .OK, let url = panel.url, let identifier = Bundle(url: url)?.bundleIdentifier else { return }
-        if let entry = entries.first(where: { $0.id.caseInsensitiveCompare(identifier) == .orderedSame }) { selection = entry.id; return }
+        if let entry = entries.first(where: { $0.id.caseInsensitiveCompare(identifier) == .orderedSame }) { addedEntry = entry.id; return }
         if exclusions { settings.configuration.textRepair.excludedApplications.insert(identifier) }
         else { settings.configuration.profiles.overrides[identifier] = settings.configuration.profiles.profile(forBundleIdentifier: identifier) }
-        selection = identifier
+        addedEntry = identifier
     }
 
-    private func remove() {
-        guard removable, let selection else { return }
+    private func remove(_ identifier: String) {
         if exclusions {
             settings.configuration.textRepair.excludedApplications = settings.configuration.textRepair.excludedApplications.filter {
-                $0.caseInsensitiveCompare(selection) != .orderedSame
+                $0.caseInsensitiveCompare(identifier) != .orderedSame
             }
-        } else { settings.configuration.profiles.overrides[selection] = nil }
-        self.selection = nil
+        } else { settings.configuration.profiles.overrides[identifier] = nil }
+        if hoveredEntry == identifier { hoveredEntry = nil }
+    }
+}
+
+/// The Add App… row's label: the icon sits in the same 20 pt column as the app icons above it.
+private struct SettingsAddRowLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.icon.font(.system(size: 16)).frame(width: 20, height: 20)
+            configuration.title
+        }
     }
 }

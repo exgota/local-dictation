@@ -19,6 +19,50 @@ final class InterfacePersistenceTests: XCTestCase {
         XCTAssertEqual(decoded.profiles.defaultProfile, .verbatim)
     }
 
+    func testSecondDictationKeyDefaultsOnAndTurnsOffTheAdditionalTrigger() throws {
+        let older = try JSONDecoder().decode(DictationConfiguration.self, from: Data("{}".utf8))
+        XCTAssertTrue(older.acceptsAdditionalTrigger)
+        XCTAssertEqual(older.hotkeyConfiguration.additionalTrigger, .mouseButtonTrigger)
+        let malformed = try JSONDecoder().decode(DictationConfiguration.self, from: Data(#"{"acceptsAdditionalTrigger":"yes"}"#.utf8))
+        XCTAssertTrue(malformed.acceptsAdditionalTrigger)
+        XCTAssertEqual(malformed.invalidKeys, ["acceptsAdditionalTrigger"])
+        var configuration = DictationConfiguration()
+        configuration.acceptsAdditionalTrigger = false
+        let saved = try JSONDecoder().decode(DictationConfiguration.self, from: JSONEncoder().encode(configuration))
+        XCTAssertFalse(saved.acceptsAdditionalTrigger)
+        XCTAssertNil(saved.hotkeyConfiguration.additionalTrigger)
+    }
+
+    @MainActor func testFailedSaveIsReportedAndRetried() throws {
+        let folder = try directory()
+        let file = folder.appendingPathComponent("settings.json")
+        let settings = DictationSettings(fileURL: file)
+        XCTAssertNil(settings.saveFailure)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        settings.configuration.triggerMode = .hold
+        XCTAssertNotNil(settings.saveFailure)
+        XCTAssertEqual(settings.configuration.triggerMode, .hold, "The change stays in effect until the app quits")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        settings.retrySave()
+        XCTAssertNil(settings.saveFailure)
+        XCTAssertEqual(DictationSettings.readConfiguration(fileURL: file).triggerMode, .hold)
+    }
+
+    func testOneChordCannotBeAssignedToTwoShortcuts() {
+        var configuration = DictationConfiguration()
+        let repaste = KeyChord.defaultRepaste
+        XCTAssertTrue(configuration.assignsChord(repaste, toAnotherShortcutThan: .pause))
+        XCTAssertTrue(configuration.assignsChord(repaste, toAnotherShortcutThan: .dictation))
+        XCTAssertFalse(configuration.assignsChord(repaste, toAnotherShortcutThan: .repaste), "Recording the same chord again is allowed")
+        let pause = KeyChord(keyCode: VirtualKey.letterV, modifiers: [.control, .option])
+        XCTAssertFalse(configuration.assignsChord(pause, toAnotherShortcutThan: .pause))
+        configuration.trigger = .key(pause)
+        XCTAssertTrue(configuration.assignsChord(pause, toAnotherShortcutThan: .pause))
+        XCTAssertFalse(configuration.assignsChord(.mouseButtonTrigger, toAnotherShortcutThan: .dictation),
+                       "F18 as the dictation key only repeats the second dictation key")
+    }
+
     @MainActor func testCorrectionsPreserveAllFormsWhenOnlyReplacementChanges() throws {
         let file = try directory().appendingPathComponent("vocabulary.json")
         let original = VocabularyCorrections(corrections: [
@@ -58,7 +102,7 @@ final class InterfacePersistenceTests: XCTestCase {
 
     @MainActor func testMenuReflectsHistoryPauseRecordingAndLoginState() {
         let menu = NSMenu()
-        StatusMenu.populate(menu, state: .init(recording: true, canPaste: true, keepsHistory: true, paused: true, opensAtLogin: true), target: nil)
+        StatusMenu.populate(menu, state: .init(recording: true, canPaste: true, showsHistory: true, paused: true, opensAtLogin: true), target: nil)
         XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "separator" : String($0.title.split(separator: "\t", omittingEmptySubsequences: false)[0]) }, [
             "Stop dictation", "Paste last text", "Show history", "Resume all shortcuts", "separator", "Open at login", "Settings…", "Quit Local Dictation",
         ])

@@ -1,30 +1,14 @@
 import SwiftUI
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, modelsAndRepair, textAndRules, privacyAndHistory
+    case general, text, repair, history
     var id: Self { self }
     var title: String {
         switch self {
         case .general: "General"
-        case .modelsAndRepair: "Models & repair"
-        case .textAndRules: "Text & rules"
-        case .privacyAndHistory: "Privacy & history"
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .general: "gearshape.fill"
-        case .modelsAndRepair: "sparkles"
-        case .textAndRules: "textformat"
-        case .privacyAndHistory: "hand.raised.fill"
-        }
-    }
-    var tint: Color {
-        switch self {
-        case .general: .gray
-        case .modelsAndRepair: .purple
-        case .textAndRules: .orange
-        case .privacyAndHistory: .blue
+        case .text: "Text"
+        case .repair: "Repair"
+        case .history: "History"
         }
     }
 }
@@ -33,14 +17,14 @@ enum SettingsAnchor: Hashable {
     case microphone, speechModel, accessibility, functionKey, baseURL, key, model, appleIntelligence, folder, update
     var pane: SettingsPane {
         switch self {
-        case .microphone, .accessibility, .functionKey, .update: .general
-        case .folder: .privacyAndHistory
-        default: .modelsAndRepair
+        case .microphone, .speechModel, .accessibility, .functionKey, .update: .general
+        case .baseURL, .key, .model, .appleIntelligence: .repair
+        case .folder: .history
         }
     }
 }
 
-struct SettingsNotices {
+struct SettingsNotices: Equatable {
     var accessibilityOff = false
     var microphoneOff = false
     var model: ModelController.State = .ready
@@ -51,13 +35,8 @@ struct SettingsAttention: Identifiable, Equatable {
     let id: SettingsAnchor
     let title: String
     let detail: String
-    var tint: Color {
-        switch id {
-        case .microphone, .speechModel, .accessibility: .red
-        case .update: .accentColor
-        default: .orange
-        }
-    }
+    /// An available update is news, not a problem, so it does not mark its tab.
+    var marksTab: Bool { id != .update }
 
     static func items(configuration: DictationConfiguration, notices: SettingsNotices, availability: AppleIntelligenceAvailability,
                       status: CloudModelCatalogStore.Status, problem: CloudModelCatalogStore.Problem?,
@@ -67,7 +46,7 @@ struct SettingsAttention: Identifiable, Equatable {
         if notices.microphoneOff { add(.microphone, "Microphone", "Access is off") }
         switch notices.model {
         case .notInstalled: add(.speechModel, "Speech model", "Not downloaded")
-        case .failed: add(.speechModel, "Speech model", "Download failed")
+        case .failed(let stage, _): add(.speechModel, "Speech model", stage == .download ? "Download failed" : "Couldn’t load")
         default: break
         }
         if notices.accessibilityOff { add(.accessibility, "Accessibility", "Access is off") }
@@ -88,48 +67,6 @@ struct SettingsAttention: Identifiable, Equatable {
         if configuration.transcriptFolder.isEnabled && folderFailed { add(.folder, "Transcript folder", "Can’t save files") }
         if let update { add(.update, "Update available", "Version " + update) }
         return items
-    }
-}
-
-struct SettingsAttentionBanner: View {
-    let items: [SettingsAttention]
-    let reveal: (SettingsAnchor) -> Void
-    @State var expanded = false
-
-    var body: some View {
-        if let first = items.first {
-            VStack(alignment: .leading, spacing: 4) {
-                if expanded && items.count > 1 {
-                    ScrollView { VStack(alignment: .leading, spacing: 6) { ForEach(items) { row($0) } } }
-                        .frame(height: min(180, CGFloat(items.count) * 38))
-                } else { row(first) }
-                if items.count > 1 {
-                    Button(expanded ? "Show less" : "+\(items.count - 1) more") { expanded.toggle() }
-                        .accessibilityLabel(expanded ? "Show less" : "\(items.count - 1) more")
-                        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                        .font(.caption.weight(.medium)).padding(.leading, 14)
-                }
-            }
-            .buttonStyle(.plain)
-            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-            .background(first.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9))
-            .padding(10)
-            .onChange(of: first, initial: true) { _, item in
-                AccessibilityNotification.Announcement("Needs attention: \(item.title), \(item.detail)").post()
-            }
-        }
-    }
-
-    private func row(_ item: SettingsAttention) -> some View {
-        Button { reveal(item.id) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Circle().fill(item.tint).frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.title).font(.callout.weight(.semibold))
-                    Text(item.detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.accessibilityLabel("\(item.title), \(item.detail)")
     }
 }
 

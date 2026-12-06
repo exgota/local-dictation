@@ -6,6 +6,9 @@ import TranscriptHistory
 /// steps. Also writes the opt-in history and transcript files.
 @MainActor final class TranscriptPipeline: ObservableObject {
     @Published private(set) var historyRevision = 0
+    /// Whether the history holds entries, whether or not new dictations are still saved to it, so saved dictations stay
+    /// reachable to read or clear after history is turned off.
+    @Published private(set) var hasStoredHistory = false
     struct Prepared {
         let profile: TranscriptProfile
         let finalText: String
@@ -124,10 +127,24 @@ import TranscriptHistory
                 timestamp: Date(), durationSeconds: durationSeconds, rawText: rawText, finalText: finalText,
                 applicationBundleIdentifier: bundleIdentifier, applicationName: applicationName))
             historyRevision += 1
+            hasStoredHistory = true
         } catch {
             dictationLog.error("history append failed: \(error.localizedDescription)")
         }
     }
+
+    /// Reads whether the history holds entries. A missing database is not created.
+    func refreshStoredHistory() async {
+        guard history != nil || FileManager.default.fileExists(atPath: ApplicationFiles.historyURL.path) else {
+            hasStoredHistory = false
+            return
+        }
+        do { hasStoredHistory = try await !historyStore().recentEntries(limit: 1).isEmpty }
+        catch { dictationLog.error("history could not be read: \(error.localizedDescription)") }
+    }
+
+    /// Records the entry count the history window just read, after a deletion or a clear.
+    func noteStoredHistory(count: Int) { hasStoredHistory = count > 0 }
 
     func historyStore() throws -> TranscriptHistoryStore {
         if let history { return history }

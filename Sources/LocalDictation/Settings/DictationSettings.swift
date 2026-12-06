@@ -24,6 +24,11 @@ struct TranscriptFolderConfiguration: Codable, Equatable {
     var url: URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true) }
 }
 
+/// A configurable keyboard shortcut.
+enum ShortcutRole {
+    case dictation, repaste, pause
+}
+
 /// Every user setting, stored as `settings.json`. Missing keys take their defaults, so the file can be edited by hand
 /// and keeps working across versions that add settings.
 struct DictationConfiguration: Codable, Equatable {
@@ -31,6 +36,8 @@ struct DictationConfiguration: Codable, Equatable {
     var triggerMode: TriggerMode = .toggle
     var repasteChord: KeyChord? = .defaultRepaste
     var pauseChord: KeyChord? = nil
+    /// F18 also starts and stops dictation, for a mouse button mapped to it in the mouse's own software.
+    var acceptsAdditionalTrigger = true
     /// Recording stops and transcribes after this long, in case a key-up was missed.
     var maximumRecordingMinutes = 20
     /// Core Audio device UID; nil selects the system default input.
@@ -48,7 +55,16 @@ struct DictationConfiguration: Codable, Equatable {
     var transcriptFolder = TranscriptFolderConfiguration()
 
     var hotkeyConfiguration: HotkeyConfiguration {
-        HotkeyConfiguration(trigger: trigger, mode: triggerMode, repasteChord: repasteChord, pauseChord: pauseChord)
+        HotkeyConfiguration(
+            trigger: trigger, mode: triggerMode, repasteChord: repasteChord, pauseChord: pauseChord,
+            additionalTrigger: acceptsAdditionalTrigger ? .mouseButtonTrigger : nil)
+    }
+
+    /// Whether `chord` is already assigned to a shortcut other than `role`. Two assignments of one chord leave one of
+    /// them unreachable, because the event tap handles each key press once.
+    func assignsChord(_ chord: KeyChord, toAnotherShortcutThan role: ShortcutRole) -> Bool {
+        let assignments: [(ShortcutRole, KeyChord?)] = [(.dictation, trigger.chord), (.repaste, repasteChord), (.pause, pauseChord)]
+        return assignments.contains { $0.0 != role && $0.1 == chord }
     }
 
     /// Keys present in the file whose values could not be read and were replaced by defaults.
@@ -78,6 +94,7 @@ struct DictationConfiguration: Codable, Equatable {
         triggerMode = value(.triggerMode, defaults.triggerMode)
         repasteChord = optional(.repasteChord, defaults.repasteChord)
         pauseChord = optional(.pauseChord, defaults.pauseChord)
+        acceptsAdditionalTrigger = value(.acceptsAdditionalTrigger, defaults.acceptsAdditionalTrigger)
         maximumRecordingMinutes = min(1_440, max(1, value(.maximumRecordingMinutes, defaults.maximumRecordingMinutes)))
         inputDeviceIdentifier = optional(.inputDeviceIdentifier, defaults.inputDeviceIdentifier)
         stopsAfterSilence = value(.stopsAfterSilence, defaults.stopsAfterSilence)
@@ -102,6 +119,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(triggerMode, forKey: .triggerMode)
         try container.encode(repasteChord, forKey: .repasteChord)
         try container.encode(pauseChord, forKey: .pauseChord)
+        try container.encode(acceptsAdditionalTrigger, forKey: .acceptsAdditionalTrigger)
         try container.encode(maximumRecordingMinutes, forKey: .maximumRecordingMinutes)
         try container.encode(inputDeviceIdentifier, forKey: .inputDeviceIdentifier)
         try container.encode(stopsAfterSilence, forKey: .stopsAfterSilence)
@@ -116,7 +134,7 @@ struct DictationConfiguration: Codable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case trigger, triggerMode, repasteChord, pauseChord, maximumRecordingMinutes, inputDeviceIdentifier
+        case trigger, triggerMode, repasteChord, pauseChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
         case vocabularyCorrectionsEnabled, textRepair, keepsHistory, transcriptFolder
     }
@@ -147,12 +165,15 @@ enum ApplicationFiles {
             guard configuration != oldValue else { return }
             let repair = configuration.textRepair, oldRepair = oldValue.textRepair
             if repair.mode != oldRepair.mode || repair.endpoint != oldRepair.endpoint { modelCatalogs.reset() }
-            else { modelCatalogs.clearFailures() }
+            else if repair != oldRepair { modelCatalogs.clearFailures() }
             if configuration.transcriptFolder != oldValue.transcriptFolder { failedTranscriptFolder = nil }
             if !isReloading { save() }
         }
     }
     @Published private(set) var lastFileError: String?
+    /// Why the last write of `settings.json` failed; nil after a successful write. The change stays in effect until the
+    /// app quits.
+    @Published private(set) var saveFailure: String?
 
     private let fileURL: URL
     private var isReloading = false
@@ -179,14 +200,18 @@ enum ApplicationFiles {
         }
     }
 
+    /// Writes the settings again after a failed save.
+    func retrySave() { save() }
+
     private func save() {
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(configuration).write(to: fileURL, options: .atomic)
-            lastFileError = nil
+            saveFailure = nil
         } catch {
-            lastFileError = "Settings could not be saved: \(error.localizedDescription)"
+            saveFailure = error.localizedDescription
+            dictationLog.error("settings.json could not be saved: \(error.localizedDescription)")
         }
     }
 

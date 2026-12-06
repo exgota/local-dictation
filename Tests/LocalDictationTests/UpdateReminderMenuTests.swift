@@ -30,11 +30,11 @@ final class UpdateReminderMenuTests: XCTestCase {
 
     @MainActor func testRebuildingMenuKeepsOneReminderAndClearingPendingUpdateRemovesIt() {
         let menu = NSMenu()
-        StatusMenu.populate(menu, state: .init(keepsHistory: true, hasPendingUpdate: true), target: nil)
-        StatusMenu.populate(menu, state: .init(keepsHistory: true, hasPendingUpdate: true), target: nil)
+        StatusMenu.populate(menu, state: .init(showsHistory: true, hasPendingUpdate: true), target: nil)
+        StatusMenu.populate(menu, state: .init(showsHistory: true, hasPendingUpdate: true), target: nil)
         XCTAssertEqual(menu.items.filter { $0.title == "Install update…" }.count, 1)
         XCTAssertNotNil(menu.item(withTitle: "Show history"))
-        StatusMenu.populate(menu, state: .init(keepsHistory: true), target: nil)
+        StatusMenu.populate(menu, state: .init(showsHistory: true), target: nil)
         XCTAssertNil(menu.item(withTitle: "Install update…"))
         let loginIndex = menu.indexOfItem(withTitle: "Open at login")
         XCTAssertTrue(menu.item(at: loginIndex - 1)?.isSeparatorItem == true)

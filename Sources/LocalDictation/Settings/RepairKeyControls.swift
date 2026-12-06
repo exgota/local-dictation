@@ -24,11 +24,10 @@ struct RepairKeyControls: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("API key")
+        LabeledContent("API key:") { VStack(alignment: .leading, spacing: 6) {
             HStack {
                 SecureField("API key", text: $draft, prompt: Text(saved ? "Replace saved key" : (repair.provider == .custom ? "Optional" : "Enter API key")))
-                    .labelsHidden().textFieldStyle(.roundedBorder).accessibilityLabel("API key for \(repair.provider.displayName)")
+                    .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 200).accessibilityLabel("API key for \(repair.provider.displayName)")
                     .focused(focused, equals: .key).onSubmit(save)
                     .onChange(of: draft) { testIdentifier = nil }
                 Button("Save", action: save).buttonStyle(.borderedProminent)
@@ -44,7 +43,7 @@ struct RepairKeyControls: View {
                     .font(.caption).foregroundStyle(persistentError == nil ? feedbackColor : .red)
                     .frame(minHeight: 16).accessibilityAddTraits(.updatesFrequently)
             }
-        }
+        } }
         .alert("Remove the saved API key?", isPresented: $confirmsRemoval) {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive, action: remove)

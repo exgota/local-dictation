@@ -110,6 +110,7 @@ struct HistoryView: View {
         guard loadsArchive else { return }
         do {
             entries = try await pipeline.historyStore().recentEntries(limit: Int.max)
+            pipeline.noteStoredHistory(count: entries.count)
             if selectFirst && selection == nil { selection = entries.first?.identifier }
             if let selection, !entries.contains(where: { $0.identifier == selection }) { self.selection = nil }
         } catch { errorMessage = "History could not be read. Try again." }

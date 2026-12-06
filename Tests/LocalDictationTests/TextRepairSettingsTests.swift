@@ -145,34 +145,68 @@ final class TextRepairSettingsTests: XCTestCase {
         XCTAssertEqual(TranscriptRepairPermission.current(for: nil, configuration: settings), .init())
     }
 
-    @MainActor func testExpandedSettingsFitNarrowDisplaysAndRespondToRepairMode() throws {
+    @MainActor func testWindowGrowsOnlyWhenRepairBecomesTheTallestPane() throws {
         let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
         let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
-        let hosting = NSHostingController(rootView: SettingsView(settings: settings, availability: .available, initialPane: .modelsAndRepair))
-        hosting.sizingOptions = []
-        let window = SettingsWindowController.makeWindow(hosting)
+        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .repair)
+        let window = SettingsWindowController.makeWindow(tabs)
         defer { window.close() }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         func settle() {
             window.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            tabs.fitWindow()
             window.layoutIfNeeded()
+        }
+        func repairFields() -> [NSTextField] {
+            descendants(tabs.view).compactMap { $0 as? NSTextField }.filter { $0.isEditable && $0.isEnabled }
         }
         settings.configuration.textRepair.mode = .off
         settle()
-        XCTAssertEqual(window.frame.size, NSSize(width: 680, height: 500))
-        XCTAssertFalse(descendants(hosting.view).contains { $0 is NSSecureTextField })
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).width, SettingsPaneRoot.width)
+        XCTAssertEqual(window.title, "Repair")
+        XCTAssertFalse(descendants(tabs.view).contains { $0 is NSSecureTextField })
+        let offHeight = window.frame.height
         settings.configuration.textRepair.mode = .cloud
         settle()
-        XCTAssertTrue(descendants(hosting.view).contains { $0 is NSSecureTextField })
-        let presetFieldCount = descendants(hosting.view).compactMap { $0 as? NSTextField }.filter(\.isEditable).count
+        XCTAssertTrue(descendants(tabs.view).contains { $0 is NSSecureTextField })
+        XCTAssertEqual(window.frame.height, offHeight, accuracy: 1, "General is still the tallest pane")
+        let presetFieldCount = repairFields().count
+        // The custom server fields alone leave Repair a little shorter than General, so two excluded apps that ship
+        // with every Mac add the height that makes it the tallest pane.
+        settings.configuration.textRepair.excludedApplications = ["com.apple.TextEdit", "com.apple.Safari"]
         settings.configuration.textRepair.provider = .custom
         settle()
-        let fields = descendants(hosting.view).compactMap { $0 as? NSTextField }
-        XCTAssertGreaterThan(fields.filter(\.isEditable).count, presetFieldCount)
+        XCTAssertGreaterThan(repairFields().count, presetFieldCount)
+        XCTAssertGreaterThan(window.frame.height, offHeight, "The custom server fields make Repair the tallest pane")
         settings.configuration.textRepair.mode = .off
         settle()
-        XCTAssertFalse(descendants(hosting.view).contains { $0 is NSSecureTextField })
+        XCTAssertFalse(descendants(tabs.view).contains { $0 is NSSecureTextField })
+        XCTAssertEqual(window.frame.height, offHeight, accuracy: 1)
+    }
+
+    @MainActor func testEveryTabTitlesTheWindowAndKeepsOneHeight() throws {
+        let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
+        let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
+        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .general)
+        let window = SettingsWindowController.makeWindow(tabs)
+        defer { window.close() }
+        window.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        tabs.fitWindow()
+        let height = window.frame.height
+        // A Retina window frame rounds to half points, so the content can differ from the preferred size by 0.5.
+        let content = window.contentRect(forFrameRect: window.frame).size
+        XCTAssertEqual(content.width, tabs.preferredContentSize.width, accuracy: 1)
+        XCTAssertEqual(content.height, tabs.preferredContentSize.height, accuracy: 1)
+        for pane in SettingsPane.allCases.reversed() {
+            tabs.select(pane)
+            window.layoutIfNeeded()
+            XCTAssertEqual(window.title, pane.title)
+            XCTAssertEqual(window.toolbar?.selectedItemIdentifier?.rawValue, pane.rawValue)
+            XCTAssertEqual(window.frame.height, height, "Switching tabs never resizes the window")
+        }
+        XCTAssertEqual(window.toolbar?.items.map(\.label), SettingsPane.allCases.map(\.title))
     }
 
     func testLegacyModeMigrationPreservesEachConsentCombination() throws {

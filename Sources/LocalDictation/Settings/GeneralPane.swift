@@ -1,4 +1,3 @@
-import AppKit
 import DictationCore
 import SwiftUI
 
@@ -8,9 +7,12 @@ struct GeneralPane: View {
     let suspendShortcuts: (Bool) -> Void
     let previewSound: () -> Void
     let openPermission: (String) -> Void
+    let download: () -> Void
+    let cancelDownload: () -> Void
     let checkForUpdates: () -> Void
     @StateObject private var devices = AudioInputDeviceCatalog()
     @State private var capturesKey = false
+    @Environment(\.openURL) private var openURL
 
     private var triggerChoices: [TriggerKey] {
         var choices: [TriggerKey] = [.function, .rightCommand, .rightOption]
@@ -20,96 +22,94 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
-            if notices.microphoneOff || notices.accessibilityOff || fnConflict || settings.pendingUpdateVersion != nil {
-                Section {
-                    if notices.microphoneOff {
-                        notice("Microphone access is off", button: "Open System Settings") {
-                            openPermission(PermissionMonitor.microphoneSettingsAnchor)
-                        }.settingsAnchor(.microphone)
+            Section {
+                LabeledContent("Speech model:") {
+                    HStack(spacing: 8) {
+                        Text("Parakeet Ultra")
+                        SpeechModelStatus(model: notices.model, download: download, cancelDownload: cancelDownload)
                     }
-                    if notices.accessibilityOff {
-                        notice("Accessibility access is off", button: "Open System Settings") {
-                            openPermission(PermissionMonitor.accessibilitySettingsAnchor)
-                        }.settingsAnchor(.accessibility)
-                    }
-                    if fnConflict {
-                        notice("macOS also uses the fn key", detail: "Set “Press fn key to” to “Do Nothing”.",
-                               color: .orange, button: "Open Keyboard Settings") {
-                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
-                        }.settingsAnchor(.functionKey)
-                    }
-                    if let version = settings.pendingUpdateVersion {
-                        notice("Version \(version) is available", icon: "arrow.down.circle.fill", color: .accentColor,
-                               button: "Install update…", action: checkForUpdates).settingsAnchor(.update)
-                    }
+                }.settingsAnchor(.speechModel)
+                if let version = settings.pendingUpdateVersion {
+                    SettingsUpdateRow(version: version, install: checkForUpdates).settingsAnchor(.update)
                 }
             }
-            Section("Dictation") {
-                CompactSettingsRows {
-                    Picker("Dictation key", selection: Binding(get: { triggerChoices.firstIndex(of: settings.configuration.trigger) ?? 0 }, set: {
-                        if triggerChoices.indices.contains($0) { settings.configuration.trigger = triggerChoices[$0] }
-                        else { capturesKey = true }
-                    })) {
-                        ForEach(triggerChoices.indices, id: \.self) { Text(triggerChoices[$0].displayName).tag($0) }
-                        Divider()
-                        Text("Other key…").tag(-1)
-                    }
-                    Picker("Recording mode", selection: $settings.configuration.triggerMode) {
-                        Text("Press to start and stop").tag(TriggerMode.toggle)
-                        Text("Hold to record").tag(TriggerMode.hold)
-                        Text("Hold, or double-press to lock").tag(TriggerMode.doubleTapLock)
-                    }
+            SettingsGroupSeparator()
+            Section {
+                Picker("Dictation key:", selection: Binding(get: { triggerChoices.firstIndex(of: settings.configuration.trigger) ?? 0 }, set: {
+                    if triggerChoices.indices.contains($0) { settings.configuration.trigger = triggerChoices[$0] }
+                    else { capturesKey = true }
+                })) {
+                    ForEach(triggerChoices.indices, id: \.self) { Text(triggerChoices[$0].displayName).tag($0) }
+                    Divider()
+                    Text("Other key…").tag(-1)
+                }.fixedSize()
+                if !dictationKeyProblems.isEmpty { SettingsProblemFootnoteGroup(problems: dictationKeyProblems) }
+                Picker("Recording mode:", selection: $settings.configuration.triggerMode) {
+                    Text("Press to start and stop").tag(TriggerMode.toggle)
+                    Text("Hold to record").tag(TriggerMode.hold)
+                    Text("Hold, or double-press to lock").tag(TriggerMode.doubleTapLock)
+                }.fixedSize()
+            }
+            SettingsGroupSeparator()
+            Section {
+                LabeledContent("Paste last dictation:") {
+                    SettingsShortcutField(chord: $settings.configuration.repasteChord, suspendShortcuts: suspendShortcuts,
+                                          isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .repaste) })
+                }
+                LabeledContent("Pause all shortcuts:") {
+                    SettingsShortcutField(chord: $settings.configuration.pauseChord, suspendShortcuts: suspendShortcuts,
+                                          isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .pause) })
                 }
             }
-            Section("Shortcuts") {
-                CompactSettingsRows {
-                    LabeledContent("Paste last dictation") {
-                        SettingsShortcutField(chord: $settings.configuration.repasteChord, suspendShortcuts: suspendShortcuts)
+            SettingsGroupSeparator()
+            Section {
+                Picker("Microphone:", selection: $settings.configuration.inputDeviceIdentifier) {
+                    Text("System default").tag(String?.none)
+                    Divider()
+                    ForEach(devices.devices, id: \.identifier) { Text($0.name).tag(Optional($0.identifier)) }
+                    if let id = settings.configuration.inputDeviceIdentifier, !devices.devices.contains(where: { $0.identifier == id }) {
+                        Text("Unavailable microphone").tag(Optional(id))
                     }
-                    LabeledContent("Pause all shortcuts") {
-                        SettingsShortcutField(chord: $settings.configuration.pauseChord, suspendShortcuts: suspendShortcuts)
-                    }
+                }.fixedSize()
+                if notices.microphoneOff {
+                    SettingsProblemFootnote(problem: .microphone { openPermission(PermissionMonitor.microphoneSettingsAnchor) })
                 }
+                LabeledContent("Dictation sounds:") {
+                    Slider(value: $settings.configuration.cueVolume) { Text("Dictation sounds") } minimumValueLabel: {
+                        Image(systemName: "speaker.slash.fill")
+                    } maximumValueLabel: { Image(systemName: "speaker.wave.3.fill") } onEditingChanged: { editing in
+                        if !editing { previewSound() }
+                    }.labelsHidden().frame(width: 180)
+                }
+                Picker("Stop after silence:", selection: Binding(get: {
+                    settings.configuration.stopsAfterSilence ? settings.configuration.silenceStopSeconds : nil
+                }, set: { seconds in
+                    settings.configuration.stopsAfterSilence = seconds != nil
+                    if let seconds { settings.configuration.silenceStopSeconds = seconds }
+                })) {
+                    Text("Never").tag(Double?.none)
+                    Divider()
+                    ForEach(Array(Set([2, 3, 5, 8, settings.configuration.silenceStopSeconds])).sorted(), id: \.self) {
+                        Text("\($0.formatted()) seconds").tag(Optional($0))
+                    }
+                }.fixedSize()
+                Picker("Recording limit:", selection: $settings.configuration.maximumRecordingMinutes) {
+                    ForEach(Array(Set([10, 20, 30, 60, settings.configuration.maximumRecordingMinutes])).sorted(), id: \.self) {
+                        Text($0 == 60 ? "1 hour" : "\($0) minutes").tag($0)
+                    }
+                }.fixedSize()
             }
-            Section("Recording") {
-                CompactSettingsRows {
-                    Picker("Microphone", selection: $settings.configuration.inputDeviceIdentifier) {
-                        Text("System default").tag(String?.none)
-                        Divider()
-                        ForEach(devices.devices, id: \.identifier) { Text($0.name).tag(Optional($0.identifier)) }
-                        if let id = settings.configuration.inputDeviceIdentifier, !devices.devices.contains(where: { $0.identifier == id }) {
-                            Text("Unavailable microphone").tag(Optional(id))
-                        }
-                    }
-                    LabeledContent("Dictation sounds") {
-                        Slider(value: $settings.configuration.cueVolume) { Text("Dictation sounds") } minimumValueLabel: {
-                            Image(systemName: "speaker.slash.fill")
-                        } maximumValueLabel: { Image(systemName: "speaker.wave.3.fill") } onEditingChanged: { editing in
-                            if !editing { previewSound() }
-                        }.labelsHidden().frame(width: 160)
-                    }
-                    Picker("Stop after silence", selection: Binding(get: {
-                        settings.configuration.stopsAfterSilence ? settings.configuration.silenceStopSeconds : nil
-                    }, set: { seconds in
-                        settings.configuration.stopsAfterSilence = seconds != nil
-                        if let seconds { settings.configuration.silenceStopSeconds = seconds }
-                    })) {
-                        Text("Never").tag(Double?.none)
-                        Divider()
-                        ForEach(Array(Set([2, 3, 5, 8, settings.configuration.silenceStopSeconds])).sorted(), id: \.self) {
-                            Text("\($0.formatted()) seconds").tag(Optional($0))
-                        }
-                    }
-                    Picker("Recording limit", selection: $settings.configuration.maximumRecordingMinutes) {
-                        ForEach(Array(Set([10, 20, 30, 60, settings.configuration.maximumRecordingMinutes])).sorted(), id: \.self) {
-                            Text($0 == 60 ? "1 hour" : "\($0) minutes").tag($0)
-                        }
-                    }
+            SettingsGroupSeparator()
+            Section {
+                LabeledContent("Advanced:") {
+                    Toggle("Use F18 as a second dictation key", isOn: $settings.configuration.acceptsAdditionalTrigger)
+                        .help("For a mouse button mapped to F18")
                 }
             }
         }
         .sheet(isPresented: $capturesKey) {
-            DictationKeyCaptureSheet(suspendShortcuts: suspendShortcuts) { key in
+            DictationKeyCaptureSheet(suspendShortcuts: suspendShortcuts,
+                                     isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .dictation) }) { key in
                 if let key { settings.configuration.trigger = key }
                 capturesKey = false
             }
@@ -118,31 +118,35 @@ struct GeneralPane: View {
 
     private var fnConflict: Bool { notices.functionKeyConflict && settings.configuration.trigger == .function }
 
-    private func notice(_ title: String, detail: String? = nil, icon: String = "exclamationmark.triangle.fill",
-                        color: Color = .red, button: String, action: @escaping () -> Void) -> some View {
-        HStack {
-            Image(systemName: icon).foregroundStyle(color)
-            VStack(alignment: .leading) {
-                Text(title)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-            }.accessibilityElement(children: .combine)
-            Spacer()
-            Button(button, action: action).fixedSize()
+    /// The problems that stop the dictation key working, blocking first. They read as one footer under the key.
+    private var dictationKeyProblems: [SettingsProblem] {
+        var problems: [SettingsProblem] = []
+        if notices.accessibilityOff {
+            problems.append(.accessibility { openPermission(PermissionMonitor.accessibilitySettingsAnchor) })
         }
+        if fnConflict { problems.append(.functionKey { openURL(SettingsAttention.keyboardSettingsURL) }) }
+        return problems
     }
 }
 
-/// Keep all eight General controls in view at the fixed window height.
-private struct CompactSettingsRows<Content: View>: View {
-    @ViewBuilder var content: Content
+/// The download state of the speech model, beside its name.
+struct SpeechModelStatus: View {
+    let model: ModelController.State
+    let download: () -> Void
+    let cancelDownload: () -> Void
+
     var body: some View {
-        Group(subviews: content) { rows in
-            VStack(spacing: 0) {
-                ForEach(rows.indices, id: \.self) { index in
-                    if index != rows.startIndex { Divider() }
-                    rows[index].frame(minHeight: 25)
-                }
-            }
+        switch model {
+        case .ready: Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        case .notInstalled: Button("Download", action: download)
+        case .failed(let stage, _):
+            Text(stage == .download ? "Download failed" : "Couldn’t load").foregroundStyle(.red)
+            Button("Try again", action: download)
+        case .loading: ProgressView().controlSize(.small)
+        case .installing(_, let fraction):
+            ProgressView(value: fraction).frame(width: 90)
+            Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            Button("Cancel", action: cancelDownload)
         }
     }
 }

@@ -243,6 +243,33 @@ final class HotkeyStateMachineTests: XCTestCase {
     }
 }
 
+extension HotkeyStateMachineTests {
+    private func machineWithMouseButton(_ mode: TriggerMode) -> HotkeyStateMachine {
+        HotkeyStateMachine(
+            configuration: HotkeyConfiguration(
+                trigger: .function, mode: mode, repasteChord: .defaultRepaste, pauseChord: nil,
+                additionalTrigger: .mouseButtonTrigger))
+    }
+
+    func testAdditionalTriggerHoldsLikeTheConfiguredTrigger() {
+        var machine = machineWithMouseButton(.hold)
+        let f18 = KeyChord.mouseButtonTrigger.keyCode
+        XCTAssertEqual(machine.handle(.keyDown(keyCode: f18, flags: 0, isRepeat: false, time: 0)), [.holdBegan])
+        XCTAssertEqual(machine.handle(.keyDown(keyCode: f18, flags: 0, isRepeat: true, time: 0.5)), [])
+        XCTAssertEqual(machine.handle(.keyUp(keyCode: f18, flags: 0, time: 1)), [.holdEnded])
+        // The configured Fn trigger still works alongside it.
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: EventFlagBits.secondaryFunction, time: 2)), [.holdBegan])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: 0, time: 3)), [.holdEnded])
+    }
+
+    func testAdditionalTriggerTogglesOnRelease() {
+        var machine = machineWithMouseButton(.toggle)
+        let f18 = KeyChord.mouseButtonTrigger.keyCode
+        XCTAssertEqual(machine.handle(.keyDown(keyCode: f18, flags: 0, isRepeat: false, time: 0)), [])
+        XCTAssertEqual(machine.handle(.keyUp(keyCode: f18, flags: 0, time: 0.1)), [.toggle])
+    }
+}
+
 final class EventTapSharedStateTests: XCTestCase {
     private func event(_ kind: TappedKeyEvent.Kind, _ keyCode: UInt16, flags: UInt64 = 0, isRepeat: Bool = false) -> TappedKeyEvent {
         TappedKeyEvent(kind: kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: 0)
@@ -264,6 +291,18 @@ final class EventTapSharedStateTests: XCTestCase {
         // The key-up of a swallowed key-down is swallowed even after the dictation ended.
         XCTAssertTrue(state.shouldSwallow(event(.keyUp, VirtualKey.escape)))
         XCTAssertFalse(state.shouldSwallow(event(.keyUp, VirtualKey.escape)))
+    }
+
+    func testAdditionalTriggerSwallowedWithKeyUp() {
+        let state = EventTapSharedState()
+        state.publish(configuration: HotkeyConfiguration(
+            trigger: .function, mode: .toggle, repasteChord: .defaultRepaste, pauseChord: nil,
+            additionalTrigger: .mouseButtonTrigger))
+        let f18 = KeyChord.mouseButtonTrigger.keyCode
+        XCTAssertTrue(state.shouldSwallow(event(.keyDown, f18)))
+        XCTAssertTrue(state.shouldSwallow(event(.keyUp, f18)))
+        state.publish(dictationActive: false, paused: true)
+        XCTAssertFalse(state.shouldSwallow(event(.keyDown, f18)))
     }
 
     func testKeyTriggerSwallowedWithRepeatsAndKeyUp() {

@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- Settings now uses toolbar tabs: General, Text, Repair and History. Each pane lines its labels up in one column,
+  every tab has the same height, and switching tabs is instant. The speech model moved to General, and Excluded apps
+  moved to Repair, the only thing they affect.
+- Settings shows each problem under the setting it affects, as one short line that ends in a link to the fix, such as
+  “Microphone access is off. Turn it on in System Settings.” A small warning triangle on a tab’s icon shows which tabs
+  have one, and holding the pointer over the tab names them. Choosing the tab highlights the problem.
+- An available update is now a row in General, with an Install Update… button.
+- VoiceOver announces a problem that appears while Settings is open, and no longer reads labels from tabs that are
+  hidden.
+- A mouse button can start and stop dictation. Map it to F18 in the mouse's own software, such as Logitech G HUB.
+  To turn this off, clear Use F18 as a second dictation key at the bottom of Settings → General.
+- If a settings change can’t be saved, an alert now says it will be undone when you quit and offers Try Again.
+  Before, the change was lost silently.
+- Turning history off no longer hides dictations you already saved. Show… and Show history stay available until you
+  clear them.
+- A shortcut recorder now refuses keys another shortcut already uses, so one shortcut can no longer silently disable
+  another.
+- A cloud repair error now stays until you change the repair settings, instead of disappearing when you change an
+  unrelated setting.
+- A speech model that fails to load now says “Couldn’t load” instead of “Download failed”.
+- App rules and Excluded apps end in an Add App… row, and each app has its own remove button, replacing the
+  plus and minus buttons under the list.
+
 ## 1.2 (December 3, 2026)
 
 - Parakeet Ultra now recognizes speech on your Mac. On the first launch after upgrading from Bark, setup downloads

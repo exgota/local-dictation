@@ -109,6 +109,8 @@ struct HistorySelectableText: NSViewRepresentable {
 struct SettingsShortcutField: View {
     @Binding var chord: KeyChord?
     var suspendShortcuts: (Bool) -> Void
+    /// A chord another shortcut already uses is refused with a beep, and recording continues.
+    var isAssignedElsewhere: (KeyChord) -> Bool = { _ in false }
     @State private var recording = false
     @State private var monitor: Any?
 
@@ -133,7 +135,9 @@ struct SettingsShortcutField: View {
             if event.keyCode == VirtualKey.escape { stop(); return nil }
             if event.keyCode == 51 && modifiers.isEmpty { chord = nil; stop(); return nil }
             guard !modifiers.intersection([.control, .option, .command]).isEmpty else { NSSound.beep(); return nil }
-            chord = KeyChord(keyCode: event.keyCode, modifiers: modifiers)
+            let recorded = KeyChord(keyCode: event.keyCode, modifiers: modifiers)
+            guard !isAssignedElsewhere(recorded) else { NSSound.beep(); return nil }
+            chord = recorded
             stop()
             return nil
         }
@@ -150,6 +154,8 @@ struct SettingsShortcutField: View {
 
 struct DictationKeyCaptureSheet: View {
     var suspendShortcuts: (Bool) -> Void
+    /// A chord another shortcut already uses is refused with a beep, and the sheet keeps waiting.
+    var isAssignedElsewhere: (KeyChord) -> Bool = { _ in false }
     let finish: (TriggerKey?) -> Void
     @State private var monitor: Any?
 
@@ -174,8 +180,11 @@ struct DictationKeyCaptureSheet: View {
                 }
                 if event.keyCode == VirtualKey.escape { finish(nil); return nil }
                 let modifiers = ModifierSet(eventFlags: UInt64(event.modifierFlags.rawValue))
-                guard VirtualKey.functionKeys[event.keyCode] != nil || !modifiers.isEmpty else { NSSound.beep(); return nil }
-                finish(.key(KeyChord(keyCode: event.keyCode, modifiers: modifiers)))
+                let chord = KeyChord(keyCode: event.keyCode, modifiers: modifiers)
+                guard VirtualKey.functionKeys[event.keyCode] != nil || !modifiers.isEmpty, !isAssignedElsewhere(chord) else {
+                    NSSound.beep(); return nil
+                }
+                finish(.key(chord))
                 return nil
             }
         }

@@ -1,5 +1,5 @@
 import AppKit
-import SwiftUI
+import Combine
 
 @MainActor struct SettingsContext {
     let settings: DictationSettings
@@ -9,26 +9,51 @@ import SwiftUI
 }
 
 @MainActor final class SettingsWindowController: NSWindowController {
+    private let presentation: SettingsPresentation
+    private var observations = Set<AnyCancellable>()
+    private var functionKeyConflict = false
+
     init(context: SettingsContext, checkForUpdates: @escaping () -> Void, showHistory: @escaping () -> Void) {
-        let hosting = NSHostingController(rootView: SettingsRootView(context: context, checkForUpdates: checkForUpdates, showHistory: showHistory))
-        hosting.sizingOptions = []
-        let window = Self.makeWindow(hosting)
+        let permissions = context.permissions, model = context.model, controller = context.controller
+        presentation = SettingsPresentation(settings: context.settings, actions: SettingsActions(
+            showHistory: showHistory,
+            suspendShortcuts: { controller.setHotkeysSuspended($0, for: .shortcutCapture) },
+            previewSound: { controller.playStartCuePreview() },
+            openPermission: { permissions.openSystemSettings(anchor: $0) },
+            download: { model.install() }, cancelDownload: { model.cancelInstallation() }, checkForUpdates: checkForUpdates))
+        let window = Self.makeWindow(SettingsTabViewController(presentation: presentation))
         window.setFrameAutosaveName("Settings")
         super.init(window: window)
+        Publishers.Merge(permissions.objectWillChange, model.objectWillChange).receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateNotices(context) }.store(in: &observations)
+        controller.pipeline.$hasStoredHistory.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] in self?.presentation.hasStoredHistory = $0 }.store(in: &observations)
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.refresh(context) }.store(in: &observations)
+        NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification, object: window)
+            .sink { [weak self] _ in self?.refresh(context) }.store(in: &observations)
+        refresh(context)
     }
 
-    static func makeWindow(_ hosting: NSViewController) -> NSWindow {
-        let size = NSSize(width: 680, height: 500)
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .fullSizeContentView],
-                              backing: .buffered, defer: false)
+    static func makeWindow(_ content: NSViewController) -> NSWindow {
+        let window = NSWindow(contentViewController: content)
+        window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
-        window.title = "Local Dictation Settings"
-        window.titleVisibility = .hidden
-        window.toolbar = NSToolbar(identifier: "Settings")
-        window.toolbarStyle = .unified
-        window.contentViewController = hosting
-        window.setContentSize(size)
+        window.toolbarStyle = .preference
+        if let tabs = content as? SettingsTabViewController { window.toolbar = tabs.toolbar }
         return window
+    }
+
+    /// Reports a change that could not be written to `settings.json`, in terms of what happens to it. The system's
+    /// reason goes to the log. The first button writes it again.
+    static func makeSaveFailureAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Your Change Wasn’t Saved"
+        alert.informativeText = "It works for now, but it will be undone when Local Dictation quits. Make sure your Mac has free space, then try again."
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "OK")
+        return alert
     }
 
     @available(*, unavailable)
@@ -43,46 +68,22 @@ import SwiftUI
         showWindow(nil)
         if let window { ApplicationPresence.shared.bringToFront(window) }
     }
-}
 
-private struct SettingsRootView: View {
-    let context: SettingsContext
-    let checkForUpdates: () -> Void
-    let showHistory: () -> Void
-    @State private var availability = FoundationModelsRepairer.availability
-    @State private var functionKeyConflict = false
-    @ObservedObject var permissions: PermissionMonitor
-    @ObservedObject var model: ModelController
-
-    init(context: SettingsContext, checkForUpdates: @escaping () -> Void, showHistory: @escaping () -> Void) {
-        self.checkForUpdates = checkForUpdates
-        self.context = context
-        self.showHistory = showHistory
-        permissions = context.permissions
-        model = context.model
+    private func updateNotices(_ context: SettingsContext) {
+        let notices = SettingsNotices(accessibilityOff: !context.permissions.accessibilityGranted,
+                                      microphoneOff: !context.permissions.microphoneGranted,
+                                      model: context.model.state, functionKeyConflict: functionKeyConflict)
+        if presentation.notices != notices { presentation.notices = notices }
     }
 
-    var body: some View {
-        SettingsView(settings: context.settings,
-                     notices: SettingsNotices(accessibilityOff: !permissions.accessibilityGranted,
-                                              microphoneOff: !permissions.microphoneGranted, model: model.state, functionKeyConflict: functionKeyConflict),
-                     availability: availability,
-                     showHistory: showHistory,
-                     suspendShortcuts: { context.controller.setHotkeysSuspended($0, for: .shortcutCapture) },
-                     previewSound: { context.controller.playStartCuePreview() },
-                     openPermission: { permissions.openSystemSettings(anchor: $0) },
-                     download: { model.install() }, cancelDownload: { model.cancelInstallation() }, checkForUpdates: checkForUpdates)
-            .onAppear { refresh() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
-                if (note.object as? NSWindow)?.frameAutosaveName == "Settings" { refresh() }
-            }
-    }
-
-    private func refresh() {
-        availability = FoundationModelsRepairer.availability
+    private func refresh(_ context: SettingsContext) {
+        let availability = FoundationModelsRepairer.availability
+        if presentation.availability != availability { presentation.availability = availability }
         let usage = CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? NSNumber
         functionKeyConflict = (usage?.intValue ?? 0) != 0
+        updateNotices(context)
         context.settings.modelCatalogs.load(context.settings)
+        let pipeline = context.controller.pipeline
+        Task { await pipeline.refreshStoredHistory() }
     }
 }

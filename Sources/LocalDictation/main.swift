@@ -62,6 +62,11 @@ import SwiftUI
         .sink { [weak self] in self?.updateIcon() }
         .store(in: &subscriptions)
         updateIcon()
+        settings.$saveFailure.removeDuplicates().compactMap { $0 }.receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.presentSaveFailure() }
+            .store(in: &subscriptions)
+        let pipeline = controller.pipeline
+        Task { await pipeline.refreshStoredHistory() }
 
         commandServer = CommandServer { [weak self] command in self?.handle(command) ?? "" }
         do {
@@ -147,7 +152,7 @@ import SwiftUI
         StatusMenu.populate(menu, state: StatusMenu.State(
             recording: controller.phase == .recording, pasteChord: settings.configuration.repasteChord,
             pauseChord: settings.configuration.pauseChord,
-            canPaste: controller.lastTranscript != nil, keepsHistory: settings.configuration.keepsHistory,
+            canPaste: controller.lastTranscript != nil, showsHistory: settings.configuration.keepsHistory || controller.pipeline.hasStoredHistory,
             paused: controller.isPaused, opensAtLogin: SMAppService.mainApp.status == .enabled,
             hasPendingUpdate: hasPendingUpdate), target: self)
     }
@@ -200,6 +205,26 @@ import SwiftUI
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
             else { try SMAppService.mainApp.register() }
         } catch { dictationLog.error("Open at login could not be changed: \(error.localizedDescription)") }
+    }
+
+    /// A change that could not be written stays in effect until the app quits. Try Again writes it again; a repeated
+    /// failure shows the alert again.
+    private func presentSaveFailure() {
+        guard settings.saveFailure != nil else { return }
+        let alert = SettingsWindowController.makeSaveFailureAlert()
+        let respond: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self else { return }
+            settings.retrySave()
+            // The alert's own panel is still key while this handler runs, so the repeat waits for the next turn of
+            // the run loop, when the window underneath is key again.
+            if settings.saveFailure != nil { DispatchQueue.main.async { self.presentSaveFailure() } }
+        }
+        if let window = NSApp.keyWindow, !(window is NSPanel), window.attachedSheet == nil {
+            alert.beginSheetModal(for: window, completionHandler: respond)
+        } else {
+            NSApp.activate()
+            respond(alert.runModal())
+        }
     }
 
     private func showOnboarding() {
@@ -268,6 +293,13 @@ if commandLineArguments.first == "--render-park-sequence", commandLineArguments.
             try MoonDiagnostics.renderPark(states: URL(fileURLWithPath: commandLineArguments[1]),
                 directory: URL(fileURLWithPath: commandLineArguments[2]), composite: display.captureCoin)
         } catch { print("Park sequence render failed: \(error)"); exit(1) }
+    }
+    exit(0)
+}
+if commandLineArguments.first == "--preview-settings", commandLineArguments.count == 2 {
+    MainActor.assumeIsolated {
+        do { try SettingsPreview.run(fixture: commandLineArguments[1]) }
+        catch { print("Settings preview failed: \(error)"); exit(1) }
     }
     exit(0)
 }
