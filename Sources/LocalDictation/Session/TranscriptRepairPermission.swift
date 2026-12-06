@@ -57,7 +57,7 @@ struct TranscriptRepairPermission: Equatable {
         return allowed
     }
 
-    @MainActor private static func hasUnprotectedSubrole(_ element: AXUIElement) -> Bool {
+    @MainActor static func hasUnprotectedSubrole(_ element: AXUIElement) -> Bool {
         guard AXUIElementSetMessagingTimeout(element, 0.1) == .success,
               let role = Accessibility.string(element, kAXRoleAttribute) else { return false }
         let editable = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)

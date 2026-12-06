@@ -56,6 +56,16 @@ struct GeneralPane: View {
                     SettingsShortcutField(chord: $settings.configuration.repasteChord, suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .repaste) })
                 }
+                LabeledContent("Stop and send:") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle("Press ⌘↩ while dictating", isOn: $settings.configuration.stopAndSubmitOnCommandReturn)
+                            .disabled(settings.configuration.commandReturnIsAssigned && !settings.configuration.stopAndSubmitOnCommandReturn)
+                        Text(settings.configuration.commandReturnIsAssigned
+                             ? "Reassign the existing ⌘↩ shortcut to enable this."
+                             : "Outside dictation, ⌘↩ works as usual.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 LabeledContent("Edit selection:") {
                     SettingsShortcutField(chord: $settings.configuration.editChord, suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .edit) })

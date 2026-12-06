@@ -4,14 +4,14 @@
 
 - Settings now uses toolbar tabs: General, Text, Repair and History. Each pane lines its labels up in one column,
   every tab has the same height, and switching tabs is instant. The speech model moved to General, and Excluded apps
-  moved to Repair, the only thing they affect.
+  moved to Repair. Exclusions also protect those apps from context vocabulary harvesting.
 - Settings shows each problem under the setting it affects, as one short line that ends in a link to the fix, such as
   “Microphone access is off. Turn it on in System Settings.” A small warning triangle on a tab’s icon shows which tabs
   have one, and holding the pointer over the tab names them. Choosing the tab highlights the problem.
 - An available update is now a row in General, with an Install Update… button.
 - VoiceOver announces a problem that appears while Settings is open, and no longer reads labels from tabs that are
   hidden.
-- A mouse button can start and stop dictation. Map it to F18 in the mouse's own software, such as Logitech G HUB.
+- A mouse button can start and stop dictation. Map it to F18 in the mouse's own software.
   To turn this off, clear Use F18 as a second dictation key at the bottom of Settings → General.
 - If a settings change can’t be saved, an alert now says it will be undone when you quit and offers Try Again.
   Before, the change was lost silently.
@@ -24,6 +24,10 @@
 - A speech model that fails to load now says “Couldn’t load” instead of “Download failed”.
 - App rules and Excluded apps end in an Add App… row, and each app has its own remove button, replacing the
   plus and minus buttons under the list.
+- Stop and send is available in General. Turn it on to finish dictating with ⌘↩. After the editor confirms the
+  text at the original caret, the app sends ⌘↩ to that field. Escape cancels a pending send.
+- Select-to-Edit rewrites selected text from a spoken instruction. Assign Edit selection in General. The replacement
+  supports the editor’s Undo command. If focus moves before insertion, Paste last dictation recovers the edit.
 - Voice snippets: say a phrase such as “my calendly” and Local Dictation inserts the text you saved for it. Edit them
   in Settings → Text. A snippet's saved text is never sent to a repair model.
 - Dictated text now fits the text around the cursor: one space between words, no doubled spaces, no stray capital in

@@ -14,6 +14,8 @@ final class InsertionTargetTests: XCTestCase {
         var window = AXUIElementCreateApplication(105)
         var processIdentifier: pid_t = 106
         var focused: AXUIElement?
+        var selectedRange: CFRange?
+        var value: String?
         var children: [AXUIElement]?
         var identities: [AXUIElement: FocusedFieldIdentity] = [:]
         var identityReads: [AXUIElement] = []
@@ -41,7 +43,8 @@ final class InsertionTargetTests: XCTestCase {
                     self.identityReads.append(element)
                     let identity = self.identities[element]
                     return (identity, identity?.subrole == kAXSecureTextFieldSubrole)
-                }, children: { parent, maximumCount in
+                }, selectedRange: { _ in self.selectedRange }, textInRange: { _, _ in nil },
+                fieldValue: { _ in self.value }, isUnprotectedEditor: { _ in true }, children: { parent, maximumCount in
                     XCTAssertEqual(parent, self.parent)
                     guard let children = self.children, children.count <= maximumCount else { return nil }
                     if maximumCount == 1 { return children }
@@ -52,6 +55,95 @@ final class InsertionTargetTests: XCTestCase {
             return InsertionTarget(processIdentifier: processIdentifier, applicationName: "Test editor", bundleIdentifier: nil,
                                    focusedElement: focused, accessibility: accessibility)
         }
+    }
+
+    @MainActor func testSubmissionRequiresTheExactOriginalFieldWindowAndProcess() {
+        let tree = FieldTree()
+        let target = tree.capture()
+        XCTAssertEqual(target.submissionElement(), tree.original)
+        tree.focused = tree.replacement
+        XCTAssertNil(target.submissionElement())
+        tree.focused = tree.original
+        tree.processIdentifier += 1
+        XCTAssertNil(target.submissionElement())
+        tree.processIdentifier -= 1
+        tree.window = AXUIElementCreateApplication(107)
+        XCTAssertNil(target.submissionElement())
+    }
+
+    @MainActor func testSubmissionRequiresInsertedTextEvenWhenAnotherProcessReadTheClipboard() {
+        let tree = FieldTree()
+        tree.selectedRange = CFRange(location: 2, length: 0)
+        tree.value = "a b"
+        let target = tree.capture()
+        let anchor = target.submissionAnchor()
+        XCTAssertFalse(target.confirmsInsertion("🌙", at: anchor))
+        tree.value = "a 🌙b"
+        tree.selectedRange = CFRange(location: 4, length: 0)
+        XCTAssertTrue(target.confirmsInsertion("🌙", at: anchor))
+        tree.focused = tree.sibling
+        XCTAssertFalse(target.confirmsInsertion("🌙", at: anchor))
+    }
+
+    @MainActor func testEditorWithoutCaretMustShowAnExactAppend() {
+        let tree = FieldTree()
+        tree.value = "Draft"
+        let target = tree.capture()
+        let anchor = target.submissionAnchor()
+        XCTAssertFalse(target.confirmsInsertion(" text", at: anchor))
+        tree.value = "Other text"
+        XCTAssertFalse(target.confirmsInsertion(" text", at: anchor))
+        tree.value = "Draft text"
+        XCTAssertTrue(target.confirmsInsertion(" text", at: anchor))
+    }
+
+    @MainActor func testControllerChecksFocusAfterSettlingAndRequiresNonemptyConfirmedInsertion() async {
+        let tree = FieldTree()
+        tree.value = ""
+        let target = tree.capture()
+        let anchor = target.submissionAnchor()
+        tree.value = "Hello"
+        var posted = 0
+        func replay(_ text: String, _ outcome: InjectionOutcome, settle: Duration = .zero) async -> Bool {
+            await DictationController.replaySubmission(after: outcome, text: text, chord: .commandReturn,
+                target: target, anchor: anchor, settle: settle, post: { chord, pid in
+                    XCTAssertEqual(chord, .commandReturn)
+                    XCTAssertEqual(pid, tree.processIdentifier)
+                    posted += 1
+                    return true
+                }, isPending: { true })
+        }
+        let result = Task { @MainActor in await replay("Hello", .inserted(.paste), settle: .milliseconds(50)) }
+        await Task.yield()
+        tree.focused = tree.sibling
+        let moved = await result.value
+        XCTAssertFalse(moved)
+        tree.focused = tree.original
+        let empty = await replay("  ", .inserted(.paste))
+        XCTAssertFalse(empty)
+        let unconfirmed = await replay("Hello", .unconfirmed(clipboard: .preserve))
+        XCTAssertFalse(unconfirmed)
+        XCTAssertEqual(posted, 0)
+        let confirmed = await replay("Hello", .inserted(.paste))
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(posted, 1)
+    }
+
+    @MainActor func testControllerAbortsReplayWhenEscapeCancelsDeliveryDuringSettle() async {
+        let tree = FieldTree()
+        tree.value = ""
+        let target = tree.capture()
+        let anchor = target.submissionAnchor()
+        tree.value = "Hello"
+        let replay = Task { @MainActor in
+            await DictationController.replaySubmission(after: .inserted(.paste), text: "Hello", chord: .commandReturn,
+                target: target, anchor: anchor, settle: .seconds(5),
+                post: { _, _ in XCTFail("Cancelled delivery submitted"); return true }, isPending: { true })
+        }
+        await Task.yield()
+        replay.cancel()
+        let posted = await replay.value
+        XCTAssertFalse(posted)
     }
 
     @MainActor func testCaptureAndUnchangedReferenceNeverEnumerateSiblings() {

@@ -78,7 +78,7 @@ import TextProcessing
             // Accessibility reports an empty selection outright; a copy would only take the current line.
             return .failure(.noSelection)
         } else if isChromiumBased(target) {
-            switch await copySelection() {
+            switch await copySelection(in: target) {
             case .selection(let text):
                 selected = text
                 method = .copy
@@ -101,11 +101,17 @@ import TextProcessing
     }
 
     /// Checks, just before the paste, that the captured field still has focus and the selection is the captured one.
-    static func replacementVerdict(for selection: CapturedSelection) -> SelectionReplacementCheck.Verdict {
+    static func replacementVerdict(for selection: CapturedSelection) async -> SelectionReplacementCheck.Verdict {
         let element = selection.target.resolvedFocusedElement()
         if let element { AXUIElementSetMessagingTimeout(element, messagingTimeout) }
-        return SelectionReplacementCheck.verdict(isSameField: element != nil, captured: selection.snapshot,
-                                                 current: element.map(snapshot(of:)))
+        let current = element.map(snapshot(of:))
+        let verdict = SelectionReplacementCheck.verdict(isSameField: element != nil, captured: selection.snapshot, current: current)
+        guard verdict == .proceed, selection.method == .copy else { return verdict }
+        // A range can stay put while its text changes. Verify the copied words again before replacing them.
+        if let text = current?.text, !text.isEmpty { return text == selection.text ? .proceed : .selectionChanged }
+        let copied = await copySelection(in: selection.target)
+        guard selection.target.isStillFocused() else { return .focusMoved }
+        return copied == .selection(selection.text) ? .proceed : .selectionChanged
     }
 
     private static func isChromiumBased(_ target: InsertionTarget) -> Bool {
@@ -117,13 +123,15 @@ import TextProcessing
     }
 
     /// Posts Command-C, waits for the clipboard to change, reads it, and puts the previous clipboard back.
-    private static func copySelection() async -> SelectionCopyInspection.Outcome {
+    private static func copySelection(in target: InsertionTarget) async -> SelectionCopyInspection.Outcome {
         let pasteboard = NSPasteboard.general
         let system = SystemPasteboard()
         let before = pasteboard.changeCount
         let saved = system.takeSnapshot()
         // Taking the snapshot can wait on another application's promised data, which may itself have copied.
-        guard pasteboard.changeCount == before else { return .clipboardUnchanged }
+        guard !Task.isCancelled, let field = target.resolvedFocusedElement(),
+              TranscriptRepairPermission.hasUnprotectedSubrole(field), pasteboard.changeCount == before
+        else { return .clipboardUnchanged }
         TextInserter.postKey(VirtualKey.letterC, flags: .maskCommand)
         let deadline = monotonicSeconds() + copyTimeout
         while pasteboard.changeCount == before, monotonicSeconds() < deadline {

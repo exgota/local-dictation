@@ -8,6 +8,8 @@ public struct TappedKeyEvent: Sendable, Equatable {
     public var kind: Kind
     public var keyCode: UInt16
     public var flags: UInt64
+    public var capturedSubmission = false
+    public var wasSwallowed = false
     public var isRepeat: Bool
     public var time: TimeInterval
 
@@ -20,6 +22,7 @@ public struct TappedKeyEvent: Sendable, Equatable {
     }
 
     public var hotkeyInput: HotkeyInput? {
+        if capturedSubmission { return .stopAndSubmit }
         switch kind {
         case .keyDown: return .keyDown(keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: time)
         case .keyUp: return .keyUp(keyCode: keyCode, flags: flags, time: time)
@@ -81,7 +84,7 @@ public final class TappedKeyEventQueue: @unchecked Sendable {
 /// key-downs it swallowed.
 ///
 /// The tap swallows these key-downs: the trigger key when it is an ordinary key (a modifier-only trigger has no chord),
-/// the additional trigger key, the re-paste chord, the pause chord, the Edit Mode chord, and Escape while a dictation is active. While paused, the
+/// the additional trigger key, the re-paste chord, the pause chord, the Edit Mode chord, opted-in Command-Return during normal recording, and Escape while a dictation is active. While paused, the
 /// trigger keys, the re-paste chord and the Edit Mode chord pass through. The tap also swallows the autorepeats and the key-up of every key-down it swallowed.
 /// Modifier changes always pass through.
 public final class EventTapSharedState: Sendable {
@@ -89,6 +92,12 @@ public final class EventTapSharedState: Sendable {
     private static let pausedBit: UInt64 = 1 << 1
     private static let suspendedBit: UInt64 = 1 << 2
 
+    private static let normalRecordingBit: UInt64 = 1 << 3
+    // Escape must invalidate a submit even if the main thread is inside the final AX read.
+    private let escapeCount = Atomic<UInt64>(0)
+    public var escapeGeneration: UInt64 { escapeCount.load(ordering: .acquiring) }
+
+    private let submissionEnabled = Atomic<Bool>(false)
     private let status = Atomic<UInt64>(0)
     private let triggerChord = Atomic<UInt64>(0)
     private let additionalTriggerChord = Atomic<UInt64>(0)
@@ -105,6 +114,7 @@ public final class EventTapSharedState: Sendable {
     // MARK: Main thread
 
     public func publish(configuration: HotkeyConfiguration) {
+        submissionEnabled.store(configuration.stopAndSubmitOnCommandReturn, ordering: .releasing)
         triggerChord.store(configuration.trigger.chord?.packed ?? 0, ordering: .releasing)
         additionalTriggerChord.store(configuration.additionalTrigger?.packed ?? 0, ordering: .releasing)
         repasteChord.store(configuration.repasteChord?.packed ?? 0, ordering: .releasing)
@@ -112,22 +122,36 @@ public final class EventTapSharedState: Sendable {
         editChord.store(configuration.editChord?.packed ?? 0, ordering: .releasing)
     }
 
-    public func publish(dictationActive: Bool, paused: Bool, suspended: Bool = false) {
-        status.store((dictationActive ? Self.activeBit : 0) | (paused ? Self.pausedBit : 0) | (suspended ? Self.suspendedBit : 0), ordering: .releasing)
+    public func publish(dictationActive: Bool, paused: Bool, suspended: Bool = false, normalRecording: Bool = false) {
+        status.store((dictationActive ? Self.activeBit : 0) | (paused ? Self.pausedBit : 0) | (suspended ? Self.suspendedBit : 0)
+                     | (normalRecording ? Self.normalRecordingBit : 0), ordering: .releasing)
     }
 
     // MARK: Tap thread
 
     /// Decides whether the tap swallows `event`. Allocation-free and lock-free.
     public func shouldSwallow(_ event: TappedKeyEvent) -> Bool {
+        var copy = event
+        return classify(&copy)
+    }
+
+    /// Marks the event before it is queued. A later main-thread state change cannot turn a
+    /// passed-through Return into a submit or turn a swallowed Return into an ordinary key.
+    public func classify(_ event: inout TappedKeyEvent) -> Bool {
         switch event.kind {
         case .keyDown:
             if isSwallowed(event.keyCode) { return true }
             guard !event.isRepeat || matchesTrigger(event) else { return false }
             let current = status.load(ordering: .acquiring)
             guard current & Self.suspendedBit == 0 else { return false }
+            if event.keyCode == VirtualKey.escape, !event.isRepeat, current & Self.activeBit != 0 {
+                escapeCount.wrappingAdd(1, ordering: .releasing)
+            }
             let paused = current & Self.pausedBit != 0
-            let swallow =
+            event.capturedSubmission = !paused && !event.isRepeat && current & Self.activeBit != 0
+                && current & Self.normalRecordingBit != 0 && submissionEnabled.load(ordering: .acquiring)
+                && KeyChord.commandReturn.matches(keyCode: event.keyCode, flags: event.flags)
+            let swallow = event.capturedSubmission ||
                 (!paused && matchesTrigger(event))
                 || (event.keyCode == VirtualKey.escape && current & Self.activeBit != 0)
                 || (!paused && matches(repasteChord, event))

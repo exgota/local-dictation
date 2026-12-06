@@ -123,8 +123,10 @@ final class HotkeyEventTap: @unchecked Sendable {
         case .tapDisabledByUserInput: _ = userInputDisableCount.add(1, ordering: .relaxed)
         default: break
         }
-        let swallow = sharedState.shouldSwallow(event)
-        queue.push(event)
+        var captured = event
+        let swallow = sharedState.classify(&captured)
+        captured.wasSwallowed = swallow
+        queue.push(captured)
         if let deliverySource {
             CFRunLoopSourceSignal(deliverySource)
             CFRunLoopWakeUp(CFRunLoopGetMain())

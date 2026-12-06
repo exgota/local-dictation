@@ -103,6 +103,8 @@ public struct KeyChord: Codable, Hashable, Sendable {
         keyCode == self.keyCode && ModifierSet(eventFlags: flags) == modifiers
     }
 
+    public static let commandReturn = KeyChord(keyCode: VirtualKey.carriageReturn, modifiers: .command)
+
     /// Re-paste the last transcript: ⌥⇧V.
     public static let defaultRepaste = KeyChord(keyCode: VirtualKey.letterV, modifiers: [.option, .shift])
 

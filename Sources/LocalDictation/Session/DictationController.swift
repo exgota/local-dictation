@@ -47,6 +47,9 @@ import os
     /// The dictation being recorded.
     private struct Recording {
         let identifier: UUID
+        let startedAt = monotonicSeconds()
+        // Chromium can expose a field later. Only a field known at recording start is safe to submit.
+        let hadFocusedFieldAtStart: Bool
         var trigger: Trigger
         var target: InsertionTarget?
         var repairPermission: TranscriptRepairPermission
@@ -65,6 +68,9 @@ import os
         let clipboardChangeCount: Int
         var isPolishing = false
         var result: StreamingTranscriptionResult?
+        let hadFocusedFieldAtStart: Bool
+        let escapeGeneration: UInt64
+        var submissionChord: KeyChord?
         var isEdit = false
         var isEditing = false
     }
@@ -174,7 +180,9 @@ import os
     }
 
     private func publishTapState() {
-        eventTap.sharedState.publish(dictationActive: phase != .idle || headsUpDisplay.isParked, paused: isPaused, suspended: !hotkeySuspensionReasons.isEmpty)
+        eventTap.sharedState.publish(dictationActive: phase != .idle || headsUpDisplay.isParked, paused: isPaused,
+                                     suspended: !hotkeySuspensionReasons.isEmpty,
+                                     normalRecording: recording != nil && recording?.edit == nil)
         hotkeys.isPaused = isPaused || !hotkeySuspensionReasons.isEmpty
     }
 
@@ -189,22 +197,17 @@ import os
         default:
             break
         }
-        if event.kind == .keyDown, !isSwallowedKey(event) { correctionObserver.keyDown(event) }
+        if event.kind == .keyDown, !event.wasSwallowed { correctionObserver.keyDown(event) }
         guard hotkeySuspensionReasons.isEmpty else { return }
         if event.kind == .keyDown && !event.isRepeat {
             if event.keyCode == VirtualKey.escape && headsUpDisplay.isParked { headsUpDisplay.dismissPark() }
         }
+        if event.capturedSubmission {
+            guard let recording, event.time >= recording.startedAt, recording.edit == nil,
+                  !isPaused, settings.configuration.hotkeyConfiguration.stopAndSubmitOnCommandReturn else { return }
+        }
         guard let input = event.hotkeyInput else { return }
         for action in hotkeys.handle(input) { perform(action) }
-    }
-
-    /// A key the event tap keeps from the focused application, so it cannot have changed the text there.
-    private func isSwallowedKey(_ event: TappedKeyEvent) -> Bool {
-        let configuration = settings.configuration.hotkeyConfiguration
-        if event.keyCode == VirtualKey.escape { return phase != .idle || headsUpDisplay.isParked }
-        return [configuration.trigger.chord, configuration.repasteChord, configuration.pauseChord, configuration.editChord].contains {
-            $0?.matches(keyCode: event.keyCode, flags: event.flags) == true
-        }
     }
 
     private func perform(_ action: HotkeyAction) {
@@ -224,7 +227,11 @@ import os
             if recording?.trigger == .hold { recording?.trigger = .locked } else if recording == nil { begin(.locked) }
         case .lockEnded:
             if recording != nil { finishRecording() }
+        case .stopAndSubmit(let chord):
+            finishRecording(submissionChord: chord)
         case .escapePressed:
+            // Escape also disarms an older delivery if a newer recording currently owns the microphone.
+            for identifier in deliveries.keys { deliveries[identifier]?.submissionChord = nil }
             editCapture?.cancel()
             editCapture = nil
             if phase != .idle { cancel(playCue: true) }
@@ -388,8 +395,8 @@ import os
             return
         }
         briefDisplayIdentifier = nil
-        recording = Recording(identifier: identifier, trigger: trigger, target: target, repairPermission: repairPermission,
-                              streaming: streaming, edit: edit)
+        recording = Recording(identifier: identifier, hadFocusedFieldAtStart: target?.focusedElement != nil,
+                              trigger: trigger, target: target, repairPermission: repairPermission, streaming: streaming, edit: edit)
         dictationLog.notice("recording started (\(edit == nil ? String(describing: trigger) : "edit")) target \(target?.applicationName ?? "none")\(self.deliveries.isEmpty ? "" : ", \(self.deliveries.count) still transcribing")")
         if let target, target.focusedElement == nil, target.setupTextTarget == nil { completeTarget(target, recording: identifier) }
         lastMessage = nil
@@ -438,7 +445,7 @@ import os
 
     /// Stops recording and transcribes. After a capture interruption the transcript is incomplete, so it goes to the
     /// clipboard with an explanation instead of being pasted.
-    func finishRecording(interruption: Error? = nil) {
+    func finishRecording(interruption: Error? = nil, submissionChord: KeyChord? = nil) {
         guard let recording else { return }
         let clipboardChangeCount = NSPasteboard.general.changeCount
         let held = recorder.elapsed
@@ -516,6 +523,8 @@ import os
         }
         deliveries[identifier] = Delivery(appearance: headsUpDisplay.stoppedAppearance, task: task, streaming: streaming,
                                           lifecycle: lifecycle, target: target, clipboardChangeCount: clipboardChangeCount,
+                                          hadFocusedFieldAtStart: recording.hadFocusedFieldAtStart,
+                                          escapeGeneration: eventTap.sharedState.escapeGeneration, submissionChord: submissionChord,
                                           isEdit: edit != nil)
         latestDelivery = lifecycle
         lifecycle.armDeadline(after: DeliveryLifecycle.transcriptionTimeout) { [weak self] in
@@ -532,8 +541,8 @@ import os
         var blockList = VocabularyBoostBlockList()
         if model.vocabularyBooster != nil {
             let configuration = settings.configuration
-            let learned = configuration.vocabularyCorrectionsEnabled ? settings.learnedCorrections.corrections : LearnedCorrections()
             if configuration.vocabularyCorrectionsEnabled { settings.learnedCorrections.refresh() }
+            let learned = configuration.vocabularyCorrectionsEnabled ? settings.learnedCorrections.corrections : LearnedCorrections()
             let manual = configuration.vocabularyCorrectionsEnabled ? pipeline.vocabulary.corrections.map(\.canonical) : []
             let request = ContextVocabularyHarvester.request(
                 for: target, configuration: configuration, learned: learned, manualTerms: manual)
@@ -658,16 +667,33 @@ import os
         }
         correctionObserver.concludeBeforeInsertion()
         var insertedText = text
+        let canConfirmSubmission = deliveries[delivery]?.submissionChord != nil && deliveries[delivery]?.hadFocusedFieldAtStart == true
+        let anchor = canConfirmSubmission ? target.submissionAnchor() : nil
         let outcome = await TextInserter.insert(
             text, into: target, profile: prepared.profile, clipboardChangeCount: clipboardChangeCount,
             onLanded: { [weak self] in self?.deliveryLanded(delivery) }, onFormatted: { insertedText = $0 })
-        guard deliveries[delivery] != nil else { return }
+        guard let pending = deliveries[delivery] else { return }
+        var withheldSubmission = false
+        if let chord = pending.submissionChord {
+            correctionObserver.cancel()
+            let posted = await Self.replaySubmission(after: outcome, text: insertedText, chord: chord, target: target, anchor: anchor) {
+                self.deliveries[delivery]?.submissionChord == chord && !self.isPaused
+                    && self.settings.configuration.hotkeyConfiguration.stopAndSubmitOnCommandReturn
+                    && self.eventTap.sharedState.escapeGeneration == pending.escapeGeneration
+            }
+            guard deliveries[delivery] != nil, !Task.isCancelled else { return }
+            withheldSubmission = !posted
+        }
         // Finish the dictation first, then write history: the write is the last suspension and touches no session state.
         switch outcome {
         case .inserted(let method):
             finishDelivery(delivery, outcome: .inserted(application: target.applicationName, method: method, profile: prepared.profile.rawValue))
-            correctionObserver.follow(insertedText, in: target, configuration: settings.configuration,
-                                      boostedReplacements: boostedReplacements)
+            if withheldSubmission {
+                lastMessage = "Text inserted. Command-Return was withheld."
+            } else if pending.submissionChord == nil {
+                correctionObserver.follow(insertedText, in: target, configuration: settings.configuration,
+                                          boostedReplacements: boostedReplacements)
+            }
         case .refusedSecureField:
             showMiss(text, reason: .secureField, clipboard: .preserve, delivery: delivery)
         case .noEditableFocus:
@@ -688,6 +714,19 @@ import os
             lastTranscript = text
             await record()
         }
+    }
+
+    /// Keep the delivery cancellable until the editor commits the paste. Check Escape again after the
+    /// cross-process field read, then post to that process without yielding the main actor.
+    static func replaySubmission(after outcome: InjectionOutcome, text: String, chord: KeyChord, target: InsertionTarget,
+                                 anchor: InsertionTarget.SubmissionAnchor?, settle: Duration = .milliseconds(100),
+                                 post: @MainActor (KeyChord, pid_t) -> Bool = TextInserter.postCommandReturn,
+                                 isPending: () -> Bool) async -> Bool {
+        guard case .inserted = outcome, anchor != nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              isPending() else { return false }
+        do { try await Task.sleep(for: settle) } catch { return false }
+        guard !Task.isCancelled, isPending(), target.confirmsInsertion(text, at: anchor), isPending() else { return false }
+        return post(chord, target.processIdentifier)
     }
 
     /// Applies the spoken instruction to the captured selection and pastes the result over it. The replacement is
@@ -729,7 +768,9 @@ import os
             return
         }
         let shortcut = settings.configuration.repasteChord.map { " Press \($0.displayName) to paste the edit." } ?? ""
-        switch SelectionCapture.replacementVerdict(for: selection) {
+        let replacement = await SelectionCapture.replacementVerdict(for: selection)
+        guard deliveries[delivery] != nil, !Task.isCancelled else { return }
+        switch replacement {
         case .proceed: break
         case .focusMoved:
             lastTranscript = edited

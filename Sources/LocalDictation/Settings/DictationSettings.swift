@@ -61,6 +61,7 @@ struct DictationConfiguration: Codable, Equatable {
     var pauseChord: KeyChord? = nil
     /// Starts Edit Mode on the selected text. Unassigned until the user records one, so no existing chord is taken.
     var editChord: KeyChord? = nil
+    var stopAndSubmitOnCommandReturn = false
     /// F18 also starts and stops dictation, for a mouse button mapped to it in the mouse's own software.
     var acceptsAdditionalTrigger = true
     /// Recording stops and transcribes after this long, in case a key-up was missed.
@@ -85,7 +86,12 @@ struct DictationConfiguration: Codable, Equatable {
     var hotkeyConfiguration: HotkeyConfiguration {
         HotkeyConfiguration(
             trigger: trigger, mode: triggerMode, repasteChord: repasteChord, pauseChord: pauseChord,
-            additionalTrigger: acceptsAdditionalTrigger ? .mouseButtonTrigger : nil, editChord: editChord)
+            additionalTrigger: acceptsAdditionalTrigger ? .mouseButtonTrigger : nil, editChord: editChord,
+            stopAndSubmitOnCommandReturn: stopAndSubmitOnCommandReturn && !commandReturnIsAssigned)
+    }
+
+    var commandReturnIsAssigned: Bool {
+        [trigger.chord, editChord, repasteChord, pauseChord].contains(.commandReturn)
     }
 
     /// Whether `chord` is already assigned to a shortcut other than `role`. Two assignments of one chord leave one of
@@ -94,6 +100,7 @@ struct DictationConfiguration: Codable, Equatable {
         let assignments: [(ShortcutRole, KeyChord?)] = [
             (.dictation, trigger.chord), (.repaste, repasteChord), (.pause, pauseChord), (.edit, editChord),
         ]
+        if stopAndSubmitOnCommandReturn, chord == .commandReturn { return true }
         return assignments.contains { $0.0 != role && $0.1 == chord }
     }
 
@@ -124,6 +131,7 @@ struct DictationConfiguration: Codable, Equatable {
         triggerMode = value(.triggerMode, defaults.triggerMode)
         repasteChord = optional(.repasteChord, defaults.repasteChord)
         pauseChord = optional(.pauseChord, defaults.pauseChord)
+        stopAndSubmitOnCommandReturn = value(.stopAndSubmitOnCommandReturn, defaults.stopAndSubmitOnCommandReturn)
         editChord = optional(.editChord, defaults.editChord)
         acceptsAdditionalTrigger = value(.acceptsAdditionalTrigger, defaults.acceptsAdditionalTrigger)
         maximumRecordingMinutes = min(1_440, max(1, value(.maximumRecordingMinutes, defaults.maximumRecordingMinutes)))
@@ -152,6 +160,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(triggerMode, forKey: .triggerMode)
         try container.encode(repasteChord, forKey: .repasteChord)
         try container.encode(pauseChord, forKey: .pauseChord)
+        try container.encode(stopAndSubmitOnCommandReturn, forKey: .stopAndSubmitOnCommandReturn)
         try container.encode(editChord, forKey: .editChord)
         try container.encode(acceptsAdditionalTrigger, forKey: .acceptsAdditionalTrigger)
         try container.encode(maximumRecordingMinutes, forKey: .maximumRecordingMinutes)
@@ -171,6 +180,7 @@ struct DictationConfiguration: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case trigger, triggerMode, repasteChord, pauseChord, editChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
+        case stopAndSubmitOnCommandReturn
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
         case vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder, voiceSnippets
     }

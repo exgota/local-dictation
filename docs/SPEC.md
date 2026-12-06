@@ -163,7 +163,7 @@ and downloaded with it.
 - The trigger is Fn, Right Option, Right Command, or any non-modifier key with an exact set of modifiers (the set can be
   empty). A key with an exact set of modifiers is a chord.
 - F18 with no modifiers is an additional trigger that acts exactly like the configured one. No Apple keyboard has
-  F18, so a mouse button mapped to F18 in the mouse's own software, such as Logitech G HUB, starts and stops dictation
+  F18, so a mouse button mapped to F18 in the mouse's own software, starts and stops dictation
   without a remapping tool running in the background. A mouse cannot send Fn itself. It is on by default and stored as
   `acceptsAdditionalTrigger`. Use F18 as a second dictation key, in the Advanced row of General, turns it off.
 - A press counts only when it is clean: no other modifier is held when the trigger goes down, and no other key goes down
@@ -176,6 +176,18 @@ and downloaded with it.
   re-paste chord (⌥⇧V by default), which inserts the last transcript again, the pause chord (unset by default), which
   turns the trigger and re-paste hotkeys off and on, and Escape while a dictation is active. It also swallows the
   autorepeats and key-ups of a swallowed key-down. Modifier changes always pass through.
+- **Stop and send** in General is off by default. During ordinary recording, enabling it lets ⌘↩ finish the
+  recording. The app runs the normal transcription, repair, snippet and insertion steps. Once insertion succeeds,
+  it waits 100 ms, checks the original app, window and field, and verifies the inserted text at the caret. An editor that exposes only its value can confirm an exact append. Only then
+  does it post one marked Command-Return key pair to the original process. The receiving app decides what the shortcut
+  does. If the editor cannot confirm insertion or focus has moved, the app withholds the shortcut. Escape cancels
+  pending submission. Idle, paused and Select-to-Edit sessions keep the host app’s usual Command-Return behavior.
+- **Edit selection** in General starts Select-to-Edit. Assign a shortcut, select text and press it to record a spoken
+  instruction. Press it again to finish, or hold it for at least half a second and release it. The app reads the
+  selection through Accessibility. Chromium and Electron editors can fall back to Command-C with clipboard restoration.
+  The edit uses Apple Intelligence or the configured cloud provider where permitted. Terminal and protected fields
+  refuse editing. The app checks focus and selection before pasting the replacement in one undoable step. If focus
+  moves, the result is available through Paste last dictation (⌥⇧V by default).
 - When macOS disables the tap, for a timeout or by user input, the callback re-enables it at once and the main thread
   logs the event.
 - Secure Event Input is a macOS mode that an app enables to keep key events from other processes. While another app
@@ -516,11 +528,11 @@ form: right-aligned labels and controls on one leading edge, with whitespace bet
 moon’s 1-bit ordered dither. The four panes are:
 
 - **General** shows the Parakeet Ultra download state, an Update row while a new version waits, the dictation key,
-  recording mode, shortcuts, microphone, sounds, silence stop and recording limit. The Advanced row holds the F18 second dictation
+  recording mode, Edit selection, Stop and send, other shortcuts, microphone, sounds, silence stop and recording limit. The Advanced row holds the F18 second dictation
   key. Shortcut capture temporarily passes keys through the global event tap to the recorder. A recorder refuses,
   with a beep, a chord that the dictation key, Paste last dictation or Pause all shortcuts already uses, and keeps
   listening. A speech model that downloaded but failed to load reads “Couldn’t load”, not “Download failed”.
-- **Text** controls formatting, corrections and per-app insertion profiles.
+- **Text** controls formatting, correction learning, voice snippets and per-app insertion profiles.
 - **Repair** holds a single repair mode and the apps excluded from repair. Cloud reveals its disclosure, provider,
   Custom URL if needed, API key, model picker and offline fallback. An unavailable Apple Intelligence segment explains
   how to enable it. Unsupported Macs omit the segment and fallback.

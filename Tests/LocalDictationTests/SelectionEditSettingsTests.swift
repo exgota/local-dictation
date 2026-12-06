@@ -7,6 +7,23 @@ import XCTest
 final class SelectionEditSettingsTests: XCTestCase {
     private let editChord = KeyChord(keyCode: 14, modifiers: [.control, .option])
 
+    func testStopAndSubmitSettingsDecodeAndReportInvalidValues() throws {
+        let decoder = JSONDecoder()
+        let older = try decoder.decode(DictationConfiguration.self, from: Data("{}".utf8))
+        XCTAssertFalse(older.stopAndSubmitOnCommandReturn)
+        XCTAssertEqual(older.invalidKeys, [])
+        let invalid = try decoder.decode(DictationConfiguration.self, from: Data(#"{"stopAndSubmitOnCommandReturn":"yes"}"#.utf8))
+        XCTAssertFalse(invalid.stopAndSubmitOnCommandReturn)
+        XCTAssertEqual(invalid.invalidKeys, ["stopAndSubmitOnCommandReturn"])
+        var enabled = older
+        enabled.stopAndSubmitOnCommandReturn = true
+        let decoded = try decoder.decode(DictationConfiguration.self, from: JSONEncoder().encode(enabled))
+        XCTAssertTrue(decoded.hotkeyConfiguration.stopAndSubmitOnCommandReturn)
+        XCTAssertTrue(decoded.assignsChord(.commandReturn, toAnotherShortcutThan: .edit))
+        enabled.editChord = .commandReturn
+        XCTAssertFalse(enabled.hotkeyConfiguration.stopAndSubmitOnCommandReturn)
+    }
+
     func testOlderSettingsFilesDecodeWithEditModeUnassigned() throws {
         let older = Data(#"{"trigger":{"function":{}},"triggerMode":"toggle","repasteChord":{"keyCode":9,"modifiers":6}}"#.utf8)
         let decoded = try JSONDecoder().decode(DictationConfiguration.self, from: older)

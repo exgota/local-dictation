@@ -172,9 +172,11 @@ final class TextRepairSettingsTests: XCTestCase {
         XCTAssertTrue(descendants(tabs.view).contains { $0 is NSSecureTextField })
         XCTAssertEqual(window.frame.height, offHeight, accuracy: 1, "General is still the tallest pane")
         let presetFieldCount = repairFields().count
-        // The custom server fields alone leave Repair a little shorter than General, so two excluded apps that ship
-        // with every Mac add the height that makes it the tallest pane.
-        settings.configuration.textRepair.excludedApplications = ["com.apple.TextEdit", "com.apple.Safari"]
+        // Use enough standard Mac apps to make Repair taller than General with all recording shortcuts shown.
+        settings.configuration.textRepair.excludedApplications = [
+            "com.apple.TextEdit", "com.apple.Safari", "com.apple.Notes", "com.apple.calculator",
+            "com.apple.Preview", "com.apple.mail",
+        ]
         settings.configuration.textRepair.provider = .custom
         settle()
         XCTAssertGreaterThan(repairFields().count, presetFieldCount)

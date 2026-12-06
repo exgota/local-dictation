@@ -9,6 +9,10 @@ import TextProcessing
     var focusedElement: (pid_t) -> AXUIElement? = Accessibility.focusedElement
     var element: (AXUIElement, String) -> AXUIElement? = Accessibility.element
     var fieldSnapshot: (AXUIElement) -> (identity: FocusedFieldIdentity?, isSecure: Bool) = Accessibility.fieldSnapshot
+    var selectedRange: (AXUIElement) -> CFRange? = Accessibility.selectedRange
+    var textInRange: (AXUIElement, CFRange) -> String? = Accessibility.string(_:forRange:)
+    var fieldValue: (AXUIElement) -> String? = { Accessibility.string($0, kAXValueAttribute) }
+    var isUnprotectedEditor: @MainActor (AXUIElement) -> Bool = TranscriptRepairPermission.hasUnprotectedSubrole
     var children: (AXUIElement, Int) -> [AXUIElement]? = Accessibility.children
 }
 
@@ -113,6 +117,47 @@ import TextProcessing
             let latest = accessibility.focusedElement(processIdentifier), CFEqual(now, latest)
         else { return nil }
         return now
+    }
+
+    /// Sending is irreversible. Require the original AX object in its original window,
+    /// and reject protected input before asking the field for any text.
+    func submissionElement() -> AXUIElement? {
+        guard !wasSecure, !IsSecureEventInputEnabled(), let focusedElement, let window,
+              accessibility.frontmostProcessIdentifier() == processIdentifier,
+              let now = accessibility.focusedElement(processIdentifier), CFEqual(now, focusedElement),
+              let currentWindow = accessibility.element(now, kAXWindowAttribute), CFEqual(window, currentWindow),
+              accessibility.isUnprotectedEditor(now) else { return nil }
+        return now
+    }
+
+    enum SubmissionAnchor {
+        case caret(Int)
+        /// A web editor may expose its value but no caret. An exact append still proves insertion.
+        case value(String)
+    }
+
+    func submissionAnchor() -> SubmissionAnchor? {
+        guard let element = submissionElement() else { return nil }
+        if let range = accessibility.selectedRange(element), range.location >= 0 { return .caret(range.location) }
+        return accessibility.fieldValue(element).map(SubmissionAnchor.value)
+    }
+
+    func confirmsInsertion(_ text: String, at anchor: SubmissionAnchor?) -> Bool {
+        guard !text.isEmpty, let anchor, let element = submissionElement() else { return false }
+        switch anchor {
+        case .value(let original):
+            guard accessibility.fieldValue(element) == original + text else { return false }
+        case .caret(let start):
+            guard let selection = accessibility.selectedRange(element), selection.length == 0,
+                  selection.location >= start, selection.location - start == text.utf16.count else { return false }
+            let range = CFRange(location: start, length: text.utf16.count)
+            let inserted = accessibility.textInRange(element, range) ?? {
+                guard let value = accessibility.fieldValue(element) as NSString?, selection.location <= value.length else { return nil }
+                return value.substring(with: NSRange(location: start, length: range.length))
+            }()
+            guard inserted == text else { return false }
+        }
+        return submissionElement() != nil
     }
 
     func isStillFocused() -> Bool { setupTextTarget?.isStillFocused ?? (resolvedFocusedElement() != nil) }
@@ -440,6 +485,19 @@ enum Accessibility {
             event?.setIntegerValueField(.eventSourceUserData, value: HotkeyEventTap.syntheticEventMarker)
             event?.post(tap: .cghidEventTap)
         }
+    }
+
+    static func postCommandReturn(_ chord: KeyChord, to processIdentifier: pid_t) -> Bool {
+        guard chord == .commandReturn, let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false)
+        else { return false }
+        for event in [down, up] {
+            event.flags = .maskCommand
+            event.setIntegerValueField(.eventSourceUserData, value: HotkeyEventTap.syntheticEventMarker)
+            event.postToPid(processIdentifier)
+        }
+        return true
     }
 
     static func placeOnClipboard(_ text: String) {

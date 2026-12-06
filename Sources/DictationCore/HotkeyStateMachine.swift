@@ -5,6 +5,8 @@ public enum HotkeyInput: Equatable, Sendable {
     case flagsChanged(keyCode: UInt16, flags: UInt64, time: TimeInterval)
     case keyDown(keyCode: UInt16, flags: UInt64, isRepeat: Bool, time: TimeInterval)
     case keyUp(keyCode: UInt16, flags: UInt64, time: TimeInterval)
+    /// The tap captured Command-Return while an ordinary recording was active.
+    case stopAndSubmit
     /// A deadline requested with `HotkeyAction.scheduleDeadline` has passed.
     case deadlineElapsed(time: TimeInterval)
 }
@@ -24,6 +26,7 @@ public enum HotkeyAction: Equatable, Sendable {
     case lockBegan
     /// Double-tap-lock mode: a clean press and release of the trigger ended the locked recording.
     case lockEnded
+    case stopAndSubmit(chord: KeyChord)
     case escapePressed
     case repasteRequested
     case pauseToggled
@@ -45,10 +48,11 @@ public struct HotkeyConfiguration: Equatable, Sendable {
     public var additionalTrigger: KeyChord?
     /// Starts Edit Mode, which rewrites the selected text by a spoken instruction. Nil when unassigned.
     public var editChord: KeyChord?
+    public var stopAndSubmitOnCommandReturn: Bool
 
     public init(
         trigger: TriggerKey, mode: TriggerMode, repasteChord: KeyChord?, pauseChord: KeyChord?,
-        additionalTrigger: KeyChord? = nil, editChord: KeyChord? = nil
+        additionalTrigger: KeyChord? = nil, editChord: KeyChord? = nil, stopAndSubmitOnCommandReturn: Bool = false
     ) {
         self.trigger = trigger
         self.mode = mode
@@ -56,6 +60,7 @@ public struct HotkeyConfiguration: Equatable, Sendable {
         self.pauseChord = pauseChord
         self.additionalTrigger = additionalTrigger
         self.editChord = editChord
+        self.stopAndSubmitOnCommandReturn = stopAndSubmitOnCommandReturn
     }
 }
 
@@ -103,6 +108,7 @@ public struct HotkeyStateMachine: Sendable {
         }
     }
 
+    private var awaitingCommandReturn = false
     private var pressedModifiers: Set<UInt16> = []
     private var triggerPress: TriggerPress = .released
     private var session: Session = .idle
@@ -116,19 +122,26 @@ public struct HotkeyStateMachine: Sendable {
     /// Forgets any hold, lock or pending second tap, for when the controller ended the dictation by other means. The
     /// state of the physical keys is kept.
     public mutating func resetSession() {
+        awaitingCommandReturn = false
         session = .idle
     }
 
     private mutating func resetTrigger() {
+        awaitingCommandReturn = false
         session = .idle
         triggerPress = .released
     }
 
     public mutating func handle(_ input: HotkeyInput) -> [HotkeyAction] {
         switch input {
+        case .stopAndSubmit:
+            if triggerPress.isDown { triggerPress = .unclean }
+            resetSession()
+            return [.stopAndSubmit(chord: .commandReturn)]
         case .flagsChanged(let keyCode, let flags, let time):
             return handleFlagsChanged(keyCode: keyCode, flags: flags, time: time)
         case .keyDown(let keyCode, let flags, let isRepeat, let time):
+            awaitingCommandReturn = false
             return handleKeyDown(keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: time)
         case .keyUp(let keyCode, _, let time):
             if let start = editPressStart, keyCode == configuration.editChord?.keyCode {
@@ -136,6 +149,11 @@ public struct HotkeyStateMachine: Sendable {
                 return !isPaused && time - start >= Self.editHoldDuration ? [.editHoldEnded] : []
             }
             guard triggerChord(forKeyCode: keyCode) != nil, triggerPress.isDown else { return [] }
+            if awaitingCommandReturn {
+                awaitingCommandReturn = false
+                let actions = interrupt()
+                return actions + release(time: time)
+            }
             return release(time: time)
         case .deadlineElapsed(let time):
             if case .awaitingSecondTap(let deadline) = session, time >= deadline {
@@ -153,6 +171,20 @@ public struct HotkeyStateMachine: Sendable {
         let otherModifiersHeld = !pressedModifiers.subtracting([keyCode]).isEmpty
         if isDown { pressedModifiers.insert(keyCode) } else { pressedModifiers.remove(keyCode) }
 
+        if awaitingCommandReturn {
+            awaitingCommandReturn = false
+            let actions = interrupt()
+            if !isDown && keyCode == configuration.trigger.modifierKeyCode { return actions + release(time: time) }
+            return actions
+        }
+        // A held trigger normally cancels on any second modifier. Give Command its following key
+        // so an opted-in hold can finish with Command-Return. Other chords still interrupt.
+        if configuration.stopAndSubmitOnCommandReturn, session == .holding, isDown,
+           keyCode != configuration.trigger.modifierKeyCode,
+           keyCode == VirtualKey.command || keyCode == VirtualKey.rightCommand {
+            awaitingCommandReturn = true
+            return []
+        }
         if keyCode == configuration.trigger.modifierKeyCode {
             if isDown && !triggerPress.isDown { return press(time: time, clean: !otherModifiersHeld) }
             if !isDown && triggerPress.isDown { return release(time: time) }

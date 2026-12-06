@@ -98,8 +98,11 @@ extension EnvironmentValues {
     private static func renderSettings(directory: URL, fixtureDirectory: URL, captureWindow: Bool) throws {
         let settings = try makeFixtureSettings(fixtureDirectory: fixtureDirectory)
         // LOCAL_DICTATION_RENDER_SET=attention renders only the states that show problems, for comparing designs.
-        let attentionOnly = ProcessInfo.processInfo.environment["LOCAL_DICTATION_RENDER_SET"] == "attention"
+        let renderSet = ProcessInfo.processInfo.environment["LOCAL_DICTATION_RENDER_SET"]
+        // Documentation renders the two production Settings frames directly from the app's own key window.
+        let documentation = renderSet == "documentation"
         for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            if documentation && theme != "dark" { continue }
             func pane(_ name: String, _ pane: SettingsPane, notices: SettingsNotices = .init(),
                       availability: AppleIntelligenceAvailability = .available, hasStoredHistory: Bool = false,
                       sheet: NSAlert? = nil, change: ((SettingsPresentation) -> Void)? = nil) throws {
@@ -140,7 +143,7 @@ extension EnvironmentValues {
                         .write(to: directory.appendingPathComponent(name + "_accessibility.txt"), atomically: true, encoding: .utf8)
                 }
                 guard let frame = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
-                if captureWindow {
+                if captureWindow && !documentation {
                     let output = directory.appendingPathComponent(name + "_" + theme + ".png")
                     try captureWindowImage(window.windowNumber, to: output)
                     if let sheet {
@@ -167,12 +170,13 @@ extension EnvironmentValues {
                 SettingsAttentionFixture.clean.apply(to: settings)
             }
             settings.configuration.textRepair.mode = .appleIntelligence
-            if attentionOnly {
+            if renderSet == "attention" {
                 try attentionPanes(SettingsAttentionFixture.attention)
                 continue
             }
             try pane("general", .general)
             try pane("text", .text)
+            if documentation { continue }
             try pane("repair", .repair)
             try pane("history", .history)
             try pane("repair_apple_intelligence_off", .repair, availability: .disabledInSystemSettings)
