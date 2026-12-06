@@ -76,8 +76,7 @@ Silero is the VAD model and Parakeet Ultra is the speech model.
    clipped. The microphone is on from this step until step 5.
 3. The capture queue passes samples to the streaming worker, which evaluates 4096-sample (256 ms) frames with
    Silero. Speech starts at probability 0.5. After speech, the worker uses a 0.35 continuation threshold while no
-   more than three preceding frames have been classified as nonspeech, then returns to 0.5. The detector reports trailing silence for the optional auto-stop. The worker keeps 512 ms before and 768 ms after
-   detected speech when it trims an analysis window. Windows with no detected speech are skipped.
+   more than three preceding frames have been classified as nonspeech, then returns to 0.5. The detector reports trailing silence for the optional auto-stop only; windows are never trimmed or skipped by VAD before decoding so quiet and whispered speech are preserved.
 4. The worker transcribes 14.5 s windows every 12.5 s, keeping two seconds of overlap in memory. It joins successive results at
    matching, similarly timed words near the middle of their overlap. A recording no longer than one window needs one
    decode. When timings are missing, empty, nonmonotonic or inconsistent with the model text, the worker keeps the existing result, decodes only audio not
