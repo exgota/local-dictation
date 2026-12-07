@@ -137,38 +137,42 @@ import XCTest
         XCTAssertEqual(marked(), [])
         settings.configuration.textRepair.mode = .appleIntelligence
         presentation.notices = .init(microphoneOff: true)
-        XCTAssertEqual(marked(), ["General", "Repair"])
+        XCTAssertEqual(marked(), ["General", "AI"])
         XCTAssertEqual(window.toolbar?.items.first?.toolTip, "Microphone access is off")
-        XCTAssertEqual(window.toolbar?.items.first { $0.label == "Repair" }?.toolTip, "Apple Intelligence is off")
+        XCTAssertEqual(window.toolbar?.items.first { $0.label == "AI" }?.toolTip, "Apple Intelligence is off")
         settings.configuration.textRepair.mode = .off
         presentation.notices = .init()
         XCTAssertEqual(marked(), [])
         XCTAssertTrue((window.toolbar?.items ?? []).allSatisfy { $0.image === SettingsTabGlyph.image(for: SettingsPane(rawValue: $0.itemIdentifier.rawValue)!) })
     }
 
-    func testDimmedAppleIntelligenceSegmentRetainsStoredSelectionAndRejectsActions() throws {
-        var mode = TextRepairMode.appleIntelligence, writes = 0
-        let binding = Binding(get: { mode }, set: { mode = $0; writes += 1 })
+    @MainActor func testDimmedAppleIntelligenceItemKeepsTheStoredRouteAndRejectsChoice() throws {
+        var route = AIRoute.appleIntelligence, writes = 0
+        let contents = AIRoutePopUpButton.Contents(purpose: .repair, route: route, selectedModel: nil,
+                                                   availability: .disabledInSystemSettings, sections: [])
         let hosting = NSHostingController(rootView: Form {
-            LabeledContent("Mode") { RepairModeControl(mode: binding, availability: .disabledInSystemSettings).fixedSize() }
-        }.formStyle(.grouped))
+            LabeledContent("Repair:") {
+                AIRoutePopUpButton(contents: contents, choose: { route = $0; writes += 1 }, addProvider: {},
+                                   enterModelIdentifier: { _ in }).fixedSize()
+            }
+        }.formStyle(.columns))
         let window = SettingsWindowController.makeWindow(hosting)
         defer { window.close() }
         window.layoutIfNeeded()
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        func find(_ view: NSView) -> NSSegmentedControl? {
-            if let control = view as? NSSegmentedControl { return control }
+        func find(_ view: NSView) -> NSPopUpButton? {
+            if let button = view as? NSPopUpButton { return button }
             return view.subviews.compactMap(find).first
         }
-        let control = try XCTUnwrap(find(hosting.view))
-        XCTAssertFalse(control.isEnabled(forSegment: 1))
-        XCTAssertEqual(control.selectedSegment, 1)
-        _ = control.sendAction(control.action, to: control.target)
-        XCTAssertEqual(mode, .appleIntelligence)
+        let button = try XCTUnwrap(find(hosting.view))
+        let menu = try XCTUnwrap(button.menu)
+        let intelligence = try XCTUnwrap(menu.items.firstIndex { $0.title == "Apple Intelligence" })
+        XCTAssertFalse(menu.items[intelligence].isEnabled)
+        XCTAssertEqual(button.titleOfSelectedItem, "Apple Intelligence")
+        menu.performActionForItem(at: intelligence)
         XCTAssertEqual(writes, 0)
-        control.selectedSegment = 0
-        _ = control.sendAction(control.action, to: control.target)
-        XCTAssertEqual(mode, .off)
+        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == "Off" }))
+        XCTAssertEqual(route, .off)
         XCTAssertEqual(writes, 1)
     }
 }

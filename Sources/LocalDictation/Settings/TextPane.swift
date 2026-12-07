@@ -139,32 +139,34 @@ struct ApplicationList: View {
         LabeledContent(exclusions ? "Excluded apps:" : "App rules:") {
             VStack(alignment: .leading, spacing: 6) {
                 let applications = entries
-                VStack(spacing: 0) {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(applications) { entry in
-                                row(entry).padding(.horizontal, 6).padding(.vertical, 3).id(entry.id)
-                                Divider().padding(.leading, 34)
-                            }
-                            addRow.padding(.horizontal, 6).padding(.vertical, 5)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(applications) { entry in
+                            row(entry).padding(.horizontal, SettingsListMetrics.rowHorizontalPadding)
+                                .padding(.vertical, SettingsListMetrics.rowVerticalPadding).id(entry.id)
+                            Divider().padding(.leading, SettingsListMetrics.dividerInset)
                         }
-                        .scrollTargetLayout()
-                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
+                        SettingsListAddRow(title: exclusions ? "Exclude App…" : "Add App…", action: add)
+                            .padding(.horizontal, SettingsListMetrics.rowHorizontalPadding).padding(.vertical, 5)
                     }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .scrollPosition(id: $addedEntry, anchor: .center)
-                    .frame(height: min(max(listHeight, 30), 140))
+                    .scrollTargetLayout()
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
                 }
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .frame(width: 300)
-                .alignmentGuide(.firstTextBaseline) { _ in 22 }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollPosition(id: $addedEntry, anchor: .center)
+                .frame(height: min(max(listHeight, 30), SettingsListMetrics.maximumHeight))
+                .settingsListFrame(firstBaseline: firstBaseline(applications.first))
                 Text(exclusions ? "Exclusions apply to Repair and Edit selection. Password managers and apps set to “Do not insert” are always skipped."
                                 : "Other apps follow Remove fillers and format text.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).frame(width: 300, alignment: .leading)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .frame(width: SettingsListMetrics.width, alignment: .leading)
             }
         }
+    }
+
+    private func firstBaseline(_ entry: AppExceptionEntry?) -> CGFloat {
+        guard let entry, !exclusions else { return SettingsListMetrics.singleLineBaseline }
+        return entry.builtIn ? SettingsListMetrics.twoLineBaseline : SettingsListMetrics.menuRowBaseline
     }
 
     private func row(_ entry: AppExceptionEntry) -> some View {
@@ -173,7 +175,7 @@ struct ApplicationList: View {
             HStack {
                 Image(nsImage: entry.url.map { NSWorkspace.shared.icon(forFile: $0.path) }
                       ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!)
-                    .resizable().frame(width: 20, height: 20).accessibilityHidden(true)
+                    .resizable().frame(width: SettingsListMetrics.iconSize, height: SettingsListMetrics.iconSize).accessibilityHidden(true)
                 VStack(alignment: .leading) {
                     Text(entry.name)
                     if !exclusions && entry.builtIn { Text("Built in").font(.caption).foregroundStyle(.secondary) }
@@ -203,18 +205,6 @@ struct ApplicationList: View {
         .contentShape(Rectangle())
         .onHover { hoveredEntry = $0 ? entry.id : (hoveredEntry == entry.id ? nil : hoveredEntry) }
         .contextMenu { if removable { Button("Remove") { remove(entry.id) } } }
-    }
-
-    private var addRow: some View {
-        Button(action: add) {
-            Label(exclusions ? "Exclude App…" : "Add App…", systemImage: "plus.circle.fill")
-                .labelStyle(SettingsAddRowLabelStyle())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
-        .pointerStyle(.link)
     }
 
     private func profileBinding(_ identifier: String) -> Binding<Int> {
@@ -254,11 +244,58 @@ struct ApplicationList: View {
     }
 }
 
-/// The Add App… row's label: the icon sits in the same 20 pt column as the app icons above it.
+/// The measurements every bordered list in Settings shares: Provider keys, Excluded apps and App rules.
+enum SettingsListMetrics {
+    static let width: CGFloat = 300
+    static let maximumHeight: CGFloat = 140
+    static let iconSize: CGFloat = 20
+    static let rowHorizontalPadding: CGFloat = 6
+    static let rowVerticalPadding: CGFloat = 3
+    /// Row padding, the icon and the stack spacing, so separators start under the text.
+    static let dividerInset: CGFloat = rowHorizontalPadding + iconSize + 8
+    /// Where the first row's primary text sits on its baseline, measured from the top of the list, so the row label
+    /// beside the list shares that baseline. A scroll view passes no alignment out of its content, so these are fixed.
+    static let singleLineBaseline: CGFloat = 18.5
+    static let twoLineBaseline: CGFloat = 16
+    /// A row whose pop-up menu is taller than its icon centers its text lower.
+    static let menuRowBaseline: CGFloat = 20.5
+}
+
+extension View {
+    /// The bordered list frame: the control background, a hairline edge and rounded corners, with the row label on
+    /// the first row's baseline.
+    func settingsListFrame(firstBaseline: CGFloat) -> some View {
+        background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .frame(width: SettingsListMetrics.width)
+            .alignmentGuide(.firstTextBaseline) { _ in firstBaseline }
+    }
+}
+
+/// The last row of a bordered list, which adds an entry.
+struct SettingsListAddRow: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "plus.circle.fill")
+                .labelStyle(SettingsAddRowLabelStyle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.accentColor)
+        .pointerStyle(.link)
+    }
+}
+
+/// The add row's label: the icon sits in the same 20 pt column as the icons above it.
 private struct SettingsAddRowLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack {
-            configuration.icon.font(.system(size: 16)).frame(width: 20, height: 20)
+            configuration.icon.font(.system(size: 16)).frame(width: SettingsListMetrics.iconSize, height: SettingsListMetrics.iconSize)
             configuration.title
         }
     }

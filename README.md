@@ -69,9 +69,10 @@ before 1.1 cannot check, so install the latest version by hand once.
   In Settings → Text, Show… beside Learn from corrections lists every pair, where it was learned and how often, and lets
   you remove any.
 - **Text repair** can fix misheard technical terms after formatting. Local repair uses Apple Intelligence when available.
-  In Settings → Repair, choose Cloud to use OpenAI, Anthropic, OpenRouter or a custom OpenAI-compatible server.
-  Saving a key loads the provider’s models. A local server can work without a key. Test sends a fixed sample sentence.
-  Hosted providers may charge for requests. To skip all repair in an app, add it to Excluded apps in Repair.
+  In Settings → AI, add a key for Anthropic, OpenAI, OpenRouter or a custom OpenAI-compatible server under Provider
+  keys, then pick one of its models for Repair or Edit selection. Adding a key loads the provider’s models. A local
+  server can work without a key. A line under the menus says what leaves your Mac. Hosted providers may charge for
+  requests. To skip all repair in an app, add it to Excluded apps in AI.
 - **History and text files** are optional and off by default. History shows your dictations with Copy and Add
   Correction. Text files go in the Transcripts folder on your Desktop by default, in a folder for each day, as Markdown,
   a plain-text format.

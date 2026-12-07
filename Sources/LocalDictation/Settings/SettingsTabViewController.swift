@@ -48,7 +48,7 @@ struct SettingsActions {
             folderFailed: settings.failedTranscriptFolder == configuration.transcriptFolder.url, update: settings.pendingUpdateVersion)
     }
 
-    /// Briefly tints the row that needs attention and focuses it when it is a text field.
+    /// Briefly tints the row that needs attention and scrolls it into view.
     func highlight(_ anchor: SettingsAnchor) {
         highlightTask?.cancel()
         highlighted = nil
@@ -69,7 +69,6 @@ struct SettingsPaneRoot: View {
     static let width: CGFloat = 520
     static let maximumHeight: CGFloat = 620
     @ObservedObject var presentation: SettingsPresentation
-    @FocusState private var focused: SettingsAnchor?
     @State private var contentHeight: CGFloat = 0
 
     var body: some View {
@@ -99,7 +98,6 @@ struct SettingsPaneRoot: View {
             actions.openURL(url)
             return .handled
         })
-        .onChange(of: presentation.highlighted) { _, anchor in if let anchor { focused = anchor } }
         #if DEBUG || MOON_DIAGNOSTICS
         .environment(\.diagnosticApplicationRules, presentation.diagnosticApplicationRules)
         #endif
@@ -115,7 +113,7 @@ struct SettingsPaneRoot: View {
         case .text:
             TextPane(settings: settings, vocabularyModel: presentation.notices.vocabularyModel,
                      downloadVocabulary: actions.downloadVocabulary, cancelVocabularyDownload: actions.cancelVocabularyDownload)
-        case .repair: RepairPane(settings: settings, catalogs: settings.modelCatalogs, availability: presentation.availability, focused: $focused)
+        case .ai: AIPane(settings: settings, catalogs: settings.modelCatalogs, availability: presentation.availability)
         case .history: HistoryPane(settings: settings, hasStoredHistory: presentation.hasStoredHistory, showHistory: actions.showHistory)
         }
     }
@@ -280,7 +278,7 @@ struct SettingsGroupSeparator: View {
         switch pane {
         case .general: "moon.fill"
         case .text: "textformat"
-        case .repair: "sparkles"
+        case .ai: "sparkles"
         case .history: "clock"
         }
     }

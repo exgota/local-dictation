@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Settings now uses toolbar tabs: General, Text, Repair and History. Each pane lines its labels up in one column,
+- Settings now uses toolbar tabs: General, Text, AI and History. Each pane lines its labels up in one column,
   every tab has the same height, and switching tabs is instant. The speech model moved to General, and Excluded apps
-  moved to Repair. Exclusions also protect those apps from context vocabulary harvesting.
+  moved to AI. Exclusions also protect those apps from context vocabulary harvesting.
 - Settings shows each problem under the setting it affects, as one short line that ends in a link to the fix, such as
   “Microphone access is off. Turn it on in System Settings.” A small warning triangle on a tab’s icon shows which tabs
   have one, and holding the pointer over the tab names them. Choosing the tab highlights the problem.
@@ -28,8 +28,14 @@
   text at the original caret, the app sends ⌘↩ to that field. Escape cancels a pending send.
 - Select-to-Edit rewrites selected text from a spoken instruction. Assign Edit selection in General. The replacement
   supports the editor’s Undo command. If focus moves before insertion, Paste last dictation recovers the edit.
-- Edit selection accepts modifier-only shortcuts such as Fn + Control. In Repair settings, Edit selection can
+- Edit selection accepts modifier-only shortcuts such as Fn + Control. In AI settings, Edit selection can
   inherit Repair’s model or use Apple Intelligence or a cloud model of its own.
+- The Repair tab is now AI, arranged as routes over keys. Repair and Edit selection each pick Off or Same as Repair,
+  Apple Intelligence, or a model listed under its provider, from one menu. Provider keys lists every provider with a
+  saved key, with its official mark, which task uses it and whether the key works; a row opens the key, a connection
+  check and Remove. Removing a provider a task uses moves that task to Apple Intelligence. A line under the menus says
+  what leaves your Mac, and one Fallback switch covers both tasks. Keys saved by earlier versions appear without being
+  entered again, and a custom server you used before stays listed.
 - Voice snippets: say a phrase such as “my calendly” and Local Dictation inserts the text you saved for it. Edit them
   in Settings → Text. A snippet's saved text is never sent to a repair model.
 - Dictated text now fits the text around the cursor: one space between words, no doubled spaces, no stray capital in

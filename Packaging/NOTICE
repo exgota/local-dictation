@@ -29,6 +29,13 @@ The setup moon packs the 1024 by 512 albedo luminance in red and elevation in gr
 Rows are reversed for texture coordinates. Albedo luminance is rounded from
 0.2126 red + 0.7152 green + 0.0722 blue. The bundled mip levels preserve that packing.
 
+Provider marks in Settings → AI
+  The Anthropic, OpenAI and OpenRouter names and marks are trademarks of their owners. They identify each provider
+  beside its API key and imply no endorsement. The vector paths are copied without modification from:
+    Anthropic symbol: https://www.anthropic.com (site header, December 2026)
+    OpenAI Blossom: https://cdn.openai.com/brand/openai-logos.zip, OAI_OpenAI-Blossom_Black.svg
+    OpenRouter symbol: https://openrouter.ai (site header, December 2026)
+
 Sparkle 2.10.1, MIT License
   https://github.com/sparkle-project/Sparkle
   The bundled Sparkle-LICENSE includes its third-party notices.

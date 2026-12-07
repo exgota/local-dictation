@@ -1,13 +1,13 @@
 import SwiftUI
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, text, repair, history
+    case general, text, ai, history
     var id: Self { self }
     var title: String {
         switch self {
         case .general: "General"
         case .text: "Text"
-        case .repair: "Repair"
+        case .ai: "AI"
         case .history: "History"
         }
     }
@@ -15,11 +15,10 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
 enum SettingsAnchor: Hashable {
     case microphone, speechModel, accessibility, functionKey, baseURL, key, model, appleIntelligence, folder, update
-    case selectionBaseURL, selectionKey, selectionModel
     var pane: SettingsPane {
         switch self {
         case .microphone, .speechModel, .accessibility, .functionKey, .update: .general
-        case .baseURL, .key, .model, .appleIntelligence, .selectionBaseURL, .selectionKey, .selectionModel: .repair
+        case .baseURL, .key, .model, .appleIntelligence: .ai
         case .folder: .history
         }
     }

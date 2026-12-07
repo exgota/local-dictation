@@ -35,7 +35,7 @@ struct SettingsAttentionFixture {
               availability: .disabledInSystemSettings, update: "1.4", folderEnabled: true, folderFailed: true),
         .init(name: "attention_folder", pane: .history, folderEnabled: true, folderFailed: true),
         .init(name: "attention_other_tab", pane: .history, notices: .init(microphoneOff: true), availability: .disabledInSystemSettings),
-        .init(name: "attention_repair", pane: .repair, availability: .disabledInSystemSettings),
+        .init(name: "attention_ai", pane: .ai, availability: .disabledInSystemSettings),
         // Opens with microphone access off, then access is granted while the window is shown.
         .init(name: "attention_resolved_live", pane: .general, notices: .init(microphoneOff: true), change: { $0.notices = .init() }),
     ]

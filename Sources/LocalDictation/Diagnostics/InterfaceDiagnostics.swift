@@ -2,6 +2,7 @@
 import AppKit
 import DictationCore
 import SwiftUI
+import Synchronization
 import TextProcessing
 import TranscriptHistory
 
@@ -64,7 +65,7 @@ extension EnvironmentValues {
         print("Rendered production interface views without starting application services.")
     }
 
-    /// Rules shown in the Repair pane's application list, without reading the installed applications.
+    /// Rules shown in the AI pane's application list, without reading the installed applications.
     static let applicationRules = [
         AppExceptionEntry(id: "com.apple.MobileSMS", name: "Messages",
                           url: URL(fileURLWithPath: "/System/Applications/Messages.app"), builtIn: true),
@@ -73,22 +74,26 @@ extension EnvironmentValues {
     ]
     private static let customURL = "http://localhost:11434/v1"
 
-    /// Settings backed by files in `fixtureDirectory`, with a cached model catalog and a key store that never opens
-    /// Keychain. Nothing is read from or written to the user's own settings.
+    /// Settings backed by files in `fixtureDirectory`, with cached model catalogs and a key store that never opens
+    /// Keychain. No provider has a key until `showSavedKeys` names some. Nothing is read from or written to the user's
+    /// own settings.
     static func makeFixtureSettings(fixtureDirectory: URL) throws -> DictationSettings {
         let catalogURL = fixtureDirectory.appendingPathComponent("catalog.json")
         var cache: [String: CloudModelCatalogStore.Cached] = [:]
-        for provider in [CloudRepairProvider.openrouter, .custom] {
+        let catalogs: [CloudRepairProvider: [CloudModel]] = [
+            .anthropic: [.init(id: "claude-haiku-5-5", title: "Claude Haiku 5.5"), .init(id: "claude-sonnet-5-5", title: "Claude Sonnet 5.5"),
+                         .init(id: "claude-opus-5-5", title: "Claude Opus 5.5")],
+            .openrouter: [.init(id: "openai/gpt-6-luna", title: "GPT-6 Luna", vendor: "OpenAI"),
+                          .init(id: "sample/second", title: "Second model", vendor: "Sample")],
+            .custom: [.init(id: "example-local", title: "example-local")],
+        ]
+        for (provider, models) in catalogs {
             let endpoint = provider.endpoint(customURL: customURL)!
-            let id = provider.recommendedModel ?? "example-local"
-            let models = provider == .openrouter
-                ? [CloudModel(id: id, title: "GPT-6 Luna", vendor: "OpenAI"), .init(id: "sample/second", title: "Second model", vendor: "Sample")]
-                : [CloudModel(id: id, title: id)]
             cache[endpoint.account.rawValue] = .init(models: models, loadedAt: Date(), baseURL: endpoint.baseURL)
         }
         try JSONEncoder().encode(cache).write(to: catalogURL)
-        let catalogs = CloudModelCatalogStore(fileURL: catalogURL, secrets: DiagnosticRepairKeyStatus())
-        let settings = DictationSettings(fileURL: fixtureDirectory.appendingPathComponent("preview.json"), modelCatalogs: catalogs)
+        let store = CloudModelCatalogStore(fileURL: catalogURL, secrets: DiagnosticRepairKeyStatus())
+        let settings = DictationSettings(fileURL: fixtureDirectory.appendingPathComponent("preview.json"), modelCatalogs: store)
         settings.configuration.profiles.defaultProfile = .chat
         settings.configuration.keepsHistory = true
         settings.configuration.vocabularyCorrectionsEnabled = true
@@ -96,14 +101,21 @@ extension EnvironmentValues {
         return settings
     }
 
+    /// Shows `providers` as having saved keys and lists the local fixture server when `server` is set.
+    static func showSavedKeys(_ providers: Set<CloudRepairProvider>, server: Bool = false, in settings: DictationSettings) {
+        (settings.modelCatalogs.secrets as? DiagnosticRepairKeyStatus)?.saved.withLock { $0 = providers }
+        settings.configuration.customServers = server ? [customURL] : []
+        settings.modelCatalogs.refresh(settings)
+    }
+
     private static func renderSettings(directory: URL, fixtureDirectory: URL, captureWindow: Bool) throws {
         let settings = try makeFixtureSettings(fixtureDirectory: fixtureDirectory)
         // LOCAL_DICTATION_RENDER_SET=attention renders only the states that show problems, for comparing designs.
         let renderSet = ProcessInfo.processInfo.environment["LOCAL_DICTATION_RENDER_SET"]
-        // Documentation renders the two production Settings frames directly from the app's own key window.
+        // Documentation renders the production Settings frames for docs/screenshots directly from the app's own window,
+        // in both appearances.
         let documentation = renderSet == "documentation"
         for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
-            if documentation && theme != "dark" { continue }
             func pane(_ name: String, _ pane: SettingsPane, notices: SettingsNotices = .init(),
                       availability: AppleIntelligenceAvailability = .available, hasStoredHistory: Bool = false,
                       sheet: NSAlert? = nil, change: ((SettingsPresentation) -> Void)? = nil) throws {
@@ -161,6 +173,26 @@ extension EnvironmentValues {
                 if let sheet { window.endSheet(sheet.window) }
                 window.close()
             }
+            /// The AI pane on first run, with keys for both tasks, and with each task on a different provider. The
+            /// documentation set renders the first two.
+            func aiPanes(documentation: Bool = false) throws {
+                showSavedKeys([], in: settings)
+                settings.configuration.textRepair.mode = .appleIntelligence
+                settings.configuration.selectionEdit.mode = .followRepair
+                try pane("ai_first_run", .ai)
+                showSavedKeys([.anthropic, .openrouter], server: true, in: settings)
+                let anthropic = CloudRepairProvider.anthropic.endpoint()!
+                settings.configuration.setRoute(.model(anthropic, ""), for: .repair)
+                settings.configuration.setRoute(.model(anthropic, "claude-sonnet-5-5"), for: .selectionEdit)
+                try pane("ai_configured", .ai)
+                if documentation { return }
+                settings.configuration.setRoute(.model(CloudRepairProvider.openrouter.endpoint()!, ""), for: .repair)
+                settings.configuration.setRoute(.model(CloudRepairProvider.custom.endpoint(customURL: customURL)!, ""), for: .selectionEdit)
+                try pane("ai_two_providers", .ai)
+                showSavedKeys([], in: settings)
+                settings.configuration.textRepair.mode = .appleIntelligence
+                settings.configuration.selectionEdit.mode = .followRepair
+            }
             /// Each fixture state in turn, then the clean state again.
             func attentionPanes(_ fixtures: [SettingsAttentionFixture]) throws {
                 for fixture in fixtures {
@@ -171,19 +203,12 @@ extension EnvironmentValues {
                 SettingsAttentionFixture.clean.apply(to: settings)
             }
             settings.configuration.textRepair.mode = .appleIntelligence
+            showSavedKeys([], in: settings)
+            settings.configuration.selectionEdit.mode = .followRepair
             if renderSet == "edit-selection" {
                 settings.configuration.editModifierChord = ModifierChord([.function, .control])
-                settings.configuration.selectionEdit.mode = .followRepair
                 try pane("general", .general)
-                try pane("repair", .repair)
-                settings.configuration.selectionEdit.provider = .openrouter
-                settings.configuration.selectionEdit.mode = .cloud
-                settings.configuration.selectionEdit.modelID = "sample/second"
-                try pane("repair_cloud_selection_edit", .repair)
-                settings.configuration.textRepair.baseURL = customURL
-                settings.configuration.textRepair.provider = .custom
-                settings.configuration.textRepair.mode = .cloud
-                try pane("repair_both_cloud", .repair)
+                try aiPanes()
                 continue
             }
             if renderSet == "attention" {
@@ -192,10 +217,12 @@ extension EnvironmentValues {
             }
             try pane("general", .general)
             try pane("text", .text)
-            if documentation { continue }
-            try pane("repair", .repair)
+            if documentation {
+                try aiPanes(documentation: true)
+                continue
+            }
             try pane("history", .history)
-            try pane("repair_apple_intelligence_off", .repair, availability: .disabledInSystemSettings)
+            try pane("ai_apple_intelligence_off", .ai, availability: .disabledInSystemSettings)
             try pane("general_downloading", .general, notices: .init(model: .installing(.downloading, fraction: 0.42)))
             try pane("general_failed", .general, notices: .init(model: .failed(.download, message: "Unavailable")))
             try pane("general_save_failed", .general, sheet: SettingsWindowController.makeSaveFailureAlert())
@@ -205,15 +232,7 @@ extension EnvironmentValues {
             try pane("history_off_empty", .history)
             settings.configuration.keepsHistory = true
             try attentionPanes(SettingsAttentionFixture.attention.filter { $0.name.hasPrefix("attention_") })
-            settings.configuration.textRepair.provider = .openrouter
-            settings.configuration.textRepair.mode = .cloud
-            try pane("repair_cloud", .repair)
-            settings.configuration.textRepair.modelID = "sample/second"
-            try pane("repair_cloud_model_list", .repair)
-            settings.configuration.textRepair.modelID = ""
-            settings.configuration.textRepair.baseURL = customURL
-            settings.configuration.textRepair.provider = .custom
-            try pane("repair_cloud_custom", .repair)
+            try aiPanes()
         }
         NSApp.appearance = NSAppearance(named: .darkAqua)
     }
@@ -355,8 +374,11 @@ extension EnvironmentValues {
 }
 
 /// Simulates credential presence only. The preview never opens Keychain or constructs a credential.
-private struct DiagnosticRepairKeyStatus: RepairSecretStoring {
-    func hasKey(for provider: RepairCredentialAccount) throws -> Bool { true }
+final class DiagnosticRepairKeyStatus: RepairSecretStoring {
+    let saved = Mutex<Set<CloudRepairProvider>>([])
+    func hasKey(for provider: RepairCredentialAccount) throws -> Bool {
+        saved.withLock { saved in saved.contains { $0.endpoint()?.account == provider } }
+    }
     func key(for provider: RepairCredentialAccount) throws -> String? { nil }
     func save(_ key: String, for provider: RepairCredentialAccount) throws { throw CocoaError(.userCancelled) }
     func remove(for provider: RepairCredentialAccount) throws { throw CocoaError(.userCancelled) }

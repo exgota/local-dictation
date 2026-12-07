@@ -187,7 +187,7 @@ and downloaded with it.
   down cancels that Edit shortcut. Select text and press the shortcut to record a spoken instruction. Press it
   again to finish, or hold it for at least half a second and release it. The app reads the
   selection through Accessibility. Chromium and Electron editors can fall back to Command-C with clipboard restoration.
-  Repair settings let you choose Same as Repair, Apple Intelligence, or a separate cloud provider and model for
+  AI settings let you choose Same as Repair, Apple Intelligence, or a separate cloud provider and model for
   Edit selection. Both features honor the shared app exclusions. Edit selection is also blocked in terminals and
   protected fields. The app checks focus and selection before pasting the replacement in one undoable step. If focus
   moves, the result is available through Paste last dictation (⌥⇧V by default).
@@ -491,8 +491,11 @@ Chat Completions sends system and user messages and an output-token limit. A par
 All three protocols refuse redirects and incomplete responses.
 
 Saving a key validates it with `GET {base}/models`. Anthropic follows pagination. OpenRouter filters for active text
-models and groups lists over 30 entries by vendor. Each account caches the last successful catalog for 24 hours under
-`~/Library/Caches/<bundle identifier>/CloudModelCatalogs.json`. A failed refresh retains the cached recommendation.
+models; its menu groups every model after the recommended one by vendor under More Models. Other providers list up to
+eight models directly and put the rest under More Models. Catalogs belong to provider endpoints, not tasks, so both
+task menus list the same models. Opening Settings reads which presets have saved keys and loads the catalog of each
+listed provider; a provider without a key is never contacted. Each endpoint caches the last successful catalog for 24
+hours under `~/Library/Caches/<bundle identifier>/CloudModelCatalogs.json`. A failed refresh retains the cached recommendation.
 An explicit model ID survives catalog failure or removal from the list. Custom accepts a server without a key and a
 manually entered model ID when the server has no catalog. Presets require a key. HTTPS works for internet services.
 Plain HTTP is restricted to local names, loopback, private and link-local addresses. Custom credentials are scoped
@@ -508,6 +511,10 @@ The v1.2 Settings schema stores these fields in `settings.json` under `textRepai
 | `baseURL` | Custom server URL, initially empty |
 | `modelID` | Explicit selection, or an empty string to follow the recommendation |
 | `excludedApplications`, `customTerms` | Existing repair exclusions and optional correction spellings |
+
+The top-level `customServers` list holds the base URLs of custom servers added under Provider keys. It is optional and
+reads as empty in older files. A custom server a task already uses is listed whether or not it is in the list, and is
+written to it the first time a task moves away from it, so it stays listed.
 
 The optional `selectionEdit` settings use `mode` (`followRepair`, `appleIntelligence`, or `cloud`) and
 the same `provider`, `baseURL`, `modelID`, and `offlineFallback` fields for independent Cloud mode.
@@ -554,17 +561,26 @@ moon’s 1-bit ordered dither. The four panes are:
   with a beep, a chord that the dictation key, Paste last dictation or Pause all shortcuts already uses, and keeps
   listening. A speech model that downloaded but failed to load reads “Couldn’t load”, not “Download failed”.
 - **Text** controls formatting, correction learning, voice snippets and per-app insertion profiles.
-- **Repair** holds separate choices for dictation repair and Edit selection, with a shared list of excluded apps.
-  Choosing Cloud for either reveals its disclosure, provider, Custom URL if needed, API key, model and offline
-  fallback. An unavailable Apple Intelligence segment explains how to enable it. Unsupported Macs omit the
-  segment and fallback.
+- **AI** is routes over keys. Repair and Edit selection each have one pop-up menu: Off (Same as Repair for Edit
+  selection), Apple Intelligence, then each listed provider's models under its name with its mark, then Add
+  Provider…. A sentence under the menus says what leaves the Mac, such as “Audio stays on this Mac. Dictated text goes
+  to Anthropic.” While either task uses a provider, one Fallback switch lets both use Apple Intelligence when the
+  provider can't be reached. Provider keys is a bordered list, styled like Excluded apps, of every preset with a
+  saved key, every custom server and any provider a task uses: the provider's mark on a 20 pt tile, its name or
+  host and port, the tasks that use it, and Saved, Key rejected, Can't read key or No key. A row opens a sheet with the
+  key field, a connection check, the server URL for a custom server and Remove Provider…. Removing a provider a task
+  uses asks first, then moves the task to Apple Intelligence, or to Off where Apple Intelligence can't run, so no task
+  is left pointing at a provider without a key. Add Provider… picks a preset or a custom server, takes a key (optional
+  for a custom server), can check it with the draft key before anything is saved, and loads the models on Add. Chosen
+  from a task's menu, it also points that task at the new provider. Excluded apps follows. An unavailable Apple
+  Intelligence item is dimmed and explained under the menus. Unsupported Macs omit it and the fallback.
 - **History** manages saved dictation history and the transcript folder.
 
 Problems are shown where they occur; nothing gathers at the top of a pane. Microphone access, Accessibility, the fn
 key conflict, Apple Intelligence turned off in macOS and a failed transcript write are each written under the control
 they break, as a System Settings footer: one caption-sized sentence that ends in the link that fixes it, such as
 “Microphone access is off. Turn it on in System Settings.” Accessibility and the fn key conflict sit under Dictation
-key and read as one footer, microphone access sits under Microphone, Apple Intelligence under Repair’s Mode, and the
+key and read as one footer, microphone access sits under Microphone, Apple Intelligence under the AI task menus, and the
 transcript folder under History’s Folder, where “Choose another folder…” opens the folder panel. A blocking problem has
 an orange filled triangle and primary text. The fn key conflict is advisory, because fn still works when macOS also
 uses it, so it has an outlined triangle and secondary text; Apple Intelligence is advisory unless it is the chosen
@@ -617,7 +633,9 @@ starts with the selected words. Clear History requires confirmation. Empty state
 The existing SQLite archive and Markdown format are unchanged, and history remains off by default.
 
 ![Settings in Dark appearance](screenshots/settings-dark.png)
-![Repair settings with an independent cloud model for Edit selection](screenshots/settings-repair-dark.png)
+![AI settings with Anthropic models for Repair and Edit selection, in Dark appearance](screenshots/settings-ai-dark.png)
+![AI settings in Light appearance](screenshots/settings-ai-light.png)
+![AI settings on first run, before any provider key is saved](screenshots/settings-ai-first-run-dark.png)
 ![Corrections in Dark appearance](screenshots/corrections-dark.png)
 ![Text settings in Dark appearance](screenshots/settings-text-dark.png)
 ![Learned corrections in Dark appearance](screenshots/learned-corrections-dark.png)
@@ -830,7 +848,9 @@ services. Its menu image uses the real menu model with AppKit text and separator
 native menu tracking or compositor vibrancy. The latter exercises the same Park renderer as the live coin.
 On a desktop, `--render-settings DIRECTORY` captures only the diagnostic Settings windows in both appearances.
 Set `LOCAL_DICTATION_RENDER_SET=edit-selection` with `--render-interface DIRECTORY` to render the shortcut and
-Repair settings offscreen, including both model pickers set to Cloud.
+AI settings offscreen: first run, both tasks on Anthropic, and each task on a different provider.
+`LOCAL_DICTATION_RENDER_SET=documentation` with `--render-settings DIRECTORY` renders the General, Text and AI frames
+used in `docs/screenshots` in both appearances.
 Its temporary preferences, model catalogs and credential-status fixture are isolated from the installed app.
 `LOCAL_DICTATION_RENDER_SET=attention` limits it to the fixture states that show problems, and
 `LOCAL_DICTATION_DUMP_ACCESSIBILITY=1` writes the accessibility tree VoiceOver reads beside each dark image. The
@@ -839,7 +859,7 @@ Its temporary preferences, model catalogs and credential-status fixture are isol
 Debug builds also accept `--preview-settings FIXTURE`, which opens the Settings window in one of those fixture states
 and leaves it open for clicking until the window is closed or Command-Q is pressed. The fixtures are `general`,
 `general_downloading`, `general_failed`, `attention_one_problem`, `attention_update_only`, `attention_all_problems`,
-`attention_folder`, `attention_other_tab`, `attention_repair` and `attention_resolved_live`.
+`attention_folder`, `attention_other_tab`, `attention_ai` and `attention_resolved_live`.
 `LOCAL_DICTATION_PREVIEW_APPEARANCE=dark` or `light` forces an appearance. Settings live in a temporary folder that is
 removed on quit, the key store never opens Keychain, and the remembered tab is not written. Every fix is simulated and
 printed to the terminal: a System Settings link grants its access 0.8 seconds later, Download runs a 4-second download,

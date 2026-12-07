@@ -95,6 +95,9 @@ struct DictationConfiguration: Codable, Equatable {
     var correctionLearning = CorrectionLearningConfiguration()
     var textRepair = TextRepairConfiguration()
     var selectionEdit = SelectionEditConfiguration()
+    /// Base URLs of OpenAI-compatible servers added under Provider keys, so a server stays listed while no task uses it.
+    /// Settings written before the list existed read as none; a server a task already uses is listed regardless.
+    var customServers: [String] = []
     /// Invalid shared exclusions or profiles prevent both features from processing text.
     var modelProcessingRestricted = false
     var keepsHistory = false
@@ -169,6 +172,7 @@ struct DictationConfiguration: Codable, Equatable {
         textRepair = value(.textRepair, defaults.textRepair)
         selectionEdit = value(.selectionEdit, defaults.selectionEdit)
         if invalid.contains(CodingKeys.selectionEdit.rawValue) { selectionEdit.mode = .appleIntelligence }
+        customServers = value(.customServers, defaults.customServers)
         // An unreadable exclusion list cannot safely be replaced with an empty one.
         if invalid.contains(CodingKeys.textRepair.rawValue) || invalid.contains(CodingKeys.profiles.rawValue) {
             textRepair.mode = .off
@@ -203,6 +207,7 @@ struct DictationConfiguration: Codable, Equatable {
         try container.encode(correctionLearning, forKey: .correctionLearning)
         try container.encode(textRepair, forKey: .textRepair)
         try container.encode(selectionEdit, forKey: .selectionEdit)
+        try container.encode(customServers, forKey: .customServers)
         try container.encode(keepsHistory, forKey: .keepsHistory)
         try container.encode(transcriptFolder, forKey: .transcriptFolder)
         try container.encode(voiceSnippets, forKey: .voiceSnippets)
@@ -212,7 +217,7 @@ struct DictationConfiguration: Codable, Equatable {
         case trigger, triggerMode, repasteChord, pauseChord, editChord, acceptsAdditionalTrigger, maximumRecordingMinutes, inputDeviceIdentifier
         case stopAndSubmitOnCommandReturn
         case editModifierChord
-        case selectionEdit
+        case selectionEdit, customServers
         case stopsAfterSilence, silenceStopSeconds, cueVolume, computeTarget, profiles
         case vocabularyBoostingEnabled, vocabularyCorrectionsEnabled, correctionLearning, textRepair, keepsHistory, transcriptFolder, voiceSnippets
     }

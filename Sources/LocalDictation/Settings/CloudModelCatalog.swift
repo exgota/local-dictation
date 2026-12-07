@@ -83,6 +83,8 @@ enum CloudModelCatalog {
     }
 }
 
+/// Model catalogs and key status for every configured provider endpoint, plus the problems each task has met at run
+/// time. Catalogs belong to endpoints, so both task menus list the same models and one refresh serves both.
 @MainActor final class CloudModelCatalogStore: ObservableObject {
     enum Status { case idle, needsKey, unreadableKey, loading, loaded, failed, rejected, unlisted }
     enum Problem { case rejectedKey, missingModel }
@@ -96,11 +98,17 @@ enum CloudModelCatalog {
         var status = Status.idle
         var location: RepairCredentialLocation?
         var problem: Problem?
-        fileprivate var consecutiveFailure: Problem?
     }
 
-    @Published private var states: [TextModelPurpose: State] = [:]
-    func state(for purpose: TextModelPurpose) -> State { states[purpose] ?? State() }
+    /// A task's current endpoint and the failures its requests reported.
+    private struct Route {
+        let endpoint: RepairEndpoint
+        var problem: Problem?
+        var consecutiveFailure: Problem?
+    }
+
+    @Published private var providers: [RepairEndpoint: State] = [:]
+    @Published private var routes: [TextModelPurpose: Route] = [:]
     @Published private var cache: [String: Cached]
     private let fileURL: URL?
     let secrets: any RepairSecretStoring
@@ -109,7 +117,7 @@ enum CloudModelCatalog {
         let identifier: UUID
         let task: Task<Void, Never>
     }
-    private var loads: [TextModelPurpose: Load] = [:]
+    private var loads: [RepairEndpoint: Load] = [:]
 
     static var cacheURL: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -123,6 +131,21 @@ enum CloudModelCatalog {
         self.secrets = secrets
         self.session = session
         cache = fileURL.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([String: Cached].self, from: $0) } ?? [:]
+    }
+
+    /// The task's endpoint status with the task's own run-time problem, or an idle state when the task uses no cloud model.
+    func state(for purpose: TextModelPurpose) -> State {
+        guard let route = routes[purpose] else { return State() }
+        var state = providers[route.endpoint] ?? State()
+        if let problem = route.problem { state.problem = problem }
+        return state
+    }
+
+    /// The endpoint's key and catalog status. A rejection reported by either task marks the key.
+    func state(for endpoint: RepairEndpoint) -> State {
+        var state = providers[endpoint] ?? State()
+        if routes.values.contains(where: { $0.endpoint == endpoint && $0.problem == .rejectedKey }) { state.problem = .rejectedKey }
+        return state
     }
 
     func models(for endpoint: RepairEndpoint?) -> [CloudModel]? {
@@ -140,110 +163,148 @@ enum CloudModelCatalog {
     }
 
     func reset(_ purpose: TextModelPurpose) {
-        loads.removeValue(forKey: purpose)?.task.cancel()
-        states[purpose] = nil
+        routes[purpose] = nil
     }
 
     func clearFailures(_ purpose: TextModelPurpose) {
-        states[purpose]?.consecutiveFailure = nil
-        states[purpose]?.problem = nil
+        routes[purpose]?.consecutiveFailure = nil
+        routes[purpose]?.problem = nil
     }
 
     func record(_ failure: TranscriptRepairFailure?, for repair: TextRepairConfiguration, in settings: DictationSettings,
                 test: Bool = false, purpose: TextModelPurpose = .repair) {
-        guard !settings.configuration.modelProcessingRestricted,
-              settings.configuration[keyPath: purpose.configuration] == repair, repair.mode == .cloud else { return }
+        guard !settings.configuration.modelProcessingRestricted, settings.configuration[keyPath: purpose.configuration] == repair,
+              repair.mode == .cloud, let endpoint = repair.endpoint else { return }
+        if failure == nil {
+            clearFailures(purpose)
+            // A successful request proves the key works, whatever an earlier catalog request said.
+            if providers[endpoint]?.status == .rejected {
+                providers[endpoint]?.status = cachedCatalog(for: endpoint) == nil ? .idle : .loaded
+                providers[endpoint]?.problem = nil
+            }
+            return
+        }
         let candidate: Problem?
         switch failure {
         case .http(401), .http(403): candidate = .rejectedKey
         case .http(404): candidate = .missingModel
         default: candidate = nil
         }
-        if failure == nil { clearFailures(purpose); return }
-        var state = state(for: purpose)
-        if let candidate, test || state.consecutiveFailure == candidate { state.problem = candidate }
-        state.consecutiveFailure = candidate
-        states[purpose] = state
-        if candidate == .missingModel && !test && state.status != .loading { load(settings, force: true, purpose: purpose) }
+        var route = routes[purpose].flatMap { $0.endpoint == endpoint ? $0 : nil } ?? Route(endpoint: endpoint)
+        if let candidate, test || route.consecutiveFailure == candidate { route.problem = candidate }
+        route.consecutiveFailure = candidate
+        routes[purpose] = route
+        if candidate == .missingModel && !test && providers[endpoint]?.status != .loading { load(settings, force: true, purpose: purpose) }
     }
 
+    /// Follows the task's current endpoint and loads its catalog when it has none from the last day.
     func load(_ settings: DictationSettings, force: Bool = false, purpose: TextModelPurpose = .repair) {
         let repair = settings.configuration[keyPath: purpose.configuration]
         guard !settings.configuration.modelProcessingRestricted, repair.mode == .cloud, let endpoint = repair.endpoint
         else { reset(purpose); return }
+        if routes[purpose]?.endpoint != endpoint { routes[purpose] = Route(endpoint: endpoint) }
+        load(endpoint, in: settings, force: force)
+    }
 
-        var state = state(for: purpose)
+    /// Reads which providers have saved keys and loads the catalog of every provider listed under Provider keys,
+    /// so a key saved by an earlier version shows as saved without being entered again.
+    func refresh(_ settings: DictationSettings, force: Bool = false) {
+        for purpose in TextModelPurpose.allCases { load(settings, purpose: purpose) }
+        guard !settings.configuration.modelProcessingRestricted else { return }
+        let builtIns = [CloudRepairProvider.anthropic, .openai, .openrouter].compactMap { $0.endpoint() }
+        for endpoint in builtIns + settings.configuration.customServerEndpoints { load(endpoint, in: settings, force: force) }
+    }
+
+    /// Loads one endpoint's catalog. A provider without a saved key only has its key status read; nothing is sent.
+    func load(_ endpoint: RepairEndpoint, in settings: DictationSettings, force: Bool = false) {
+        guard !settings.configuration.modelProcessingRestricted else { return }
+        var state = providers[endpoint] ?? State()
         do { state.location = try secrets.location(for: endpoint.account) }
-        catch { reset(purpose); states[purpose] = State(status: .unreadableKey); return }
+        catch { cancel(endpoint); providers[endpoint] = State(status: .unreadableKey); return }
         guard endpoint.provider == .custom || state.location != nil
-        else { reset(purpose); states[purpose] = State(status: .needsKey); return }
+        else { cancel(endpoint); providers[endpoint] = State(status: .needsKey); return }
         if !force {
-            if loads[purpose] != nil { return }
-            if let saved = cachedCatalog(for: endpoint),
-               Date().timeIntervalSince(saved.loadedAt) < 86_400 {
-                if state.status == .idle { state.status = .loaded }
-                states[purpose] = state
+            if loads[endpoint] != nil { return }
+            if let saved = cachedCatalog(for: endpoint), Date().timeIntervalSince(saved.loadedAt) < 86_400 {
+                if [.idle, .needsKey, .unreadableKey].contains(state.status) { state.status = .loaded }
+                providers[endpoint] = state
                 return
             }
         }
-        loads[purpose]?.task.cancel()
+        loads[endpoint]?.task.cancel()
         let identifier = UUID()
         state.status = .loading
-        states[purpose] = state
+        providers[endpoint] = state
         let task = Task {
-            defer { if loads[purpose]?.identifier == identifier { loads[purpose] = nil } }
+            defer { if loads[endpoint]?.identifier == identifier { loads[endpoint] = nil } }
             let permitted: @MainActor @Sendable () -> Bool = { [self, settings] in
-                let current = settings.configuration[keyPath: purpose.configuration]
-                return loads[purpose]?.identifier == identifier && !settings.configuration.modelProcessingRestricted
-                    && current.mode == .cloud && current.endpoint == endpoint
+                loads[endpoint]?.identifier == identifier && !settings.configuration.modelProcessingRestricted
             }
             guard permitted() else { return }
             do {
                 let key = try secrets.key(for: endpoint.account)
                 guard key?.isEmpty == false || endpoint.provider == .custom else {
-                    states[purpose]?.status = .needsKey
+                    providers[endpoint]?.status = .needsKey
                     return
                 }
                 let models = try await CloudModelCatalog.fetch(endpoint: endpoint, key: key, session: session, mayLoad: permitted)
                 guard permitted() else { return }
                 cache[cacheKey(for: endpoint)] = Cached(models: models, loadedAt: Date(), baseURL: endpoint.baseURL)
                 persist()
-                states[purpose]?.status = .loaded
-                if states[purpose]?.problem == .rejectedKey { clearFailures(purpose) }
+                providers[endpoint]?.status = .loaded
+                providers[endpoint]?.problem = nil
+                for (purpose, route) in routes where route.endpoint == endpoint && route.problem == .rejectedKey { clearFailures(purpose) }
             } catch {
                 guard permitted() else { return }
                 switch error {
                 case TranscriptRepairFailure.http(401), TranscriptRepairFailure.http(403):
-                    states[purpose]?.status = .rejected
-                    states[purpose]?.problem = .rejectedKey
+                    providers[endpoint]?.status = .rejected
+                    providers[endpoint]?.problem = .rejectedKey
                 case TranscriptRepairFailure.http(404) where endpoint.provider == .custom:
                     cache[cacheKey(for: endpoint)] = nil
                     if cache[endpoint.account.rawValue]?.baseURL == endpoint.baseURL { cache[endpoint.account.rawValue] = nil }
                     persist()
-                    states[purpose]?.status = .unlisted
-                default: states[purpose]?.status = .failed
+                    providers[endpoint]?.status = .unlisted
+                default: providers[endpoint]?.status = .failed
                 }
             }
         }
-        loads[purpose] = Load(identifier: identifier, task: task)
+        loads[endpoint] = Load(identifier: identifier, task: task)
     }
 
-    /// Both features share one credential for the provider account. Discard stale connection state in both.
+    private func cancel(_ endpoint: RepairEndpoint) {
+        loads.removeValue(forKey: endpoint)?.task.cancel()
+    }
+
+    /// Both features share one credential for the provider account. Discard stale state for every endpoint on it, then
+    /// read the key again and, unless it was removed, load the catalogs again.
     func credentialChanged(for account: RepairCredentialAccount, in settings: DictationSettings, removed: Bool = false) {
         if removed {
             cache = cache.filter { $0.key != account.rawValue && !$0.key.hasPrefix(account.rawValue + "\n") }
             persist()
         }
-        for purpose in TextModelPurpose.allCases {
-            let configuration = settings.configuration[keyPath: purpose.configuration]
-            guard configuration.mode == .cloud, configuration.endpoint?.account == account else { continue }
-            reset(purpose)
-            if removed && configuration.provider != .custom {
-                states[purpose] = State(status: .needsKey)
-            } else {
-                load(settings, force: !removed, purpose: purpose)
-            }
+        for endpoint in Array(providers.keys) + Array(loads.keys) where endpoint.account == account {
+            cancel(endpoint)
+            providers[endpoint] = nil
         }
+        for (purpose, route) in routes where route.endpoint.account == account { clearFailures(purpose) }
+        let builtIns = [CloudRepairProvider.anthropic, .openai, .openrouter].compactMap { $0.endpoint() }
+        let routed = TextModelPurpose.allCases.compactMap { settings.configuration[keyPath: $0.configuration].endpoint }
+        var endpoints: [RepairEndpoint] = []
+        for endpoint in builtIns + settings.configuration.customServerEndpoints + routed
+        where endpoint.account == account && !endpoints.contains(endpoint) { endpoints.append(endpoint) }
+        for endpoint in endpoints {
+            if removed && endpoint.provider != .custom { providers[endpoint] = State(status: .needsKey) }
+            else { load(endpoint, in: settings, force: !removed) }
+        }
+    }
+
+    /// Forgets a custom server's catalog and status after it is removed from Provider keys.
+    func forget(_ endpoint: RepairEndpoint) {
+        cancel(endpoint)
+        providers[endpoint] = nil
+        cache[cacheKey(for: endpoint)] = nil
+        persist()
     }
 
     private func persist() {

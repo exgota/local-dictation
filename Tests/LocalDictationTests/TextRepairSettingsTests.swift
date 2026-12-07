@@ -145,10 +145,10 @@ final class TextRepairSettingsTests: XCTestCase {
         XCTAssertEqual(TranscriptRepairPermission.current(for: nil, configuration: settings), .init())
     }
 
-    @MainActor func testWindowGrowsOnlyWhenRepairBecomesTheTallestPane() throws {
+    @MainActor func testAIPaneKeepsKeysInSheetsAndStaysWithinTheWindowLimits() throws {
         let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
         let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
-        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .repair)
+        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .ai)
         let window = SettingsWindowController.makeWindow(tabs)
         defer { window.close() }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
@@ -158,40 +158,35 @@ final class TextRepairSettingsTests: XCTestCase {
             tabs.fitWindow()
             window.layoutIfNeeded()
         }
-        func repairFields() -> [NSTextField] {
-            descendants(tabs.view).compactMap { $0 as? NSTextField }.filter { $0.isEditable && $0.isEnabled }
+        func routeMenus() -> [String: NSPopUpButton] {
+            Dictionary(descendants(tabs.view).compactMap { view -> (String, NSPopUpButton)? in
+                guard let button = view as? NSPopUpButton, let label = button.accessibilityLabel(),
+                      ["Repair", "Edit selection"].contains(label) else { return nil }
+                return (label, button)
+            }, uniquingKeysWith: { first, _ in first })
         }
-        settings.configuration.textRepair.mode = .off
         settle()
+        XCTAssertEqual(window.title, "AI")
         XCTAssertEqual(window.contentRect(forFrameRect: window.frame).width, SettingsPaneRoot.width)
-        XCTAssertEqual(window.title, "Repair")
-        XCTAssertFalse(descendants(tabs.view).contains { $0 is NSSecureTextField })
-        let offHeight = window.frame.height
-        settings.configuration.textRepair.mode = .cloud
-        settle()
-        XCTAssertTrue(descendants(tabs.view).contains { $0 is NSSecureTextField })
-        XCTAssertEqual(window.frame.height, offHeight, accuracy: 1, "General is still the tallest pane")
-        let presetFieldCount = repairFields().count
-        // Use enough standard Mac apps to make Repair taller than General with all recording shortcuts shown.
+        XCTAssertEqual(routeMenus()["Repair"]?.titleOfSelectedItem, "Apple Intelligence")
+        XCTAssertEqual(routeMenus()["Edit selection"]?.titleOfSelectedItem, "Same as Repair")
+        let firstRunHeight = window.frame.height
+        // A cloud route, a custom server and a long exclusion list still keep every key field inside a sheet.
+        settings.configuration.setRoute(.model(CloudRepairProvider.anthropic.endpoint()!, ""), for: .repair)
+        settings.configuration.addCustomServer("http://localhost:11434/v1")
         settings.configuration.textRepair.excludedApplications = [
-            "com.apple.TextEdit", "com.apple.Safari", "com.apple.Notes", "com.apple.calculator",
-            "com.apple.Preview", "com.apple.mail",
+            "com.apple.TextEdit", "com.apple.Safari", "com.apple.Notes", "com.apple.calculator", "com.apple.Preview", "com.apple.mail",
         ]
-        settings.configuration.textRepair.provider = .custom
-        settle()
-        XCTAssertGreaterThan(repairFields().count, presetFieldCount)
-        XCTAssertGreaterThan(window.frame.height, offHeight, "The custom server fields make Repair the tallest pane")
-        settings.configuration.textRepair.mode = .off
         settle()
         XCTAssertFalse(descendants(tabs.view).contains { $0 is NSSecureTextField })
-        XCTAssertEqual(window.frame.height, offHeight, accuracy: 1)
-        settings.configuration.selectionEdit.mode = .cloud
+        // Without a catalog the recommended model is named by its ID.
+        XCTAssertEqual(routeMenus()["Repair"]?.titleOfSelectedItem, "claude-haiku-5-5")
+        XCTAssertGreaterThanOrEqual(window.frame.height, firstRunHeight)
+        XCTAssertLessThanOrEqual(window.contentRect(forFrameRect: window.frame).height, SettingsPaneRoot.maximumHeight + 0.5)
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).width, SettingsPaneRoot.width)
+        settings.configuration.setRoute(.appleIntelligence, for: .repair)
         settle()
-        XCTAssertEqual(descendants(tabs.view).filter { $0 is NSSecureTextField }.count, 1)
-        settings.configuration.textRepair.mode = .cloud
-        settle()
-        XCTAssertEqual(descendants(tabs.view).filter { $0 is NSSecureTextField }.count, 2)
-        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).height, SettingsPaneRoot.maximumHeight, accuracy: 1)
+        XCTAssertEqual(settings.configuration.customServers, ["http://localhost:11434/v1"])
     }
 
     @MainActor func testEveryTabTitlesTheWindowAndKeepsOneHeight() throws {
