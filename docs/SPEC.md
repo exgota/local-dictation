@@ -432,7 +432,7 @@ wrote, is never overwritten: nothing is learned or applied until it reads again.
 
 ### Context vocabulary
 
-Settings > Text offers an optional 103 MB vocabulary booster. New installations and upgrades can dictate with
+Settings > Text offers Names on screen, an optional 103 MB vocabulary booster. New installations and upgrades can dictate with
 Parakeet Ultra and Silero while the booster is absent, downloading or unavailable. Download verifies the two
 compiled Core ML components, vocabulary and tokenizer, 12 files totaling 102,802,455 bytes. Each file must match
 its pinned size and SHA-256 before publication. Cancellation and retry reuse verified files. The installer writes
@@ -442,7 +442,8 @@ a separate receipt under `Models/parakeet-ctc-110m/<revision>/` when verificatio
 
 At launch and after the optional download, `ModelController` checks the receipt, verifies the file digests off the main thread, then loads
 the booster with `CtcModels.loadDirect`. Tokenization reads the same directory. Dictation can start during loading.
-Use during dictation in Settings > Text turns boosting and context collection off or back on for subsequent recordings.
+Once the booster is installed, the Names on screen switch in Settings > Text turns boosting and context collection off or
+back on for subsequent recordings.
 With the booster enabled, each recording ranks up to 25 terms from three sources:
 
 1. The screen supplies the focused window title and about 800 characters before and 200 after the insertion point.
@@ -846,6 +847,8 @@ Paste stays visible but disabled when no usable transcript is available. While a
 opens with a disabled row, an amber `lock.fill` and “Shortcuts Blocked by <App>” (“Shortcuts Blocked by Secure Input”
 for an unknown holder or `loginwindow`), with the subtitle “Resumes when secure input ends.” and a separator below it.
 The menu rebuilds if secure input changes while it is open. Open at login is in General.
+
+![The status menu in Dark appearance](screenshots/menu-dark.png)
 
 While another application uses secure input, the waveform has a small lower-right lock badge, separated by a clear
 cutout. Both icons are template images that follow the menu-bar appearance. Releasing secure input restores the

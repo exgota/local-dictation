@@ -1,58 +1,63 @@
 # Changelog
 
-## Unreleased
+## 2.0 (December 7, 2026)
 
-- Settings labels are shorter. Recording modes read Toggle, Push to talk, and Push to talk, double-press to lock.
-  Remove fillers and format text is now Default style, Formatted or Unformatted. Learn from corrections is Learn from
-  my fixes, and the vocabulary booster is Names on screen. Empty shortcut fields read Click to Record, and fn is
-  written in lowercase, as in “⌃ fn”.
-- A built-in app rule you changed shows a reset button that restores its default style.
-- Long lists in Settings scroll inside their own section, with no scroll bar, and the add row stays in view, so App
-  rules, Provider keys and Never send text from no longer make the window taller than the screen.
-- Each provider in the Repair and Edit selection menus lists three models, with the rest under More Models.
-- Settings now uses toolbar tabs: General, Text, AI and History. Each pane is a set of grouped sections with labels
-  on the left and controls on the right, and the window fits the tab you choose, so History is short. The speech model moved to General, and Excluded apps
-  moved to AI. Exclusions also protect those apps from context vocabulary harvesting.
-- Settings shows each problem under the setting it affects, as one short line that ends in a link to the fix, such as
-  “Microphone access is off. Turn it on in System Settings.” A small warning triangle on a tab’s icon shows which tabs
-  have one, and holding the pointer over the tab names them. Choosing the tab highlights the problem.
-- An available update is now a row in General, with an Install Update… button.
-- VoiceOver announces a problem that appears while Settings is open, and no longer reads labels from tabs that are
-  hidden.
-- A mouse button can start and stop dictation. Map it to F18 in the mouse's own software.
-  To turn this off, turn off F18 also starts dictation in Settings → General.
-- If a settings change can’t be saved, an alert now says it will be undone when you quit and offers Try Again.
-  Before, the change was lost silently.
-- Turning history off no longer hides dictations you already saved. Show… and Show history stay available until you
-  clear them.
-- A shortcut recorder now refuses keys another shortcut already uses, so one shortcut can no longer silently disable
-  another.
-- A cloud repair error now stays until you change the repair settings, instead of disappearing when you change an
-  unrelated setting.
-- A speech model that fails to load now says “Couldn’t load” instead of “Download failed”.
-- App rules and Excluded apps end in an Add App… row, and each app has its own remove button, replacing the
-  plus and minus buttons under the list.
-- Stop and send is available in General. Turn it on to finish dictating with ⌘↩. After the editor confirms the
-  text at the original caret, the app sends ⌘↩ to that field. Escape cancels a pending send.
-- Select-to-Edit rewrites selected text from a spoken instruction. Assign Edit selection in General. The replacement
-  supports the editor’s Undo command. If focus moves before insertion, Paste last dictation recovers the edit.
-- Edit selection accepts modifier-only shortcuts such as Fn + Control. In AI settings, Edit selection can
-  inherit Repair’s model or use Apple Intelligence or a cloud model of its own.
-- The Repair tab is now AI, arranged as routes over keys. Repair and Edit selection each pick Off or Same as Repair,
-  Apple Intelligence, or a model listed under its provider, from one menu. Provider keys lists every provider with a
-  saved key, with its official mark, which task uses it and whether the key works; a row opens the key, a connection
-  check and Remove. Removing a provider a task uses moves that task to Apple Intelligence. A line under the menus says
-  what leaves your Mac, and one Fallback switch covers both tasks. Keys saved by earlier versions appear without being
-  entered again, and a custom server you used before stays listed.
-- Voice snippets: say a phrase such as “my calendly” and Local Dictation inserts the text you saved for it. Edit them
-  in Settings → Text. A snippet's saved text is never sent to a repair model.
-- Dictated text now fits the text around the cursor: one space between words, no doubled spaces, no stray capital in
-  the middle of a sentence, and no doubled period before existing punctuation. Terminals are left exactly as before.
-- When the parakeet-ctc-110m model is already installed, dictation boosts up to 25 terms chosen for each dictation:
-  names read from the focused window, identifiers from the developer repository it belongs to, and your own learned
-  and manual vocabulary. The terms stay in memory for that dictation only. Without the model, nothing changes and
-  nothing is downloaded.
-- Changing a boosted word back where it was typed stops the booster from making that replacement again.
+### Recognition and vocabulary
+
+- Whispered and quiet speech is no longer dropped. Voice activity detection now only decides when to stop after
+  silence, and every window of audio reaches the speech model.
+- Names on screen is an optional 103 MB download in Settings → Text. During each dictation it boosts up to 25 names
+  and terms read from the active window, the developer project open in it and your own vocabulary. It runs on your
+  Mac, keeps the terms in memory for that dictation only, and never sends them anywhere. If you change a swapped word
+  back, it stops making that swap.
+- Learn from my fixes, in Settings → Text, is optional and off by default. When you fix a dictated word where it was
+  typed, the app remembers the fix and applies it next time. A fix of a real word, such as “codec” to “codex”, needs
+  to happen twice. It uses no model and no network, skips password fields and apps in Never send text from, and
+  ignores rewrites, numbers and changes of meaning such as “can” to “can’t”. Edit… lists every pair and removes any.
+
+### Editing and workflow
+
+- Edit selection rewrites selected text from a spoken instruction, such as “make this shorter”. Assign a shortcut in
+  Settings → General: a regular one such as ⌥⇧E, or two modifiers pressed together such as ⌃ fn. Undo in the editor
+  restores the original. If focus moves before the edit lands, Paste Last Text recovers it.
+- Stop and send with ⌘↩, in General, finishes dictating and presses ⌘↩ in the same field once the text is in.
+  Escape cancels a pending send.
+- Voice snippets: say a phrase such as “my calendly” and the app inserts the text you saved for it. Edit them in
+  Settings → Text. A snippet’s saved text is never sent to a repair model.
+- Dictated text fits the text around the cursor: one space between words, no stray capital mid-sentence, and no
+  doubled period before existing punctuation. Terminals get exactly what was recognized.
+- A mouse button can start and stop dictation. Map it to F18 in the mouse’s own software. Turn off F18 also starts
+  dictation in General to stop this.
+
+### Settings and menu bar
+
+- Settings has four toolbar tabs: General, Text, AI and History. Each is a set of grouped sections, and the window
+  fits the tab you choose. The speech model and Open at login are in General.
+- Labels are shorter. Recording mode reads Toggle, Push to talk, or Push to talk, double-press to lock. Default style
+  is Formatted or Unformatted. Apply my corrections replaces Apply corrections. Empty shortcut fields read Click to
+  Record, and the fn key is written in lowercase, as in “⌃ fn”.
+- The AI tab replaces Models & repair. Repair and Edit selection each pick a model from one menu: Off (or Same as
+  Repair for Edit selection), Apple Intelligence, or a model listed under its provider, three per provider with the
+  rest under More Models. Provider keys lists each saved key with the provider’s mark, the tasks that use it and
+  whether it works. A line under the menus says what leaves your Mac. One switch falls back to Apple Intelligence when
+  a provider can’t be reached. Keys saved by 1.2 carry over.
+- Never send text from, in the AI tab, lists apps whose text never reaches Repair, Edit selection or Names on screen.
+  Password managers are always excluded.
+- A problem shows under the setting it affects, as one line that ends in a link to the fix. A warning triangle on a
+  tab’s icon shows which tabs have one, and VoiceOver announces it.
+- An available update is a row in General with an Install Update… button.
+- Long lists scroll inside their own section, and each app or key has its own remove button. A built-in app rule you
+  changed shows a reset button.
+- The menu bar menu uses Title Case with a symbol on every row: Start Dictation, Paste Last Text, History…, Pause
+  Shortcuts, Settings… and Quit Local Dictation. Start Dictation shows the dictation key, such as fn.
+
+### Reliability
+
+- History… stays in the menu after you turn history off, until you clear the dictations you saved.
+- A shortcut recorder refuses keys another shortcut already uses.
+- If a settings change can’t be saved, an alert says so and offers Try Again, instead of losing the change silently.
+- A cloud repair error stays until you change the repair settings.
+- A speech model that downloaded but failed to load says “Couldn’t load” instead of “Download failed”.
 
 ## 1.2 (December 3, 2026)
 
