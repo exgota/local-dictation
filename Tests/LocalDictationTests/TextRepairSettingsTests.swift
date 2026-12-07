@@ -189,28 +189,58 @@ final class TextRepairSettingsTests: XCTestCase {
         XCTAssertEqual(settings.configuration.customServers, ["http://localhost:11434/v1"])
     }
 
-    @MainActor func testEveryTabTitlesTheWindowAndKeepsOneHeight() throws {
+    @MainActor func testEachTabFitsTheWindowToItselfWithTheTopEdgeInPlace() throws {
         let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
         let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
         let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .general)
         let window = SettingsWindowController.makeWindow(tabs)
         defer { window.close() }
-        window.layoutIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        tabs.fitWindow()
-        let height = window.frame.height
-        // A Retina window frame rounds to half points, so the content can differ from the preferred size by 0.5.
-        let content = window.contentRect(forFrameRect: window.frame).size
-        XCTAssertEqual(content.width, tabs.preferredContentSize.width, accuracy: 1)
-        XCTAssertEqual(content.height, tabs.preferredContentSize.height, accuracy: 1)
-        for pane in SettingsPane.allCases.reversed() {
-            tabs.select(pane)
+        func settle() {
             window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            tabs.fitWindow()
+            window.layoutIfNeeded()
+        }
+        settle()
+        let top = window.frame.maxY, left = window.frame.minX
+        var heights: [SettingsPane: CGFloat] = [:]
+        for pane in SettingsPane.allCases.reversed() + [.general] {
+            tabs.select(pane)
+            settle()
             XCTAssertEqual(window.title, pane.title)
             XCTAssertEqual(window.toolbar?.selectedItemIdentifier?.rawValue, pane.rawValue)
-            XCTAssertEqual(window.frame.height, height, "Switching tabs never resizes the window")
+            // A Retina window frame rounds to half points, so the content can differ from the preferred size by 0.5.
+            let content = window.contentRect(forFrameRect: window.frame).size
+            XCTAssertEqual(content.width, SettingsPaneRoot.width)
+            XCTAssertEqual(content.height, tabs.preferredContentSize.height, accuracy: 1)
+            XCTAssertLessThanOrEqual(content.height, SettingsPaneRoot.maximumHeight + 0.5)
+            XCTAssertEqual(window.frame.maxY, top, accuracy: 0.5, "The top edge stays in place")
+            XCTAssertEqual(window.frame.minX, left, accuracy: 0.5)
+            // Grouped rows keep every control inside the content, with the form's margin on each side.
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            let popUps = descendants(tabs.view).compactMap { $0 as? NSPopUpButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+            for popUp in popUps {
+                let frame = popUp.convert(popUp.bounds, to: tabs.view)
+                XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(pane)")
+                XCTAssertLessThanOrEqual(frame.maxX, SettingsPaneRoot.width - 16, "\(pane)")
+            }
+            if pane == .general, let first = popUps.first {
+                let trailing = first.convert(first.bounds, to: tabs.view).maxX
+                for popUp in popUps { XCTAssertEqual(popUp.convert(popUp.bounds, to: tabs.view).maxX, trailing, accuracy: 1, "Menus share a trailing edge") }
+            }
+            if let earlier = heights[pane] { XCTAssertEqual(content.height, earlier, accuracy: 1, "A pane keeps its height") }
+            heights[pane] = content.height
         }
+        let general = try XCTUnwrap(heights[.general]), history = try XCTUnwrap(heights[.history])
+        XCTAssertLessThan(general, 600, "General fits without scrolling on a small screen")
+        XCTAssertLessThan(history, general / 2, "History shrinks to its two sections")
         XCTAssertEqual(window.toolbar?.items.map(\.label), SettingsPane.allCases.map(\.title))
+    }
+
+    @MainActor func testFittedHeightClampsToTheMaximum() {
+        XCTAssertEqual(SettingsPaneRoot.fittedHeight(0), 1)
+        XCTAssertEqual(SettingsPaneRoot.fittedHeight(240.2), 241)
+        XCTAssertEqual(SettingsPaneRoot.fittedHeight(5000), SettingsPaneRoot.maximumHeight)
     }
 
     func testLegacyModeMigrationPreservesEachConsentCombination() throws {

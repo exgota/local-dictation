@@ -23,9 +23,9 @@ struct GeneralPane: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Speech model:") {
+                LabeledContent("Speech model") {
                     HStack(spacing: 8) {
-                        Text("Parakeet Ultra")
+                        Text("Parakeet Ultra").foregroundStyle(.secondary)
                         SpeechModelStatus(model: notices.model, download: download, cancelDownload: cancelDownload)
                     }
                 }.settingsAnchor(.speechModel)
@@ -33,71 +33,67 @@ struct GeneralPane: View {
                     SettingsUpdateRow(version: version, install: checkForUpdates).settingsAnchor(.update)
                 }
             }
-            SettingsGroupSeparator()
             Section {
-                Picker("Dictation key:", selection: Binding(get: { triggerChoices.firstIndex(of: settings.configuration.trigger) ?? 0 }, set: {
+                Picker("Dictation key", selection: Binding(get: { triggerChoices.firstIndex(of: settings.configuration.trigger) ?? 0 }, set: {
                     if triggerChoices.indices.contains($0) { settings.configuration.trigger = triggerChoices[$0] }
                     else { capturesKey = true }
                 })) {
                     ForEach(triggerChoices.indices, id: \.self) { Text(triggerChoices[$0].displayName).tag($0) }
                     Divider()
                     Text("Other key…").tag(-1)
-                }.fixedSize()
+                }
                 if !dictationKeyProblems.isEmpty { SettingsProblemFootnoteGroup(problems: dictationKeyProblems) }
-                Picker("Recording mode:", selection: $settings.configuration.triggerMode) {
-                    Text("Press to start and stop").tag(TriggerMode.toggle)
-                    Text("Hold to record").tag(TriggerMode.hold)
-                    Text("Hold, or double-press to lock").tag(TriggerMode.doubleTapLock)
-                }.fixedSize()
+                Toggle(isOn: $settings.configuration.acceptsAdditionalTrigger) {
+                    Text("F18 also starts dictation")
+                    Text("For a mouse button mapped to F18.")
+                }
+                Picker("Recording mode", selection: $settings.configuration.triggerMode) {
+                    ForEach(Self.recordingModes, id: \.mode) { Text($0.title).tag($0.mode) }
+                }
             }
-            SettingsGroupSeparator()
             Section {
-                LabeledContent("Paste last dictation:") {
+                LabeledContent("Paste last dictation") {
                     SettingsShortcutField(chord: $settings.configuration.repasteChord, suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .repaste) })
                 }
-                LabeledContent("Stop and send:") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Toggle("Press ⌘↩ while dictating", isOn: $settings.configuration.stopAndSubmitOnCommandReturn)
-                            .disabled(settings.configuration.commandReturnIsAssigned && !settings.configuration.stopAndSubmitOnCommandReturn)
-                        Text(settings.configuration.commandReturnIsAssigned
-                             ? "Reassign the existing ⌘↩ shortcut to enable this."
-                             : "Outside dictation, ⌘↩ works as usual.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                LabeledContent("Edit selection:") {
+                LabeledContent("Edit selection") {
                     SettingsShortcutField(shortcut: $settings.configuration.editShortcut, allowsModifierOnly: true,
                                           suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .edit) })
                         .help("Use two or more modifiers, or a shortcut like Option-Shift-E. Tap to start and stop, or hold while speaking.")
                 }
-                LabeledContent("Pause all shortcuts:") {
+                LabeledContent("Pause all shortcuts") {
                     SettingsShortcutField(chord: $settings.configuration.pauseChord, suspendShortcuts: suspendShortcuts,
                                           isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .pause) })
                 }
+                Toggle(isOn: $settings.configuration.stopAndSubmitOnCommandReturn) {
+                    Text("Stop and send with ⌘↩")
+                    Text(settings.configuration.commandReturnIsAssigned
+                         ? "Reassign the other ⌘↩ shortcut to use this."
+                         : "Inserts the text, then presses Return.")
+                }
+                .disabled(settings.configuration.commandReturnIsAssigned && !settings.configuration.stopAndSubmitOnCommandReturn)
             }
-            SettingsGroupSeparator()
             Section {
-                Picker("Microphone:", selection: $settings.configuration.inputDeviceIdentifier) {
+                Picker("Microphone", selection: $settings.configuration.inputDeviceIdentifier) {
                     Text("System default").tag(String?.none)
                     Divider()
                     ForEach(devices.devices, id: \.identifier) { Text($0.name).tag(Optional($0.identifier)) }
                     if let id = settings.configuration.inputDeviceIdentifier, !devices.devices.contains(where: { $0.identifier == id }) {
                         Text("Unavailable microphone").tag(Optional(id))
                     }
-                }.fixedSize()
+                }
                 if notices.microphoneOff {
                     SettingsProblemFootnote(problem: .microphone { openPermission(PermissionMonitor.microphoneSettingsAnchor) })
                 }
-                LabeledContent("Dictation sounds:") {
+                LabeledContent("Dictation sounds") {
                     Slider(value: $settings.configuration.cueVolume) { Text("Dictation sounds") } minimumValueLabel: {
-                        Image(systemName: "speaker.slash.fill")
-                    } maximumValueLabel: { Image(systemName: "speaker.wave.3.fill") } onEditingChanged: { editing in
+                        Image(systemName: "speaker.slash.fill").foregroundStyle(.secondary)
+                    } maximumValueLabel: { Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary) } onEditingChanged: { editing in
                         if !editing { previewSound() }
                     }.labelsHidden().frame(width: 180)
                 }
-                Picker("Stop after silence:", selection: Binding(get: {
+                Picker("Stop after silence", selection: Binding(get: {
                     settings.configuration.stopsAfterSilence ? settings.configuration.silenceStopSeconds : nil
                 }, set: { seconds in
                     settings.configuration.stopsAfterSilence = seconds != nil
@@ -108,18 +104,11 @@ struct GeneralPane: View {
                     ForEach(Array(Set([2, 3, 5, 8, settings.configuration.silenceStopSeconds])).sorted(), id: \.self) {
                         Text("\($0.formatted()) seconds").tag(Optional($0))
                     }
-                }.fixedSize()
-                Picker("Recording limit:", selection: $settings.configuration.maximumRecordingMinutes) {
+                }
+                Picker("Recording limit", selection: $settings.configuration.maximumRecordingMinutes) {
                     ForEach(Array(Set([10, 20, 30, 60, settings.configuration.maximumRecordingMinutes])).sorted(), id: \.self) {
                         Text($0 == 60 ? "1 hour" : "\($0) minutes").tag($0)
                     }
-                }.fixedSize()
-            }
-            SettingsGroupSeparator()
-            Section {
-                LabeledContent("Advanced:") {
-                    Toggle("Use F18 as a second dictation key", isOn: $settings.configuration.acceptsAdditionalTrigger)
-                        .help("For a mouse button mapped to F18")
                 }
             }
         }
@@ -131,6 +120,11 @@ struct GeneralPane: View {
             }
         }
     }
+
+    /// The recording modes in menu order, with the names the Recording mode menu shows.
+    static let recordingModes: [(mode: TriggerMode, title: String)] = [
+        (.toggle, "Toggle"), (.hold, "Push to talk"), (.doubleTapLock, "Push to talk, double-press to lock"),
+    ]
 
     private var fnConflict: Bool { notices.functionKeyConflict && settings.configuration.trigger == .function }
 

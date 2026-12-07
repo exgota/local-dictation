@@ -17,7 +17,10 @@ extension KeyChord {
 }
 
 extension ModifierChord {
-    var displayName: String { (modifiers.contains(.function) ? "Fn " : "") + modifiers.symbols }
+    /// The modifier symbols in the standard order, then "fn", lowercase as on the key: "⌃ fn", "⌥⌘".
+    var displayName: String {
+        modifiers.contains(.function) ? [modifiers.symbols, "fn"].filter { !$0.isEmpty }.joined(separator: " ") : modifiers.symbols
+    }
 }
 
 enum KeyDisplayNames {

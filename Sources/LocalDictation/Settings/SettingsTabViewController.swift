@@ -62,46 +62,39 @@ struct SettingsActions {
     }
 }
 
-/// All four panes, built once and stacked, in the aligned two-column form: right-aligned labels, controls on a shared
-/// leading edge. Only the selected pane is visible, so switching tabs loads nothing and every pane shares the height of
-/// the tallest.
+/// The selected pane alone, as a native grouped form: full-width rounded sections, labels on the leading edge and
+/// controls on the trailing edge. The root takes the height of the selected pane's content, up to `maximumHeight`, past
+/// which the form scrolls, so each tab sizes the window to itself.
 struct SettingsPaneRoot: View {
     static let width: CGFloat = 520
-    static let maximumHeight: CGFloat = 620
+    static let maximumHeight: CGFloat = 720
     @ObservedObject var presentation: SettingsPresentation
+    /// The selected form's content height, measured by its scroll view. A tab switch builds a new form, which reports
+    /// its own height.
     @State private var contentHeight: CGFloat = 0
 
     var body: some View {
-        ScrollView {
-            ZStack(alignment: .top) {
-                ForEach(SettingsPane.allCases, id: \.self) { pane in
-                    let isSelected = pane == presentation.selectedPane
-                    content(pane)
-                        .formStyle(.columns)
-                        // The columns form lifts its labels out of the pane, so hiding the pane alone left the labels
-                        // of every hidden pane in the selected pane's accessibility tree.
-                        .accessibilityElement(children: isSelected ? .contain : .ignore)
-                        .opacity(isSelected ? 1 : 0)
-                        .allowsHitTesting(isSelected)
-                        .disabled(!isSelected)
-                        .accessibilityHidden(!isSelected)
-                }
+        content(presentation.selectedPane)
+            .formStyle(.grouped)
+            .toggleStyle(.switch)
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom }) {
+                contentHeight = $1
             }
-            .padding(.horizontal, 28).padding(.vertical, 22)
-            .frame(width: Self.width)
-            .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(width: Self.width, height: min(max(contentHeight, 1), Self.maximumHeight))
-        .environment(\.highlightedSettingsAnchor, presentation.highlighted)
-        .environment(\.openURL, OpenURLAction { [actions = presentation.actions] url in
-            actions.openURL(url)
-            return .handled
-        })
-        #if DEBUG || MOON_DIAGNOSTICS
-        .environment(\.diagnosticApplicationRules, presentation.diagnosticApplicationRules)
-        #endif
+            .id(presentation.selectedPane)
+            .frame(width: Self.width, height: Self.fittedHeight(contentHeight))
+            .environment(\.highlightedSettingsAnchor, presentation.highlighted)
+            .environment(\.openURL, OpenURLAction { [actions = presentation.actions] url in
+                actions.openURL(url)
+                return .handled
+            })
+            #if DEBUG || MOON_DIAGNOSTICS
+            .environment(\.diagnosticApplicationRules, presentation.diagnosticApplicationRules)
+            #endif
     }
+
+    /// The window content height for a form whose content measures `contentHeight`.
+    static func fittedHeight(_ contentHeight: CGFloat) -> CGFloat { min(max(contentHeight.rounded(.up), 1), maximumHeight) }
 
     @ViewBuilder private func content(_ pane: SettingsPane) -> some View {
         let settings = presentation.settings, actions = presentation.actions
@@ -119,14 +112,8 @@ struct SettingsPaneRoot: View {
     }
 }
 
-/// Whitespace between groups of rows, as in the AppKit settings panes; the columns form has no full-width row for a rule.
-struct SettingsGroupSeparator: View {
-    var body: some View { Color.clear.frame(height: 8).accessibilityHidden(true) }
-}
-
-
-/// Toolbar tabs in the Settings style. The title follows the tab. The window keeps one height for every tab and changes
-/// only when the tallest pane does, keeping its top edge in place.
+/// Toolbar tabs in the Settings style. The title follows the tab, and the window fits the selected pane, keeping its top
+/// edge in place. A tab switch animates the resize, as the system Settings panes do.
 @MainActor final class SettingsTabViewController: NSHostingController<SettingsPaneRoot>, NSToolbarDelegate {
     static let selectedPaneDefaultsKey = "SettingsSelectedPane"
     let presentation: SettingsPresentation
@@ -159,8 +146,11 @@ struct SettingsGroupSeparator: View {
 
     var selectedPane: SettingsPane { presentation.selectedPane }
 
+    /// Set by a tab switch, so the resize that follows it animates. Edits within a pane resize at once.
+    private var animatesNextFit = false
+
     override var preferredContentSize: NSSize {
-        didSet { if preferredContentSize != oldValue { fitWindow() } }
+        didSet { if preferredContentSize != oldValue { fitWindow(animate: animatesNextFit) } }
     }
 
     override func viewDidAppear() {
@@ -173,6 +163,7 @@ struct SettingsGroupSeparator: View {
     func select(_ pane: SettingsPane) {
         toolbar.selectedItemIdentifier = NSToolbarItem.Identifier(pane.rawValue)
         guard pane != presentation.selectedPane else { return }
+        animatesNextFit = view.window?.isVisible == true
         presentation.selectedPane = pane
         title = pane.title
         if remembersSelection { UserDefaults.standard.set(pane.rawValue, forKey: Self.selectedPaneDefaultsKey) }
@@ -183,14 +174,22 @@ struct SettingsGroupSeparator: View {
         if let pane = SettingsPane(rawValue: sender.itemIdentifier.rawValue) { select(pane) }
     }
 
-    /// Resizes the window around the panes, without animation, while its top edge stays put.
-    func fitWindow() {
+    /// Resizes the window around the selected pane while its top edge stays put.
+    func fitWindow(animate: Bool = false) {
         guard let window = view.window else { return }
         let size = preferredContentSize
-        guard size.width > 0, size.height > 0 else { return }
-        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+        // A pane that has not measured its content yet reports the 1 pt placeholder; the real height follows.
+        guard size.width > 0, size.height > 1 else { return }
+        animatesNextFit = false
+        let frame = Self.fittedFrame(contentSize: size, in: window)
+        if frame != window.frame { window.setFrame(frame, display: true, animate: animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) }
+    }
+
+    /// The window frame that holds `contentSize` with the window's top-left corner where it is now.
+    static func fittedFrame(contentSize: NSSize, in window: NSWindow) -> NSRect {
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
         frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
-        if frame != window.frame { window.setFrame(frame, display: true, animate: false) }
+        return frame
     }
 
     /// A tab whose pane holds a problem carries a small caution triangle set into its glyph and names the problems in

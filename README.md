@@ -57,22 +57,22 @@ before 1.1 cannot check, so install the latest version by hand once.
   If the app could not confirm the text was typed, check before pasting, because it may already be there.
 - **Cleanup depends on the app.** Most apps get the words as recognized. Slack, Discord, Telegram, WhatsApp and Messages
   get light cleanup: "um" and similar fillers go, "comma" and "new line" become punctuation, sentences are capitalized,
-  and "scratch that" deletes the last sentence of the current dictation. Turn on Remove fillers and format text in
-  Settings for the same cleanup in other apps, or set an app’s style in Settings → Text. Terminals and code editors stay
+  and "scratch that" deletes the last sentence of the current dictation. Set Default style to Formatted in
+  Settings → Text for the same cleanup in other apps, or set an app’s style in Settings → Text. Terminals and code editors stay
   unformatted, and known password managers receive nothing, unless you change them there.
 - **Corrections** are your own replacement rules for words it keeps getting wrong, for example "cloud code" to Claude
-  Code. In Settings → Text, turn on Apply corrections and choose Edit….
-- **Learn from corrections** is optional and off by default. When you fix a dictated word right where it was typed,
+  Code. In Settings → Text, turn on Apply my corrections and choose Edit….
+- **Learn from my fixes** is optional and off by default. When you fix a dictated word right where it was typed,
   the app can remember the fix and apply it next time. A fix of a real word, such as "codec" to "codex", applies
   after you make it twice. It watches only that text field, for up to a minute, and never
   a password field or an excluded app. It ignores rewrites, numbers, and changes of meaning such as "can" to "can't".
-  In Settings → Text, Show… beside Learn from corrections lists every pair, where it was learned and how often, and lets
+  In Settings → Text, Edit… beside Learn from my fixes lists every pair, where it was learned and how often, and lets
   you remove any.
 - **Text repair** can fix misheard technical terms after formatting. Local repair uses Apple Intelligence when available.
   In Settings → AI, add a key for Anthropic, OpenAI, OpenRouter or a custom OpenAI-compatible server under Provider
   keys, then pick one of its models for Repair or Edit selection. Adding a key loads the provider’s models. A local
   server can work without a key. A line under the menus says what leaves your Mac. Hosted providers may charge for
-  requests. To skip all repair in an app, add it to Excluded apps in AI.
+  requests. To skip all repair in an app, add it to Never send text from in AI.
 - **History and text files** are optional and off by default. History shows your dictations with Copy and Add
   Correction. Text files go in the Transcripts folder on your Desktop by default, in a folder for each day, as Markdown,
   a plain-text format.
@@ -92,7 +92,7 @@ Bark model in version 1.0.1. [docs/SPEC.md](docs/SPEC.md) describes the current 
 ## Privacy
 
 Local Dictation recognizes speech on your Mac. Audio stays on the device and the app does not save recordings.
-With Cloud repair on, your chosen provider receives the dictated text. When Apply corrections is on, it also receives
+With Cloud repair on, your chosen provider receives the dictated text. When Apply my corrections is on, it also receives
 your saved canonical spellings and custom terms.
 Password fields, Secure Event Input, known password managers, Do Not Insert apps and apps excluded from repair bypass
 both repair models. Learning from corrections skips the same fields and apps, runs entirely on your Mac, and keeps

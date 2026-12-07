@@ -44,7 +44,7 @@ struct LearnedCorrectionsSheet: View {
                     }
                 }.fixedSize()
             }
-            Text("A correction of words that are real words themselves, or one that does not sound like the original, needs one more.")
+            Text("A fix between two real words, or one that sounds unlike the original, needs one more.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

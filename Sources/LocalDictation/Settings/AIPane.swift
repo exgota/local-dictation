@@ -39,29 +39,24 @@ struct AIPane: View {
         Form {
             Section {
                 // A missing model and an unusable server URL both show in the Repair menu itself.
-                LabeledContent("Repair:") { routeMenu(.repair) }.settingsAnchor(.model).settingsAnchor(.baseURL)
-                LabeledContent("Edit selection:") { routeMenu(.selectionEdit) }
+                LabeledContent("Repair") { routeMenu(.repair) }.settingsAnchor(.model).settingsAnchor(.baseURL)
+                LabeledContent("Edit selection") { routeMenu(.selectionEdit) }
                 availabilityRow
-                Text(configuration.privacySentences.joined(separator: "\n"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: SettingsListMetrics.width, alignment: .leading)
-                    .accessibilityAddTraits(.updatesFrequently)
                 if showsFallback {
-                    LabeledContent("Fallback:") {
-                        Toggle("Use Apple Intelligence when a provider is unreachable", isOn: fallback)
-                            .disabled(availability == .disabledInSystemSettings)
+                    Toggle(isOn: fallback) {
+                        Text("Fall back to Apple Intelligence")
+                        Text("When the provider can’t be reached.")
                     }
+                    .disabled(availability == .disabledInSystemSettings)
                 }
+            } header: {
+                Text("Models")
+            } footer: {
+                Text(configuration.privacySummary).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.updatesFrequently)
             }
-            SettingsGroupSeparator()
-            Section {
-                ProviderKeyList(entries: entries, open: { sheet = .provider($0) }, add: { sheet = .addProvider(nil) })
-                    .settingsAnchor(.key)
-            }
-            SettingsGroupSeparator()
-            Section {
-                ApplicationList(settings: settings, exclusions: true)
-            }
+            ProviderKeyList(entries: entries, open: { sheet = .provider($0) }, add: { sheet = .addProvider(nil) })
+            ApplicationList(settings: settings, exclusions: true)
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: showsFallback)
         .onChange(of: routeEndpoints, initial: true) {
@@ -160,41 +155,27 @@ struct AIPane: View {
     }
 }
 
-/// The bordered list of providers. Each row opens the provider's sheet; an empty list says so and offers Add Provider….
+/// The providers as a grouped section. Each row opens the provider's sheet; an empty list says so and offers Add
+/// Provider….
 struct ProviderKeyList: View {
     let entries: [AIProviderEntry]
     let open: (RepairEndpoint) -> Void
     let add: () -> Void
-    @State private var listHeight: CGFloat = 0
 
     var body: some View {
-        LabeledContent("Provider keys:") {
-            VStack(alignment: .leading, spacing: 6) {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        if entries.isEmpty {
-                            emptyRow.padding(.horizontal, SettingsListMetrics.rowHorizontalPadding).padding(.vertical, 5)
-                            Divider().padding(.leading, SettingsListMetrics.dividerInset)
-                        }
-                        ForEach(entries) { entry in
-                            row(entry).padding(.horizontal, SettingsListMetrics.rowHorizontalPadding)
-                                .padding(.vertical, SettingsListMetrics.rowVerticalPadding)
-                            Divider().padding(.leading, SettingsListMetrics.dividerInset)
-                        }
-                        SettingsListAddRow(title: "Add Provider…", action: add)
-                            .padding(.horizontal, SettingsListMetrics.rowHorizontalPadding).padding(.vertical, 5)
-                    }
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(max(listHeight, 30), SettingsListMetrics.maximumHeight))
-                .settingsListFrame(firstBaseline: SettingsListMetrics.twoLineBaseline)
-                Text("Each key is stored on this Mac and sent only to its provider.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .frame(width: SettingsListMetrics.width, alignment: .leading)
-            }
+        Section {
+            if entries.isEmpty { emptyRow }
+            ForEach(entries) { row($0) }
+            SettingsListAddRow(title: "Add Provider…", action: add).settingsAnchor(.key)
+        } header: {
+            Text("Provider keys")
+        } footer: {
+            Text(Self.storageFootnote).font(.caption).foregroundStyle(.secondary)
         }
     }
+
+    /// Ad-hoc signed builds keep keys in a private file instead of Keychain, so the footnote names neither.
+    static let storageFootnote = "Stored on this Mac and sent only to its provider."
 
     private func row(_ entry: AIProviderEntry) -> some View {
         Button { open(entry.endpoint) } label: {
@@ -207,6 +188,7 @@ struct ProviderKeyList: View {
                 Spacer(minLength: 8)
                 ProviderKeyStatusLabel(key: entry.key)
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                    .frame(width: SettingsListMetrics.accessoryWidth)
             }
             .contentShape(Rectangle())
         }

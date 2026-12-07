@@ -51,56 +51,59 @@ struct TextPane: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Remove fillers and format text", isOn: Binding(
+                Picker(selection: Binding(
                     get: { settings.configuration.profiles.defaultProfile == .chat },
-                    set: { settings.configuration.profiles.defaultProfile = $0 ? .chat : .verbatim }))
-                HStack(spacing: 10) {
-                    Toggle("Apply corrections", isOn: $settings.configuration.vocabularyCorrectionsEnabled)
-                    Button("Edit…") { showsCorrections = true }.accessibilityLabel("Edit corrections")
-                        .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+                    set: { settings.configuration.profiles.defaultProfile = $0 ? .chat : .verbatim })) {
+                    Text("Formatted").tag(true)
+                    Text("Unformatted").tag(false)
+                } label: {
+                    Text("Default style")
+                    Text("For apps without a rule below.")
                 }
-                HStack(spacing: 10) {
-                    Toggle("Learn from corrections", isOn: $settings.configuration.correctionLearning.isEnabled)
-                    Button("Show…") { showsLearnedCorrections = true }.accessibilityLabel("Show learned corrections")
-                }.disabled(!settings.configuration.vocabularyCorrectionsEnabled)
-                Text("When you fix a dictated word where it was typed, Local Dictation can remember the fix. It watches only that text field, for up to a minute, and nothing leaves this Mac.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                LabeledContent {
+                    HStack(spacing: 10) {
+                        Button("Edit…") { showsCorrections = true }.accessibilityLabel("Edit corrections")
+                            .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
+                        Toggle("Apply my corrections", isOn: $settings.configuration.vocabularyCorrectionsEnabled).labelsHidden()
+                    }
+                } label: { Text("Apply my corrections") }
+                LabeledContent {
+                    HStack(spacing: 10) {
+                        Button("Edit…") { showsLearnedCorrections = true }.accessibilityLabel("Edit learned corrections")
+                        Toggle("Learn from my fixes", isOn: $settings.configuration.correctionLearning.isEnabled).labelsHidden()
+                    }
+                } label: {
+                    Text("Learn from my fixes")
+                    Text("Remembers words you fix after dictating. Stays on this Mac.")
+                }
+                .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
             }
-            SettingsGroupSeparator()
             Section {
-                LabeledContent("Vocabulary booster:") {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if vocabularyModel == .ready {
-                            Toggle("Use during dictation", isOn: $settings.configuration.vocabularyBoostingEnabled)
-                        } else {
-                            HStack(spacing: 8) {
-                                SpeechModelStatus(model: vocabularyModel, download: downloadVocabulary,
-                                                  cancelDownload: cancelVocabularyDownload, downloadTitle: "Download (103 MB)")
-                            }
-                        }
-                        if case .failed(_, let message) = vocabularyModel {
-                            Text(message).font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text("Helps recognize names and terms from the active window.")
-                                .font(.caption).foregroundStyle(.secondary)
+                LabeledContent {
+                    if vocabularyModel == .ready {
+                        Toggle("Names on screen", isOn: $settings.configuration.vocabularyBoostingEnabled).labelsHidden()
+                    } else {
+                        HStack(spacing: 8) {
+                            SpeechModelStatus(model: vocabularyModel, download: downloadVocabulary,
+                                              cancelDownload: cancelVocabularyDownload, downloadTitle: "Download (103 MB)")
                         }
                     }
+                } label: {
+                    Text("Names on screen")
+                    if case .failed(_, let message) = vocabularyModel { Text(message) }
+                    else { Text("Spells names and terms from the active window correctly.") }
                 }
-                LabeledContent("Voice snippets:") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 10) {
-                            Text(Self.snippetSummary(settings.configuration.voiceSnippets.count))
-                            Button("Edit…") { showsVoiceSnippets = true }.accessibilityLabel("Edit voice snippets")
-                        }
-                        Text("Say a phrase such as “my calendly” to insert the link saved for it.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                LabeledContent {
+                    HStack(spacing: 10) {
+                        Text(Self.snippetSummary(settings.configuration.voiceSnippets.count)).foregroundStyle(.secondary)
+                        Button("Edit…") { showsVoiceSnippets = true }.accessibilityLabel("Edit voice snippets")
                     }
+                } label: {
+                    Text("Voice snippets")
+                    Text("Say a phrase to insert saved text.")
                 }
             }
-            SettingsGroupSeparator()
-            Section {
-                ApplicationList(settings: settings, exclusions: false)
-            }
+            ApplicationList(settings: settings, exclusions: false)
         }
         .sheet(isPresented: $showsCorrections) { CorrectionsSheet() }
         .sheet(isPresented: $showsLearnedCorrections) { LearnedCorrectionsSheet(settings: settings) }
@@ -112,14 +115,79 @@ struct TextPane: View {
     }
 }
 
-/// The app rules table, or the apps excluded from repair, as one labeled row. The list ends in an Add App… row, and
-/// each removable row carries its own remove button, shown while the pointer is over the row.
+/// What sits at the trailing end of an application row.
+enum ApplicationRowAccessory: Equatable {
+    /// A rule the person added, or an excluded app: a remove button while the pointer is over the row.
+    case remove
+    /// A built-in rule changed from its default: a reset button that restores the default.
+    case restoreDefault
+    /// A built-in rule at its default.
+    case none
+
+    static func of(_ entry: AppExceptionEntry, exclusions: Bool, profiles: ProfileResolver) -> Self {
+        if exclusions || !entry.builtIn { return .remove }
+        return profiles.overridesBuiltInStyle(of: entry.id) ? .restoreDefault : .none
+    }
+}
+
+/// The text styles an app rule offers, as the rule menu orders them.
+enum ApplicationTextStyle: Int, CaseIterable {
+    case unformatted = 0, formatted = 1, doNotInsert = 3
+
+    init(_ profile: TranscriptProfile) {
+        switch profile {
+        case .verbatim, .code, .terminal: self = .unformatted
+        case .chat: self = .formatted
+        case .suppressed: self = .doNotInsert
+        }
+    }
+
+    var profile: TranscriptProfile {
+        switch self {
+        case .unformatted: .verbatim
+        case .formatted: .chat
+        case .doNotInsert: .suppressed
+        }
+    }
+}
+
+extension ProfileResolver {
+    /// The built-in profile for `identifier`, compared ignoring case.
+    static func builtInProfile(for identifier: String) -> TranscriptProfile? {
+        builtInProfiles.first { $0.key.caseInsensitiveCompare(identifier) == .orderedSame }?.value
+    }
+
+    /// The saved override for `identifier`, compared ignoring case.
+    func override(for identifier: String) -> TranscriptProfile? {
+        overrides.first { $0.key.caseInsensitiveCompare(identifier) == .orderedSame }?.value
+    }
+
+    /// Whether a saved override gives a built-in app a different text style than its default.
+    func overridesBuiltInStyle(of identifier: String) -> Bool {
+        guard let builtIn = Self.builtInProfile(for: identifier), let saved = override(for: identifier) else { return false }
+        return ApplicationTextStyle(saved) != ApplicationTextStyle(builtIn)
+    }
+
+    mutating func removeOverride(for identifier: String) {
+        for key in overrides.keys where key.caseInsensitiveCompare(identifier) == .orderedSame { overrides[key] = nil }
+    }
+
+    /// Sets the rule for `identifier`. Choosing a built-in app's default style removes its override, so the app keeps
+    /// following the built-in profile, such as Code or Terminal, that the menu shows as Unformatted.
+    mutating func setStyle(_ style: ApplicationTextStyle, for identifier: String) {
+        removeOverride(for: identifier)
+        if let builtIn = Self.builtInProfile(for: identifier), ApplicationTextStyle(builtIn) == style { return }
+        overrides[identifier] = style.profile
+    }
+}
+
+/// App rules, or the apps no model may read, as one grouped section: a row per app, then an add row. A rule the person
+/// added shows a remove button while the pointer is over it; a built-in rule changed from its default shows a reset
+/// button instead.
 struct ApplicationList: View {
     @ObservedObject var settings: DictationSettings
     let exclusions: Bool
     @State private var hoveredEntry: String?
-    @State private var addedEntry: String?
-    @State private var listHeight: CGFloat = 0
     #if DEBUG || MOON_DIAGNOSTICS
     @Environment(\.diagnosticApplicationRules) private var diagnosticApplicationRules
     #endif
@@ -136,90 +204,75 @@ struct ApplicationList: View {
     }
 
     var body: some View {
-        LabeledContent(exclusions ? "Excluded apps:" : "App rules:") {
-            VStack(alignment: .leading, spacing: 6) {
-                let applications = entries
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(applications) { entry in
-                            row(entry).padding(.horizontal, SettingsListMetrics.rowHorizontalPadding)
-                                .padding(.vertical, SettingsListMetrics.rowVerticalPadding).id(entry.id)
-                            Divider().padding(.leading, SettingsListMetrics.dividerInset)
-                        }
-                        SettingsListAddRow(title: exclusions ? "Exclude App…" : "Add App…", action: add)
-                            .padding(.horizontal, SettingsListMetrics.rowHorizontalPadding).padding(.vertical, 5)
-                    }
-                    .scrollTargetLayout()
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollPosition(id: $addedEntry, anchor: .center)
-                .frame(height: min(max(listHeight, 30), SettingsListMetrics.maximumHeight))
-                .settingsListFrame(firstBaseline: firstBaseline(applications.first))
-                Text(exclusions ? "Exclusions apply to Repair and Edit selection. Password managers and apps set to “Do not insert” are always skipped."
-                                : "Other apps follow Remove fillers and format text.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .frame(width: SettingsListMetrics.width, alignment: .leading)
+        Section {
+            ForEach(entries) { row($0) }
+            SettingsListAddRow(title: exclusions ? "Exclude App…" : "Add App…", action: add)
+        } header: {
+            Text(exclusions ? "Never send text from" : "App rules")
+        } footer: {
+            if exclusions { Text("Password managers are always excluded.").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func row(_ entry: AppExceptionEntry) -> some View {
+        let accessory = ApplicationRowAccessory.of(entry, exclusions: exclusions, profiles: settings.configuration.profiles)
+        return HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(nsImage: entry.url.map { NSWorkspace.shared.icon(forFile: $0.path) }
+                      ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!)
+                    .resizable().frame(width: SettingsListMetrics.iconSize, height: SettingsListMetrics.iconSize).accessibilityHidden(true)
+                Text(entry.name).lineLimit(1)
+                Spacer(minLength: 8)
+            }.accessibilityElement(children: .combine)
+            // Every row keeps the accessory's slot, so nothing shifts when a button appears. In app rules it sits before
+            // the menu, so the menus end on the same trailing edge as the controls in the sections above.
+            if !exclusions { accessoryButton(accessory, entry: entry).frame(width: SettingsListMetrics.accessoryWidth) }
+            if !exclusions {
+                Picker("Text style for " + entry.name, selection: styleBinding(entry.id)) {
+                    Text("Unformatted").tag(ApplicationTextStyle.unformatted)
+                    Text("Formatted").tag(ApplicationTextStyle.formatted)
+                    Divider()
+                    Text("Do not insert").tag(ApplicationTextStyle.doNotInsert)
+                }.labelsHidden().fixedSize()
+            }
+            if exclusions { accessoryButton(accessory, entry: entry).frame(width: SettingsListMetrics.accessoryWidth) }
+        }
+        .contentShape(Rectangle())
+        .onHover { hoveredEntry = $0 ? entry.id : (hoveredEntry == entry.id ? nil : hoveredEntry) }
+        .contextMenu {
+            switch accessory {
+            case .remove: Button("Remove") { remove(entry.id) }
+            case .restoreDefault: Button("Restore Default") { settings.configuration.profiles.removeOverride(for: entry.id) }
+            case .none: EmptyView()
             }
         }
     }
 
-    private func firstBaseline(_ entry: AppExceptionEntry?) -> CGFloat {
-        guard let entry, !exclusions else { return SettingsListMetrics.singleLineBaseline }
-        return entry.builtIn ? SettingsListMetrics.twoLineBaseline : SettingsListMetrics.menuRowBaseline
-    }
-
-    private func row(_ entry: AppExceptionEntry) -> some View {
-        let removable = exclusions || !entry.builtIn
-        return HStack {
-            HStack {
-                Image(nsImage: entry.url.map { NSWorkspace.shared.icon(forFile: $0.path) }
-                      ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!)
-                    .resizable().frame(width: SettingsListMetrics.iconSize, height: SettingsListMetrics.iconSize).accessibilityHidden(true)
-                VStack(alignment: .leading) {
-                    Text(entry.name)
-                    if !exclusions && entry.builtIn { Text("Built in").font(.caption).foregroundStyle(.secondary) }
-                }
-                Spacer()
-            }.accessibilityElement(children: .combine)
-            if !exclusions {
-                Picker("Text style for " + entry.name, selection: profileBinding(entry.id)) {
-                    Text("Unformatted").tag(0)
-                    Text("Formatted").tag(1)
-                    Divider()
-                    Text("Do not insert").tag(3)
-                }.labelsHidden().fixedSize()
-            }
-            // Every row keeps the remove button's slot, hidden until hover and empty for built-in entries, so the
-            // pickers line up and do not shift when the button appears.
+    @ViewBuilder private func accessoryButton(_ accessory: ApplicationRowAccessory, entry: AppExceptionEntry) -> some View {
+        switch accessory {
+        case .remove:
             Button { remove(entry.id) } label: {
                 Image(systemName: "minus.circle.fill").foregroundStyle(Color(nsColor: .secondaryLabelColor))
             }
             .buttonStyle(.borderless)
             .help("Remove " + entry.name)
             .accessibilityLabel("Remove " + entry.name)
-            .opacity(removable && hoveredEntry == entry.id ? 1 : 0)
-            .disabled(!removable)
-            .accessibilityHidden(!removable)
+            .opacity(hoveredEntry == entry.id ? 1 : 0)
+        case .restoreDefault:
+            Button { settings.configuration.profiles.removeOverride(for: entry.id) } label: {
+                Image(systemName: "arrow.counterclockwise").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Restore the default for " + entry.name)
+            .accessibilityLabel("Restore the default for " + entry.name)
+        case .none:
+            Color.clear.accessibilityHidden(true)
         }
-        .contentShape(Rectangle())
-        .onHover { hoveredEntry = $0 ? entry.id : (hoveredEntry == entry.id ? nil : hoveredEntry) }
-        .contextMenu { if removable { Button("Remove") { remove(entry.id) } } }
     }
 
-    private func profileBinding(_ identifier: String) -> Binding<Int> {
-        Binding(get: {
-            switch settings.configuration.profiles.profile(forBundleIdentifier: identifier) {
-            case .verbatim, .code, .terminal: 0
-            case .chat: 1
-            case .suppressed: 3
-            }
-        }, set: { index in
-            for key in settings.configuration.profiles.overrides.keys where key.caseInsensitiveCompare(identifier) == .orderedSame {
-                settings.configuration.profiles.overrides[key] = nil
-            }
-            settings.configuration.profiles.overrides[identifier] = index == 3 ? .suppressed : index == 1 ? .chat : .verbatim
-        })
+    private func styleBinding(_ identifier: String) -> Binding<ApplicationTextStyle> {
+        Binding(get: { ApplicationTextStyle(settings.configuration.profiles.profile(forBundleIdentifier: identifier)) },
+                set: { settings.configuration.profiles.setStyle($0, for: identifier) })
     }
 
     private func add() {
@@ -227,11 +280,10 @@ struct ApplicationList: View {
         panel.allowedContentTypes = [.application]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.prompt = "Add"
-        guard panel.runModal() == .OK, let url = panel.url, let identifier = Bundle(url: url)?.bundleIdentifier else { return }
-        if let entry = entries.first(where: { $0.id.caseInsensitiveCompare(identifier) == .orderedSame }) { addedEntry = entry.id; return }
+        guard panel.runModal() == .OK, let url = panel.url, let identifier = Bundle(url: url)?.bundleIdentifier,
+              !entries.contains(where: { $0.id.caseInsensitiveCompare(identifier) == .orderedSame }) else { return }
         if exclusions { settings.configuration.textRepair.excludedApplications.insert(identifier) }
         else { settings.configuration.profiles.overrides[identifier] = settings.configuration.profiles.profile(forBundleIdentifier: identifier) }
-        addedEntry = identifier
     }
 
     private func remove(_ identifier: String) {
@@ -239,41 +291,19 @@ struct ApplicationList: View {
             settings.configuration.textRepair.excludedApplications = settings.configuration.textRepair.excludedApplications.filter {
                 $0.caseInsensitiveCompare(identifier) != .orderedSame
             }
-        } else { settings.configuration.profiles.overrides[identifier] = nil }
+        } else { settings.configuration.profiles.removeOverride(for: identifier) }
         if hoveredEntry == identifier { hoveredEntry = nil }
     }
 }
 
-/// The measurements every bordered list in Settings shares: Provider keys, Excluded apps and App rules.
+/// The measurements the application and provider rows share.
 enum SettingsListMetrics {
-    static let width: CGFloat = 300
-    static let maximumHeight: CGFloat = 140
     static let iconSize: CGFloat = 20
-    static let rowHorizontalPadding: CGFloat = 6
-    static let rowVerticalPadding: CGFloat = 3
-    /// Row padding, the icon and the stack spacing, so separators start under the text.
-    static let dividerInset: CGFloat = rowHorizontalPadding + iconSize + 8
-    /// Where the first row's primary text sits on its baseline, measured from the top of the list, so the row label
-    /// beside the list shares that baseline. A scroll view passes no alignment out of its content, so these are fixed.
-    static let singleLineBaseline: CGFloat = 18.5
-    static let twoLineBaseline: CGFloat = 16
-    /// A row whose pop-up menu is taller than its icon centers its text lower.
-    static let menuRowBaseline: CGFloat = 20.5
+    /// The trailing slot for a row's remove, reset or chevron mark.
+    static let accessoryWidth: CGFloat = 16
 }
 
-extension View {
-    /// The bordered list frame: the control background, a hairline edge and rounded corners, with the row label on
-    /// the first row's baseline.
-    func settingsListFrame(firstBaseline: CGFloat) -> some View {
-        background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .frame(width: SettingsListMetrics.width)
-            .alignmentGuide(.firstTextBaseline) { _ in firstBaseline }
-    }
-}
-
-/// The last row of a bordered list, which adds an entry.
+/// The last row of a grouped list, which adds an entry.
 struct SettingsListAddRow: View {
     let title: String
     let action: () -> Void
@@ -294,7 +324,7 @@ struct SettingsListAddRow: View {
 /// The add row's label: the icon sits in the same 20 pt column as the icons above it.
 private struct SettingsAddRowLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             configuration.icon.font(.system(size: 16)).frame(width: SettingsListMetrics.iconSize, height: SettingsListMetrics.iconSize)
             configuration.title
         }

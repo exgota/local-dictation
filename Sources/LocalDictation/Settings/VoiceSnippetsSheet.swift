@@ -31,7 +31,7 @@ struct VoiceSnippetsSheet: View {
                     Spacer()
                 }.padding(.top, 8)
             }
-            Text("A snippet replaces its phrase when you say it alone or between other words. Case and punctuation are ignored.")
+            Text("Say the phrase on its own or mid-sentence. Case and punctuation don’t matter.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

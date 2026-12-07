@@ -39,7 +39,7 @@ struct SettingsUpdateRow: View {
     let install: () -> Void
 
     var body: some View {
-        LabeledContent("Update:") {
+        LabeledContent("Update") {
             HStack(spacing: 8) {
                 Text("Version \(version) is available")
                 Button("Install Update…", action: install)

@@ -219,9 +219,14 @@ extension EnvironmentValues {
             try pane("text", .text)
             if documentation {
                 try aiPanes(documentation: true)
+                try pane("history", .history)
                 continue
             }
             try pane("history", .history)
+            // A built-in rule changed from its default shows the reset button.
+            settings.configuration.profiles.overrides["com.apple.MobileSMS"] = .verbatim
+            try pane("text_rule_changed", .text)
+            settings.configuration.profiles.overrides["com.apple.MobileSMS"] = nil
             try pane("ai_apple_intelligence_off", .ai, availability: .disabledInSystemSettings)
             try pane("general_downloading", .general, notices: .init(model: .installing(.downloading, fraction: 0.42)))
             try pane("general_failed", .general, notices: .init(model: .failed(.download, message: "Unavailable")))

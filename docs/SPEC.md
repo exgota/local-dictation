@@ -3,7 +3,7 @@
 Local Dictation requires macOS 27 or later on Apple Silicon. It is a menu-bar app that turns speech into text and
 inserts the text where the cursor was. By default the user presses the Fn (Function) key, speaks, and presses Fn again. Speech recognition runs on the Mac, on
 Core ML (Apple's on-device machine-learning framework), with Parakeet Ultra, a token-and-duration transducer. Audio stays on the Mac. The app downloads recognition models and checks GitHub for updates.
-Opt-in cloud repair sends transcript text to the selected provider. It includes saved spellings only when Apply corrections is on.
+Opt-in cloud repair sends transcript text to the selected provider. It includes saved spellings only when Apply my corrections is on.
 Opt-in learning from corrections reads the field a dictation went into for up to a minute. It uses no model and no network.
 
 ## Historical measurements
@@ -92,7 +92,7 @@ Silero is the VAD model and Parakeet Ultra is the speech model.
 7. The app writes the text to the history and to `~/Desktop/Transcripts/<date>/<time> <first words>.md`, each only when
    turned on. It writes after insertion, or after the parked moon appears. A password-field refusal, a cancellation,
    the Suppressed profile and a recording cut short by a capture failure write nothing.
-8. When Learn from corrections is on, a confirmed insertion starts a `CorrectionObserver` on that field (see Learning
+8. When Learn from my fixes is on, a confirmed insertion starts a `CorrectionObserver` on that field (see Learning
    from corrections). A parked or refused dictation starts none.
 
 Fn pressed while an earlier dictation is still transcribing or inserting starts the next dictation at once. The press
@@ -165,7 +165,7 @@ and downloaded with it.
 - F18 with no modifiers is an additional trigger that acts exactly like the configured one. No Apple keyboard has
   F18, so a mouse button mapped to F18 in the mouse's own software, starts and stops dictation
   without a remapping tool running in the background. A mouse cannot send Fn itself. It is on by default and stored as
-  `acceptsAdditionalTrigger`. Use F18 as a second dictation key, in the Advanced row of General, turns it off.
+  `acceptsAdditionalTrigger`. F18 also starts dictation, under the dictation key in General, turns it off.
 - A press counts only when it is clean: no other modifier is held when the trigger goes down, and no other key goes down
   before the trigger comes up. Shortcuts that combine the trigger with another key, such as Fn with an arrow key,
   therefore keep working.
@@ -309,7 +309,7 @@ not exist. A file that does not parse is left untouched, and the app uses the bu
 
 ### Learning from corrections
 
-Learn from corrections is off by default and works only while Apply corrections is on. When it is on, the app follows
+Learn from my fixes is off by default and works only while Apply my corrections is on. When it is on, the app follows
 the field it has just inserted text into, to see whether the user fixes a word there, and turns a repeated fix into a
 correction of its own. The whole path is deterministic. It runs no model and opens no connection. The settings key is
 `correctionLearning`, with `isEnabled` and `confirmationsRequired` (1 to 3, default 1).
@@ -474,7 +474,7 @@ available. The app proposes specific edits from saved corrections, known pronunc
 repeated words. The on-device model can approve only those edits. The app checks every approved identifier, original
 UTF-16 span and overlap before applying the selection.
 
-Cloud mode sends prepared transcript text to the selected provider. Apply corrections adds canonical spellings from
+Cloud mode sends prepared transcript text to the selected provider. Apply my corrections adds canonical spellings from
 `vocabulary.json` and `textRepair.customTerms`. Aliases and audio stay on the Mac. The API key is a credential for the
 selected provider or Custom origin. Test sends a fixed everyday sentence with an empty corrections list.
 
@@ -549,32 +549,38 @@ repair while recording revokes consent for that dictation. Unreadable privacy se
 ## Interface
 
 Settings uses toolbar tabs in a 520 pt wide window. The title follows the selected tab, and the last tab chosen is
-restored. All four panes are built once and stacked; switching tabs only changes which one is visible, so it loads
-nothing and the window keeps one height, that of the tallest pane, up to 620 pt, scrolling beyond that. The window
-changes size only when the tallest pane does, without animation, keeping its top edge in place. Each pane is a two-column
-form: right-aligned labels and controls on one leading edge, with whitespace between groups. The tab icons share the
-moon’s 1-bit ordered dither. The four panes are:
+restored. Each pane is a native grouped form: full-width rounded sections, each row's label and an optional one-line
+subtitle on the leading edge, and its switch, menu, shortcut field or button on the trailing edge. The window fits the
+selected pane, up to 720 pt of content, scrolling beyond that, and keeps its top-left corner in place. A tab switch
+animates the resize unless Reduce Motion is on; a change within a pane resizes at once. The tab icons share the moon’s
+1-bit ordered dither. The four panes are:
 
 - **General** shows the Parakeet Ultra download state, an Update row while a new version waits, the dictation key,
-  recording mode, Edit selection, Stop and send, other shortcuts, microphone, sounds, silence stop and recording limit. The Advanced row holds the F18 second dictation
-  key. Shortcut capture temporarily passes keys through the global event tap to the recorder. A recorder refuses,
+  F18 also starts dictation, recording mode (Toggle, Push to talk, or Push to talk, double-press to lock), Paste last
+  dictation, Edit selection, Pause all shortcuts, Stop and send with ⌘↩, microphone, sounds, silence stop and recording
+  limit. An empty shortcut field reads Click to Record, and the fn key is written in lowercase after any modifier
+  symbols, as in “⌃ fn”. Shortcut capture temporarily passes keys through the global event tap to the recorder. A recorder refuses,
   with a beep, a chord that the dictation key, Paste last dictation or Pause all shortcuts already uses, and keeps
   listening. A speech model that downloaded but failed to load reads “Couldn’t load”, not “Download failed”.
-- **Text** controls formatting, correction learning, voice snippets and per-app insertion profiles.
+- **Text** has Default style (Formatted or Unformatted, the text style of apps without a rule), Apply my corrections
+  and Learn from my fixes, each with Edit…, Names on screen (the context vocabulary booster, with its download button
+  until it is installed), Voice snippets, and App rules.
 - **AI** is routes over keys. Repair and Edit selection each have one pop-up menu: Off (Same as Repair for Edit
   selection), Apple Intelligence, then each listed provider's models under its name with its mark, then Add
   Provider…. A sentence under the menus says what leaves the Mac, such as “Audio stays on this Mac. Dictated text goes
-  to Anthropic.” While either task uses a provider, one Fallback switch lets both use Apple Intelligence when the
-  provider can't be reached. Provider keys is a bordered list, styled like Excluded apps, of every preset with a
+  to Anthropic.” While either task uses a provider, one Fall back to Apple Intelligence switch lets both use Apple
+  Intelligence when the provider can't be reached. These form the Models section. Provider keys is a grouped section of every preset with a
   saved key, every custom server and any provider a task uses: the provider's mark on a 20 pt tile, its name or
   host and port, the tasks that use it, and Saved, Key rejected, Can't read key or No key. A row opens a sheet with the
   key field, a connection check, the server URL for a custom server and Remove Provider…. Removing a provider a task
   uses asks first, then moves the task to Apple Intelligence, or to Off where Apple Intelligence can't run, so no task
   is left pointing at a provider without a key. Add Provider… picks a preset or a custom server, takes a key (optional
   for a custom server), can check it with the draft key before anything is saved, and loads the models on Add. Chosen
-  from a task's menu, it also points that task at the new provider. Excluded apps follows. An unavailable Apple
+  from a task's menu, it also points that task at the new provider. Its footnote reads “Stored on this Mac and sent only
+  to its provider.”, which holds for Keychain and for the private key file ad-hoc signed builds use. Never send text
+  from, the excluded apps, follows, with the footnote “Password managers are always excluded.” An unavailable Apple
   Intelligence item is dimmed and explained under the menus. Unsupported Macs omit it and the fallback.
-- **History** manages saved dictation history and the transcript folder.
+- **History** has two sections: Save dictation history with Show…, and Also save as text files with its Folder.
 
 Problems are shown where they occur; nothing gathers at the top of a pane. Microphone access, Accessibility, the fn
 key conflict, Apple Intelligence turned off in macOS and a failed transcript write are each written under the control
@@ -601,8 +607,7 @@ settings change or a request succeeds. The status menu retains Open at login.
 VoiceOver reads each footnote’s sentence, then its link as a button. Two footnotes can both link “System Settings”, so
 each button is labeled with its subject, such as “Open System Settings, Accessibility access”, and carries the help tag
 as its hint. A problem that appears while Settings is open is announced at high priority.
-Hidden panes are removed from the accessibility tree, so the labels the columns form lifts out of each pane are read
-only for the selected pane.
+Only the selected pane is built, so VoiceOver reads only its labels.
 
 When `settings.json` cannot be written, a warning alert titled “Your Change Wasn’t Saved” explains,
 without the file name or the system error, that the change lasts until the app quits, and suggests checking free
@@ -614,16 +619,19 @@ Both columns show the full cell text in a native hover tooltip, so clipped corre
 Untouched forms round-trip without normalization, including when only their replacement is edited. Done writes
 atomically. Unreadable files and concurrent external edits are reported without overwriting them.
 
-Learn from corrections is a switch below Apply corrections in Text, with Show… beside it and a caption under it; both
-are disabled while Apply corrections is off. Show… opens Learned Corrections, a
+Learn from my fixes is a switch below Apply my corrections in Text, with Edit… beside it and a subtitle under it; both
+are disabled while Apply my corrections is off. Edit… opens Learned Corrections, a
 table of every learned pair: Replace, With, Seen and In. Seen reads “Applied, 3×” for a correction in use and “1 of 2”
 for one that awaits confirmation. In names the application of the latest observation. Remove deletes the selected
 rows at once, Remove All asks first, and neither touches `vocabulary.json`. Apply after sets `confirmationsRequired`.
 
 App rules lists installed built-in applications and saved overrides alphabetically. Built-in entries can be overridden.
-The list ends in an Add App… row (Exclude App… for Excluded apps). Each removable row shows a remove button while the
-pointer is over it and offers Remove in its context menu; built-in entries have neither.
-Removing a custom rule restores its inherited formatting and retains any separate privacy exclusion. Excluded apps,
+The list ends in an Add App… row (Exclude App… for Never send text from). Each removable row shows a remove button while
+the pointer is over it and offers Remove in its context menu; built-in entries have neither. A built-in entry set to a
+style other than its default shows a reset button (↺) and Restore Default in its context menu, which remove the
+override. Choosing a built-in entry's default style also removes the override, so Code and Terminal apps keep their
+own profiles.
+Removing a custom rule restores its inherited formatting and retains any separate privacy exclusion. Apps in Never send text from,
 known password managers and “Do not insert” profiles skip both Repair and Edit selection.
 
 History opens from Settings or from the status menu while history is enabled or still holds dictations, so
@@ -638,6 +646,7 @@ The existing SQLite archive and Markdown format are unchanged, and history remai
 ![AI settings on first run, before any provider key is saved](screenshots/settings-ai-first-run-dark.png)
 ![Corrections in Dark appearance](screenshots/corrections-dark.png)
 ![Text settings in Dark appearance](screenshots/settings-text-dark.png)
+![History settings in Dark appearance](screenshots/settings-history-dark.png)
 ![Learned corrections in Dark appearance](screenshots/learned-corrections-dark.png)
 ![History in Dark appearance](screenshots/history-dark.png)
 
@@ -849,7 +858,7 @@ native menu tracking or compositor vibrancy. The latter exercises the same Park 
 On a desktop, `--render-settings DIRECTORY` captures only the diagnostic Settings windows in both appearances.
 Set `LOCAL_DICTATION_RENDER_SET=edit-selection` with `--render-interface DIRECTORY` to render the shortcut and
 AI settings offscreen: first run, both tasks on Anthropic, and each task on a different provider.
-`LOCAL_DICTATION_RENDER_SET=documentation` with `--render-settings DIRECTORY` renders the General, Text and AI frames
+`LOCAL_DICTATION_RENDER_SET=documentation` with `--render-settings DIRECTORY` renders the General, Text, AI and History frames
 used in `docs/screenshots` in both appearances.
 Its temporary preferences, model catalogs and credential-status fixture are isolated from the installed app.
 `LOCAL_DICTATION_RENDER_SET=attention` limits it to the fixture states that show problems, and

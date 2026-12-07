@@ -2,8 +2,13 @@
 
 ## Unreleased
 
-- Settings now uses toolbar tabs: General, Text, AI and History. Each pane lines its labels up in one column,
-  every tab has the same height, and switching tabs is instant. The speech model moved to General, and Excluded apps
+- Settings labels are shorter. Recording modes read Toggle, Push to talk, and Push to talk, double-press to lock.
+  Remove fillers and format text is now Default style, Formatted or Unformatted. Learn from corrections is Learn from
+  my fixes, and the vocabulary booster is Names on screen. Empty shortcut fields read Click to Record, and fn is
+  written in lowercase, as in “⌃ fn”.
+- A built-in app rule you changed shows a reset button that restores its default style.
+- Settings now uses toolbar tabs: General, Text, AI and History. Each pane is a set of grouped sections with labels
+  on the left and controls on the right, and the window fits the tab you choose, so History is short. The speech model moved to General, and Excluded apps
   moved to AI. Exclusions also protect those apps from context vocabulary harvesting.
 - Settings shows each problem under the setting it affects, as one short line that ends in a link to the fix, such as
   “Microphone access is off. Turn it on in System Settings.” A small warning triangle on a tab’s icon shows which tabs
@@ -12,7 +17,7 @@
 - VoiceOver announces a problem that appears while Settings is open, and no longer reads labels from tabs that are
   hidden.
 - A mouse button can start and stop dictation. Map it to F18 in the mouse's own software.
-  To turn this off, clear Use F18 as a second dictation key at the bottom of Settings → General.
+  To turn this off, turn off F18 also starts dictation in Settings → General.
 - If a settings change can’t be saved, an alert now says it will be undone when you quit and offers Try Again.
   Before, the change was lost silently.
 - Turning history off no longer hides dictations you already saved. Show… and Show history stay available until you

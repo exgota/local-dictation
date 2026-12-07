@@ -33,7 +33,6 @@ struct SettingsAddRemoveControl: NSViewRepresentable {
 /// The same native bezel as the pop-up menus, so the shortcut fields share their fill and corners.
 struct SettingsShortcutBezel: NSViewRepresentable {
     let title: String
-    let dimmed: Bool
     let recording: Bool
     let action: () -> Void
 
@@ -47,7 +46,7 @@ struct SettingsShortcutBezel: NSViewRepresentable {
         context.coordinator.parent = self
         button.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
-            .foregroundColor: recording ? NSColor.white : (dimmed ? NSColor.secondaryLabelColor : NSColor.labelColor),
+            .foregroundColor: recording ? NSColor.white : NSColor.labelColor,
         ])
         button.bezelColor = recording ? .controlAccentColor : nil
     }
@@ -147,8 +146,7 @@ struct SettingsShortcutField: View {
     }
 
     var body: some View {
-        SettingsShortcutBezel(title: recording ? "Type shortcut" : (shortcut?.displayName ?? "Record shortcut"),
-                              dimmed: recording || shortcut == nil, recording: recording) { recording ? stop() : start() }
+        SettingsShortcutBezel(title: Self.title(shortcut, recording: recording), recording: recording) { recording ? stop() : start() }
         .overlay(alignment: .trailing) {
             if shortcut != nil && !recording {
                 Button { shortcut = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
@@ -156,6 +154,11 @@ struct SettingsShortcutField: View {
             }
         }
         .onDisappear { stop() }
+    }
+
+    /// The field's title: the shortcut, a prompt while recording, or an invitation to click when there is none.
+    static func title(_ shortcut: RecordedShortcut?, recording: Bool) -> String {
+        recording ? "Type Shortcut" : (shortcut?.displayName ?? "Click to Record")
     }
 
     private func start() {
