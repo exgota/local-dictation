@@ -44,6 +44,21 @@ final class StatusMenuTests: XCTestCase {
         }
     }
 
+    @MainActor func testEveryRowKeepsItsSymbolVisibleOnMacOS27() throws {
+        guard #available(macOS 27.0, *) else { throw XCTSkip("Menu image visibility exists from macOS 27") }
+        let states: [StatusMenu.State] = [
+            .init(canPaste: true, showsHistory: true, hasPendingUpdate: true),
+            .init(recording: true, paused: true, secureInput: .init(processIdentifier: 1, applicationName: "Terminal")),
+        ]
+        for state in states {
+            let menu = NSMenu()
+            StatusMenu.populate(menu, state: state, target: nil)
+            for item in menu.items where !item.isSeparatorItem {
+                XCTAssertEqual(item.value(forKey: StatusMenu.imageVisibilityKey) as? Int, StatusMenu.visibleImage, item.title)
+            }
+        }
+    }
+
     @MainActor func testRecordingSwapsToARedStopAndPauseOffersResume() throws {
         let menu = NSMenu()
         StatusMenu.populate(menu, state: .init(recording: true, paused: true), target: nil)

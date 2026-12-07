@@ -97,13 +97,27 @@ import DictationCore
         blocked.image = tinted(Symbol.blocked, [.systemOrange])
         blocked.subtitle = "Resumes when secure input ends."
         blocked.isEnabled = false
+        keepImageVisible(blocked)
         return blocked
     }
 
     private static func item(_ title: String, symbol: String, _ action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        keepImageVisible(item)
         return item
+    }
+
+    /// `NSMenuItemImageVisibility.visible`. The property is set by key because the macOS 26 SDK, which can still build
+    /// this app, does not declare it.
+    static let visibleImage = 1
+    static let imageVisibilityKey = "preferredImageVisibility"
+
+    /// From macOS 27, AppKit hides menu item images unless the item asks to show them. The symbol column is part of this
+    /// menu's design, so every row asks.
+    private static func keepImageVisible(_ item: NSMenuItem) {
+        guard #available(macOS 27.0, *), item.responds(to: NSSelectorFromString("setPreferredImageVisibility:")) else { return }
+        item.setValue(visibleImage, forKey: imageVisibilityKey)
     }
 
     /// A symbol drawn in `colors`, one per layer, rather than the menu's text color. A disabled row keeps the colors,
