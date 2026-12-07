@@ -26,7 +26,8 @@ Move to Applications, and it moves and reopens. `Local-Dictation.zip` on the sam
 Setup then walks through four steps, one at a time:
 
 1. **Microphone**, so it can hear you.
-2. **Accessibility**, so it can notice the fn key and type into other apps.
+2. **Accessibility**, so it can notice the fn key and type into other apps. In macOS 27, System Settings →
+   Privacy & Security lists it as Device Control and Data Access.
 3. **The speech model**, a one-time download from
    [Hugging Face](https://huggingface.co/FluidInference/parakeet-ultra-coreml). The download takes the percentage to
    80%. Then "Preparing for this Mac" takes it the rest of the way as Core ML loads the model. "Ready, 100%" means you
@@ -113,21 +114,27 @@ Parakeet Ultra runs on the Mac with Core ML. The app transcribes while you speak
 with a two-second overlap. [docs/SPEC.md](docs/SPEC.md) describes the model, and
 [docs/measurements](docs/measurements) holds raw output.
 
-What 2.0 measured. Before is without the change, after is with it.
+What 2.0 measured, offline. Before is without the change, after is with it. The whispered speech runs used an M4 Mac
+mini.
 
 | What | Before | After |
 | --- | --- | --- |
-| Whispered speech, hey-lemon, word error rate | 34.7% | 12.6% |
-| Whispered speech, hey-lemon, dropped words | 25.7% | 1.2% |
-| Whispered speech, EARS, word error rate | 14.6% | 3.6% |
-| Whispered speech, EARS, dropped words | 11.9% | 0.4% |
+| Whispered speech, hey-lemon (16 clips), word error rate | 34.7% | 12.6% |
+| Whispered speech, hey-lemon (16 clips), dropped words | 25.7% | 1.2% |
+| Whispered speech, EARS (45 clips), word error rate | 14.6% | 3.6% |
+| Whispered speech, EARS (45 clips), dropped words | 11.9% | 0.4% |
 | Names on screen, earnings22 held-out set of 772 unseen clips, hard-term recall | 51.2% | 69.4% |
 | Names on screen, same set, exact written form | 46.9% | 67.0% |
 
-Names on screen added no negation or number flips on that set. Its median latency was 39.0 ms, 71.3 ms at the 95th
-percentile, with no network. Learn from my fixes, replayed over 2,217 held-out dictations (163,340
-words), changed no correct word. While it follows a field it uses 0.13% of one processor core, and 0.008%
-after.
+On that set Names on screen also added a false term to 2.16% of clips (16 of 742 eligible), and made no negation or
+number flips. Its vocabulary model ran only on the 224 clips whose first transcript had a word close to one of the
+terms, and skipped the other 71%. That moved final-window latency from 37.4 ms median (69.7 ms at the 95th
+percentile) to 39.0 ms (71.3 ms). Run on every window, it takes 55.1 ms (87.2 ms). None of it uses the network.
+
+Learn from my fixes was replayed over 2,217 held-out dictations (163,340 words) with four styles of correcting. It
+fixed 30 to 64 words and changed no correct word. It is conservative by design: it waits for a fix to repeat and skips
+risky ones. Without those guards, applying every fix as a rule changed 444 to 22,717 correct words. While it follows a
+field it uses 0.13% of one processor core, and 0.008% after.
 
 The 0.8 to 2.1% word error rate published for 1.0.1 was measured with the older Bark model and no longer applies.
 
@@ -167,5 +174,6 @@ releases, tests and benchmarks. [docs/SPEC.md](docs/SPEC.md) covers the architec
 
 ## Licenses
 
-The code is under the [MIT License](LICENSE). Parakeet Ultra and its base model are CC BY 4.0. Silero
+The code is under the [MIT License](LICENSE). Parakeet Ultra and its base model are CC BY 4.0, as is
+Parakeet TDT-CTC 110M, the optional Names on screen model. Silero
 VAD is MIT, FluidAudio is Apache 2.0 and Sparkle is MIT. See [Packaging/NOTICE](Packaging/NOTICE).
