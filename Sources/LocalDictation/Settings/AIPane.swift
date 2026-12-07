@@ -36,11 +36,13 @@ struct AIPane: View {
     }
 
     var body: some View {
+        // Built once per evaluation and shared by both menus and Provider keys.
+        let entries = self.entries
         Form {
             Section {
                 // A missing model and an unusable server URL both show in the Repair menu itself.
-                LabeledContent("Repair") { routeMenu(.repair) }.settingsAnchor(.model).settingsAnchor(.baseURL)
-                LabeledContent("Edit selection") { routeMenu(.selectionEdit) }
+                LabeledContent("Repair") { routeMenu(.repair, entries: entries) }.settingsAnchor(.model).settingsAnchor(.baseURL)
+                LabeledContent("Edit selection") { routeMenu(.selectionEdit, entries: entries) }
                 availabilityRow
                 if showsFallback {
                     Toggle(isOn: fallback) {
@@ -78,16 +80,13 @@ struct AIPane: View {
         }
     }
 
-    private func routeMenu(_ purpose: TextModelPurpose) -> some View {
-        AIRoutePopUpButton(contents: menuContents(purpose), choose: { route in
+    private func routeMenu(_ purpose: TextModelPurpose, entries: [AIProviderEntry]) -> some View {
+        AIRoutePopUpButton(contents: Self.menuContents(purpose, configuration: configuration, entries: entries, catalogs: catalogs,
+                                                       availability: availability), choose: { route in
             settings.configuration.setRoute(route, for: purpose)
         }, addProvider: { sheet = .addProvider(purpose) },
            enterModelIdentifier: { sheet = .modelIdentifier(purpose, $0) })
         .fixedSize()
-    }
-
-    func menuContents(_ purpose: TextModelPurpose) -> AIRoutePopUpButton.Contents {
-        Self.menuContents(purpose, configuration: configuration, entries: entries, catalogs: catalogs, availability: availability)
     }
 
     /// The task's menu: every listed provider that has a key or needs none, and the one the task uses even without a key.

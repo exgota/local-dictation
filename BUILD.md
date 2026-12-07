@@ -264,7 +264,7 @@ and SSH cannot see the signing identity that preserves Microphone and Accessibil
 and `swift test`.
 
 Scheduled checks use Sparkle's gentle reminder delegate. Near launch, Sparkle can show its standard alert in
-immediate focus. Otherwise Install update… appears at the top of the menu's second command group, above Open at login.
+immediate focus. Otherwise Install Update… appears in the menu's third group, above Settings….
 One notification is posted only with existing notification authorization; an update never prompts for that permission.
 The menu command and notification click both call `checkForUpdates` to focus the standard alert. User attention or
 session completion clears the menu item and any pending or delivered notification. The pill stays unchanged.
@@ -318,7 +318,7 @@ Before shipping, complete a real desktop update test:
 3. Serve it with `python3 -m http.server 8765 --bind 127.0.0.1 --directory release-archives`. Launch test 1.1 and confirm
    there is no permission prompt. Install through the standard alert; verify relaunch as 1.1.1/build 3, the deep code
    signature, and unchanged Microphone and Accessibility grants. Also check a scheduled update after the launch
-   focus window while Chrome is frontmost: no hidden alert, one Install update… above Open at login, and one notification
+   focus window while Chrome is frontmost: no hidden alert, one Install Update… above Settings…, and one notification
    if already authorized. With notifications denied or undecided, check that the menu reminder still appears without
    a permission prompt. Exercise both reminder entry points, verify the alert gains focus, and verify both reminders
    disappear on attention and session completion. Confirm the alert has no release-notes box even when the appcast

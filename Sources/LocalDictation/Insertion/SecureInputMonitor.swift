@@ -10,11 +10,13 @@ import IOKit
         let processIdentifier: pid_t?
         let applicationName: String
 
-        var statusDetail: String {
+        /// The holder's name, or nil for an unknown holder or `loginwindow` while the screen is locked.
+        var knownApplicationName: String? {
             let name = applicationName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayName = name.isEmpty || name.lowercased() == "loginwindow" ? "Another app" : name
-            return "\(displayName) is using secure input"
+            return name.isEmpty || name.lowercased() == "loginwindow" || name == "Another app" ? nil : name
         }
+
+        var statusDetail: String { "\(knownApplicationName ?? "Another app") is using secure input" }
     }
 
     /// The application with secure input enabled, or nil when it is off or held by this process.

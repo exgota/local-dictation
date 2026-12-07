@@ -2,46 +2,115 @@ import AppKit
 import Carbon.HIToolbox
 import DictationCore
 
+/// The status item's menu, in four groups: dictation actions, the pause control, app items, then Quit alone. Every row
+/// carries an SF Symbol, so the symbol column stands where an empty checkmark gutter would otherwise be. While another
+/// app holds secure input, a disabled amber row at the top says why the shortcuts stopped working.
 @MainActor enum StatusMenu {
     struct State {
         var recording = false
+        /// The dictation key, shown as a quiet hint beside Start Dictation. A lone modifier such as fn cannot be a key
+        /// equivalent, and a real one would also fire from the open menu.
+        var trigger: TriggerKey = .function
         var pasteChord: KeyChord? = .defaultRepaste
         var pauseChord: KeyChord?
         var canPaste = false
         /// History is on, or it still holds dictations saved before it was turned off.
         var showsHistory = false
         var paused = false
-        var opensAtLogin = false
+        /// The application using secure input, which keeps every shortcut from reaching the app.
+        var secureInput: SecureInputMonitor.Holder?
         var hasPendingUpdate = false
+    }
+
+    /// The SF Symbol on each row.
+    enum Symbol {
+        static let start = "mic"
+        static let stop = "stop.circle.fill"
+        static let paste = "doc.on.clipboard"
+        static let history = "clock"
+        static let pause = "pause.circle"
+        static let resume = "play.circle"
+        static let update = "arrow.down.circle"
+        static let settings = "gearshape"
+        static let quit = "power"
+        static let blocked = "lock.fill"
     }
 
     static func populate(_ menu: NSMenu, state: State, target: AnyObject?) {
         menu.removeAllItems()
         menu.minimumWidth = 252
         menu.autoenablesItems = false
-        menu.addItem(item(state.recording ? "Stop dictation" : "Start dictation", #selector(ApplicationDelegate.toggleDictation)))
-        let paste = item("Paste last text", #selector(ApplicationDelegate.repasteLastTranscript))
+        // No row has a checkmark, so no row reserves its column.
+        menu.showsStateColumn = false
+        if let holder = state.secureInput {
+            menu.addItem(blockedItem(holder))
+            menu.addItem(.separator())
+        }
+        // The menu starts and stops dictation even while shortcuts are paused or blocked: pausing and secure input stop
+        // only the keys, not `DictationController.toggle()`.
+        let dictation = item(state.recording ? "Stop Dictation" : "Start Dictation",
+                             symbol: state.recording ? Symbol.stop : Symbol.start, #selector(ApplicationDelegate.toggleDictation))
+        if state.recording { dictation.image = tinted(Symbol.stop, [.white, .systemRed]) }
+        // The hint teaches the key only while the key works.
+        if !state.paused && state.secureInput == nil { dictation.badge = NSMenuItemBadge(string: triggerHint(state.trigger)) }
+        menu.addItem(dictation)
+        let paste = item("Paste Last Text", symbol: Symbol.paste, #selector(ApplicationDelegate.repasteLastTranscript))
         setShortcut(state.pasteChord, on: paste)
         paste.isEnabled = state.canPaste
         menu.addItem(paste)
-        if state.showsHistory { menu.addItem(item("Show history", #selector(ApplicationDelegate.showHistory))) }
-        let pause = item(state.paused ? "Resume all shortcuts" : "Pause all shortcuts", #selector(ApplicationDelegate.togglePause))
+        if state.showsHistory { menu.addItem(item("History…", symbol: Symbol.history, #selector(ApplicationDelegate.showHistory))) }
+        menu.addItem(.separator())
+        let pause = item(state.paused ? "Resume Shortcuts" : "Pause Shortcuts", symbol: state.paused ? Symbol.resume : Symbol.pause,
+                         #selector(ApplicationDelegate.togglePause))
         setShortcut(state.pauseChord, on: pause)
         menu.addItem(pause)
         menu.addItem(.separator())
-        if state.hasPendingUpdate { menu.addItem(item("Install update…", #selector(ApplicationDelegate.checkForUpdates))) }
-        let login = item("Open at login", #selector(ApplicationDelegate.toggleOpenAtLogin))
-        login.state = state.opensAtLogin ? .on : .off
-        menu.addItem(login)
-        menu.addItem(NSMenuItem(title: "Settings…", action: #selector(ApplicationDelegate.showSettings), keyEquivalent: ","))
-        menu.addItem(NSMenuItem(title: "Quit Local Dictation", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        if state.hasPendingUpdate {
+            menu.addItem(item("Install Update…", symbol: Symbol.update, #selector(ApplicationDelegate.checkForUpdates)))
+        }
+        let settings = item("Settings…", symbol: Symbol.settings, #selector(ApplicationDelegate.showSettings))
+        settings.keyEquivalent = ","
+        menu.addItem(settings)
+        menu.addItem(.separator())
+        let quit = item("Quit Local Dictation", symbol: Symbol.quit, #selector(NSApplication.terminate(_:)))
+        quit.keyEquivalent = "q"
+        menu.addItem(quit)
         for item in menu.items where item.action != nil {
             item.target = item.action == #selector(NSApplication.terminate(_:)) ? NSApp : target
         }
     }
 
-    private static func item(_ title: String, _ action: Selector) -> NSMenuItem {
-        NSMenuItem(title: title, action: action, keyEquivalent: "")
+    /// The dictation key as the hint names it: “fn”, “Right ⌥”, or a chord such as “⌃F5”.
+    static func triggerHint(_ trigger: TriggerKey) -> String {
+        switch trigger {
+        case .function: "fn"
+        case .rightOption: "Right ⌥"
+        case .rightCommand: "Right ⌘"
+        case .key(let chord): chord.displayName
+        }
+    }
+
+    /// A disabled row naming the application that holds secure input, with how it clears.
+    private static func blockedItem(_ holder: SecureInputMonitor.Holder) -> NSMenuItem {
+        let title = "Shortcuts Blocked by " + (holder.knownApplicationName ?? "Secure Input")
+        let blocked = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        blocked.image = tinted(Symbol.blocked, [.systemOrange])
+        blocked.subtitle = "Resumes when secure input ends."
+        blocked.isEnabled = false
+        return blocked
+    }
+
+    private static func item(_ title: String, symbol: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        return item
+    }
+
+    /// A symbol drawn in `colors`, one per layer, rather than the menu's text color. A disabled row keeps the colors,
+    /// so the amber lock still reads as a warning.
+    private static func tinted(_ symbol: String, _ colors: [NSColor]) -> NSImage? {
+        NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: colors))
     }
 
     private static func setShortcut(_ chord: KeyChord?, on item: NSMenuItem) {

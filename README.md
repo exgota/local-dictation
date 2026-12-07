@@ -35,11 +35,12 @@ Setup then walks through four steps, one at a time:
 ![Setup downloading the speech model](docs/screenshots/setup-dark.png)
 
 After setup the app lives in the menu bar as a waveform. Click it to start dictation, paste your last dictation, open
-history, pause the shortcuts or open Settings. Paste last text has a shortcut too, Option-Shift-V (⌥⇧V) by default.
+history, pause the shortcuts or open Settings. Paste Last Text has a shortcut too, Option-Shift-V (⌥⇧V) by default.
+Open at login is in Settings, under General.
 
 ## Updates
 
-The app checks GitHub for new versions on its own. When one is ready, you see an update alert, or an Install update…
+The app checks GitHub for new versions on its own. When one is ready, you see an update alert, or an Install Update…
 item in the menu if the alert would have interrupted you. Nothing installs until you choose Install Update. Versions
 before 1.1 cannot check, so install the latest version by hand once.
 
@@ -53,7 +54,7 @@ before 1.1 cannot check, so install the latest version by hand once.
 - **The text is typed where you were working,** and your clipboard is put back the way it was.
 - **When it cannot type,** because focus moved or there is no text field, the moon folds into a copy icon and the text
   goes on the clipboard: press ⌘V. The icon rises away after 5 seconds, or sooner if you paste. Your text stays on the
-  clipboard until you copy something else. To get your last dictation back later, choose Paste last text from the menu.
+  clipboard until you copy something else. To get your last dictation back later, choose Paste Last Text from the menu.
   If the app could not confirm the text was typed, check before pasting, because it may already be there.
 - **Cleanup depends on the app.** Most apps get the words as recognized. Slack, Discord, Telegram, WhatsApp and Messages
   get light cleanup: "um" and similar fillers go, "comma" and "new line" become punctuation, sentences are capitalized,

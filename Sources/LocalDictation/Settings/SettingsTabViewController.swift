@@ -184,8 +184,24 @@ struct SettingsPaneRoot: View {
         guard size.width > 0, size.height > 1 else { return }
         animatesNextFit = false
         let frame = Self.fittedFrame(contentSize: size, in: window)
-        if frame != window.frame { window.setFrame(frame, display: true, animate: animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) }
+        guard frame != window.frame else { return }
+        guard animate && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            window.setFrame(frame, display: true)
+            return
+        }
+        // `setFrame(_:display:animate:)` spends 0.2 s per 150 pt of change and blocks the main thread until it ends, so a
+        // switch between a short and a tall pane took about half a second. A fixed, short ease-out runs in the
+        // window server and leaves the main thread free.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = Self.tabSwitchResizeDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            context.allowsImplicitAnimation = true
+            window.animator().setFrame(frame, display: true)
+        }
     }
+
+    /// The length of the resize that follows a tab switch.
+    static let tabSwitchResizeDuration: TimeInterval = 0.15
 
     /// The window frame that holds `contentSize` with the window's top-left corner where it is now.
     static func fittedFrame(contentSize: NSSize, in window: NSWindow) -> NSRect {

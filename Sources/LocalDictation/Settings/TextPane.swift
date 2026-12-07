@@ -9,22 +9,29 @@ struct AppExceptionEntry: Identifiable {
     let url: URL?
     let builtIn: Bool
 
-    @MainActor static func entries(for profiles: ProfileResolver, excludedApplications: Set<String> = []) -> [Self] {
+    @MainActor static func entries(for profiles: ProfileResolver, excludedApplications: Set<String> = [],
+                                   directory: ApplicationDirectory = .shared) -> [Self] {
+        let identifiers = listedIdentifiers(for: profiles, excludedApplications: excludedApplications)
+        return identifiers.compactMap { identifier -> Self? in
+            let application = directory.application(for: identifier)
+            let url = application.url
+            let hasOverride = profiles.overrides.keys.contains { $0.caseInsensitiveCompare(identifier) == .orderedSame }
+            guard url != nil || hasOverride || excludedApplications.contains(where: { $0.caseInsensitiveCompare(identifier) == .orderedSame }) else { return nil }
+            let name = application.name ?? applicationNames[identifier.lowercased()] ?? identifier
+            return Self(id: identifier, name: name, url: url,
+                        builtIn: ProfileResolver.builtInProfiles.keys.contains { $0.caseInsensitiveCompare(identifier) == .orderedSame })
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The built-in, overridden and excluded applications, one identifier per application ignoring case.
+    static func listedIdentifiers(for profiles: ProfileResolver, excludedApplications: Set<String> = []) -> [String] {
         var identifiers: [String: String] = [:]
         for identifier in ProfileResolver.builtInProfiles.keys { identifiers[identifier.lowercased()] = identifier }
         for identifier in profiles.overrides.keys { identifiers[identifier.lowercased()] = identifier }
         for identifier in excludedApplications where identifiers[identifier.lowercased()] == nil {
             identifiers[identifier.lowercased()] = identifier
         }
-        return identifiers.values.compactMap { identifier -> Self? in
-            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier)
-            let hasOverride = profiles.overrides.keys.contains { $0.caseInsensitiveCompare(identifier) == .orderedSame }
-            guard url != nil || hasOverride || excludedApplications.contains(where: { $0.caseInsensitiveCompare(identifier) == .orderedSame }) else { return nil }
-            let name = url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
-                ?? applicationNames[identifier.lowercased()] ?? identifier
-            return Self(id: identifier, name: name, url: url,
-                        builtIn: ProfileResolver.builtInProfiles.keys.contains { $0.caseInsensitiveCompare(identifier) == .orderedSame })
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return Array(identifiers.values)
     }
 
     private static let applicationNames = [
@@ -205,6 +212,8 @@ struct ApplicationList: View {
     }
 
     var body: some View {
+        // Read once per evaluation: hovering a row re-evaluates the body.
+        let entries = self.entries
         Section {
             if !entries.isEmpty {
                 SettingsBoundedRows(items: entries, rowHeight: SettingsListMetrics.rowHeight,
@@ -223,7 +232,7 @@ struct ApplicationList: View {
         let accessory = ApplicationRowAccessory.of(entry, exclusions: exclusions, profiles: settings.configuration.profiles)
         return HStack(spacing: 8) {
             HStack(spacing: 8) {
-                Image(nsImage: entry.url.map { NSWorkspace.shared.icon(forFile: $0.path) }
+                Image(nsImage: entry.url.map { ApplicationDirectory.shared.icon(for: $0) }
                       ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil)!)
                     .resizable().frame(width: SettingsListMetrics.iconSize, height: SettingsListMetrics.iconSize).accessibilityHidden(true)
                 Text(entry.name).lineLimit(1)
@@ -282,6 +291,7 @@ struct ApplicationList: View {
         panel.prompt = "Add"
         guard panel.runModal() == .OK, let url = panel.url, let identifier = Bundle(url: url)?.bundleIdentifier,
               !entries.contains(where: { $0.id.caseInsensitiveCompare(identifier) == .orderedSame }) else { return }
+        ApplicationDirectory.shared.register(url, for: identifier)
         if exclusions { settings.configuration.textRepair.excludedApplications.insert(identifier) }
         else { settings.configuration.profiles.overrides[identifier] = settings.configuration.profiles.profile(forBundleIdentifier: identifier) }
     }

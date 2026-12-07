@@ -5,7 +5,6 @@ import DictationCore
 import DictationEngine
 import MoonRendering
 import Sparkle
-import ServiceManagement
 import SwiftUI
 
 @MainActor final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, @MainActor SPUStandardUserDriverDelegate {
@@ -62,11 +61,19 @@ import SwiftUI
         .sink { [weak self] in self?.updateIcon() }
         .store(in: &subscriptions)
         updateIcon()
+        // The menu names the app that holds secure input, so it follows a change while it is open.
+        controller.secureInput.$holder.removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in if let self, menuIsOpen { menuNeedsUpdate(menu) } }
+            .store(in: &subscriptions)
         settings.$saveFailure.removeDuplicates().compactMap { $0 }.receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.presentSaveFailure() }
             .store(in: &subscriptions)
         let pipeline = controller.pipeline
         Task { await pipeline.refreshStoredHistory() }
+        // App rows in Settings need Launch Services lookups and decoded icons, about 200 ms the first time. Prepare them
+        // in the background so the Text and AI panes open without that wait.
+        ApplicationDirectory.shared.prepare(AppExceptionEntry.listedIdentifiers(
+            for: settings.configuration.profiles, excludedApplications: settings.configuration.textRepair.excludedApplications))
 
         commandServer = CommandServer { [weak self] command in self?.handle(command) ?? "" }
         do {
@@ -150,10 +157,10 @@ import SwiftUI
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         StatusMenu.populate(menu, state: StatusMenu.State(
-            recording: controller.phase == .recording, pasteChord: settings.configuration.repasteChord,
-            pauseChord: settings.configuration.pauseChord,
+            recording: controller.phase == .recording, trigger: settings.configuration.trigger,
+            pasteChord: settings.configuration.repasteChord, pauseChord: settings.configuration.pauseChord,
             canPaste: controller.lastTranscript != nil, showsHistory: settings.configuration.keepsHistory || controller.pipeline.hasStoredHistory,
-            paused: controller.isPaused, opensAtLogin: SMAppService.mainApp.status == .enabled,
+            paused: controller.isPaused, secureInput: controller.secureInput.holder,
             hasPendingUpdate: hasPendingUpdate), target: self)
     }
 
@@ -199,13 +206,6 @@ import SwiftUI
     }
 
     @objc func showHistory() { historyWindow.show() }
-
-    @objc func toggleOpenAtLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
-        } catch { dictationLog.error("Open at login could not be changed: \(error.localizedDescription)") }
-    }
 
     /// A change that could not be written stays in effect until the app quits. Try Again writes it again; a repeated
     /// failure shows the alert again.

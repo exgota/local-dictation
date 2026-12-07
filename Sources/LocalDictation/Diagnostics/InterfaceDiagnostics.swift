@@ -116,6 +116,7 @@ extension EnvironmentValues {
     static func showSavedKeys(_ providers: Set<CloudRepairProvider>, server: Bool = false, in settings: DictationSettings) {
         (settings.modelCatalogs.secrets as? DiagnosticRepairKeyStatus)?.saved.withLock { $0 = providers }
         settings.configuration.customServers = server ? [customURL] : []
+        settings.modelCatalogs.discardCredentialLocations()
         settings.modelCatalogs.refresh(settings)
     }
 
@@ -280,17 +281,20 @@ extension EnvironmentValues {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let states: [(String, StatusMenu.State)] = [
-            ("menu", .init(canPaste: true, showsHistory: true, opensAtLogin: true)),
+            ("menu", .init(canPaste: true, showsHistory: true)),
             ("menu_empty", .init()),
             ("menu_recording", .init(recording: true, canPaste: true)),
-            ("menu_update_available", .init(canPaste: true, showsHistory: true, opensAtLogin: true, hasPendingUpdate: true)),
+            ("menu_paused", .init(canPaste: true, showsHistory: true, paused: true)),
+            ("menu_secure_input", .init(canPaste: true, showsHistory: true,
+                                        secureInput: .init(processIdentifier: nil, applicationName: "1Password"))),
+            ("menu_update_available", .init(canPaste: true, showsHistory: true, hasPendingUpdate: true)),
         ]
         for (name, state) in states {
             let menu = NSMenu()
             StatusMenu.populate(menu, state: state, target: nil)
             try capture(MenuDiagnosticView(menu: menu), name: name, directory: directory)
         }
-        try "Production NSMenu model with AppKit text and separators, dark at 2x. Tracking and compositor vibrancy need a desktop check.\n"
+        try "Production NSMenu model with AppKit text, symbols, subtitles, badges and separators, dark at 2x. Tracking and compositor vibrancy need a desktop check.\n"
             .write(to: directory.appendingPathComponent("render.txt"), atomically: true, encoding: .utf8)
     }
 
@@ -427,16 +431,21 @@ final class DiagnosticRepairKeyStatus: RepairSecretStoring {
     override var isFlipped: Bool { true }
     init(menu: NSMenu) {
         self.sourceMenu = menu
-        let height = menu.items.reduce(CGFloat(12)) { $0 + ($1.isSeparatorItem ? 12 : 24) }
+        let height = menu.items.reduce(CGFloat(12)) { $0 + Self.height(of: $1) }
         super.init(frame: NSRect(x: 0, y: 0, width: 268, height: height))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    private static func height(of item: NSMenuItem) -> CGFloat {
+        item.isSeparatorItem ? 12 : (item.subtitle == nil ? 24 : 40)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
         var top: CGFloat = 6
         for item in sourceMenu.items {
-            let height: CGFloat = item.isSeparatorItem ? 12 : 24
+            let height = Self.height(of: item)
             let frame = NSRect(x: 8, y: top, width: 252, height: height)
             if item.isSeparatorItem {
                 let cell = NSMenuItemCell(textCell: "")
@@ -444,22 +453,34 @@ final class DiagnosticRepairKeyStatus: RepairSecretStoring {
                 cell.drawSeparatorItem(withFrame: frame, in: self)
             } else {
                 let color = item.isEnabled ? NSColor.labelColor : NSColor.disabledControlTextColor
+                // The symbol column, as AppKit draws a menu whose items have images and no state column.
+                var titleX: CGFloat = 20
+                if let image = item.image {
+                    let symbol = image.isTemplate ? image.withSymbolConfiguration(.init(paletteColors: [color])) ?? image : image
+                    let size = symbol.size
+                    symbol.draw(in: NSRect(x: 18 + (16 - size.width) / 2, y: top + (24 - size.height) / 2, width: size.width, height: size.height))
+                    titleX = 42
+                }
                 let title = NSMutableAttributedString(attributedString: item.attributedTitle ?? NSAttributedString(string: item.title))
                 title.addAttributes([.font: NSFont.menuFont(ofSize: 13), .foregroundColor: color], range: NSRange(location: 0, length: title.length))
-                title.draw(in: NSRect(x: 24, y: top + 4, width: 226, height: 19))
-                if item.state == .on {
-                    NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
-                        .withSymbolConfiguration(.init(paletteColors: [.labelColor]))?.draw(in: NSRect(x: 8, y: top + 6, width: 12, height: 12))
+                title.draw(in: NSRect(x: titleX, y: top + 4, width: 250 - titleX, height: 19))
+                if let subtitle = item.subtitle {
+                    NSAttributedString(string: subtitle, attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+                        .draw(in: NSRect(x: titleX, y: top + 21, width: 250 - titleX, height: 16))
                 }
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .right
                 if !item.keyEquivalent.isEmpty {
                     let modifiers = item.keyEquivalentModifierMask
                     let legend = (modifiers.contains(.control) ? "⌃" : "") + (modifiers.contains(.option) ? "⌥" : "")
                         + (modifiers.contains(.shift) ? "⇧" : "") + (modifiers.contains(.command) ? "⌘" : "")
                         + item.keyEquivalent.uppercased()
-                    let paragraph = NSMutableParagraphStyle()
-                    paragraph.alignment = .right
                     NSAttributedString(string: legend, attributes: [.font: NSFont.menuFont(ofSize: 13), .foregroundColor: color, .paragraphStyle: paragraph])
-                        .draw(in: NSRect(x: 206, y: top + 4, width: 42, height: 19))
+                        .draw(in: NSRect(x: 196, y: top + 4, width: 52, height: 19))
+                } else if let badge = item.badge?.stringValue {
+                    NSAttributedString(string: badge, attributes: [.font: NSFont.menuFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor,
+                                                                   .paragraphStyle: paragraph])
+                        .draw(in: NSRect(x: 176, y: top + 5, width: 72, height: 18))
                 }
             }
             top += height

@@ -24,7 +24,7 @@ import XCTest
             XCTAssertEqual(result.reason, .clipboardChanged, "\(reason)")
             XCTAssertNil(result.changeCount, "A newer clipboard must not get the copied cue")
             XCTAssertEqual(result.reason.announcement(pasteShortcut: nil),
-                           "Your clipboard is newer, so the dictation was not copied. Choose Paste last text from the menu.")
+                           "Your clipboard is newer, so the dictation was not copied. Choose Paste Last Text from the menu.")
             XCTAssertEqual(pasteboard.string(forType: .string), "newer clipboard marker")
             XCTAssertEqual(pasteboard.data(forType: .init("test.rich-text")), Data([1, 2, 3]))
             XCTAssertEqual(pasteboard.changeCount, newerChangeCount)

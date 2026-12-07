@@ -85,6 +85,7 @@ import Combine
         let usage = CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? NSNumber
         functionKeyConflict = (usage?.intValue ?? 0) != 0
         updateNotices(context)
+        OpenAtLoginController.shared.refresh()
         context.settings.modelCatalogs.refresh(context.settings)
         let pipeline = context.controller.pipeline
         Task { await pipeline.refreshStoredHistory() }

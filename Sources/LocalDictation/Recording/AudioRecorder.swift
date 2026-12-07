@@ -62,14 +62,19 @@ struct AudioInputDevice: Identifiable, Hashable {
 }
 
 /// The current input devices. The list refreshes whenever Core Audio reports that a device was added or removed.
+///
+/// Settings shares one catalog for the life of the app. Enumerating devices queries the Core Audio server on the main
+/// thread, about 75 ms when it is cold, and each catalog registers a listener that is never removed, so a catalog per
+/// General pane would enumerate again and leak a listener on every tab switch.
 @MainActor final class AudioInputDeviceCatalog: ObservableObject {
+    static let shared = AudioInputDeviceCatalog()
     @Published private(set) var devices = AudioInputDevice.all()
     private var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)
     private var listener: AudioObjectPropertyListenerBlock?
 
-    init() {
+    private init() {
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor in self?.devices = AudioInputDevice.all() }
         }

@@ -94,7 +94,7 @@ enum CloudModelCatalog {
         let baseURL: URL
     }
 
-    struct State {
+    struct State: Equatable {
         var status = Status.idle
         var location: RepairCredentialLocation?
         var problem: Problem?
@@ -118,6 +118,10 @@ enum CloudModelCatalog {
         let task: Task<Void, Never>
     }
     private var loads: [RepairEndpoint: Load] = [:]
+    /// Where each account's key is saved, as last read. Reading it queries Keychain and the key file on the main thread,
+    /// so a Settings window that becomes key or a tab that appears reuses the answer. Saving or removing a key through
+    /// `credentialChanged` reads it again; an unreadable key is never remembered.
+    private var credentialLocations: [RepairCredentialAccount: RepairCredentialLocation?] = [:]
 
     static var cacheURL: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -163,7 +167,7 @@ enum CloudModelCatalog {
     }
 
     func reset(_ purpose: TextModelPurpose) {
-        routes[purpose] = nil
+        if routes[purpose] != nil { routes[purpose] = nil }
     }
 
     func clearFailures(_ purpose: TextModelPurpose) {
@@ -219,15 +223,15 @@ enum CloudModelCatalog {
     func load(_ endpoint: RepairEndpoint, in settings: DictationSettings, force: Bool = false) {
         guard !settings.configuration.modelProcessingRestricted else { return }
         var state = providers[endpoint] ?? State()
-        do { state.location = try secrets.location(for: endpoint.account) }
-        catch { cancel(endpoint); providers[endpoint] = State(status: .unreadableKey); return }
+        do { state.location = try credentialLocation(for: endpoint.account) }
+        catch { cancel(endpoint); setState(State(status: .unreadableKey), for: endpoint); return }
         guard endpoint.provider == .custom || state.location != nil
-        else { cancel(endpoint); providers[endpoint] = State(status: .needsKey); return }
+        else { cancel(endpoint); setState(State(status: .needsKey), for: endpoint); return }
         if !force {
             if loads[endpoint] != nil { return }
             if let saved = cachedCatalog(for: endpoint), Date().timeIntervalSince(saved.loadedAt) < 86_400 {
                 if [.idle, .needsKey, .unreadableKey].contains(state.status) { state.status = .loaded }
-                providers[endpoint] = state
+                setState(state, for: endpoint)
                 return
             }
         }
@@ -276,9 +280,27 @@ enum CloudModelCatalog {
         loads.removeValue(forKey: endpoint)?.task.cancel()
     }
 
+    /// Publishes a provider's state only when it changed, so a repeated refresh does not redraw Settings.
+    private func setState(_ state: State, for endpoint: RepairEndpoint) {
+        if providers[endpoint] != state { providers[endpoint] = state }
+    }
+
+    private func credentialLocation(for account: RepairCredentialAccount) throws -> RepairCredentialLocation? {
+        if let known = credentialLocations[account] { return known }
+        let location = try secrets.location(for: account)
+        credentialLocations[account] = .some(location)
+        return location
+    }
+
+    /// Forgets every remembered key location, so the next load reads Keychain and the key files again.
+    func discardCredentialLocations() {
+        credentialLocations.removeAll()
+    }
+
     /// Both features share one credential for the provider account. Discard stale state for every endpoint on it, then
     /// read the key again and, unless it was removed, load the catalogs again.
     func credentialChanged(for account: RepairCredentialAccount, in settings: DictationSettings, removed: Bool = false) {
+        credentialLocations[account] = nil
         if removed {
             cache = cache.filter { $0.key != account.rawValue && !$0.key.hasPrefix(account.rawValue + "\n") }
             persist()

@@ -10,7 +10,8 @@ struct GeneralPane: View {
     let download: () -> Void
     let cancelDownload: () -> Void
     let checkForUpdates: () -> Void
-    @StateObject private var devices = AudioInputDeviceCatalog()
+    @ObservedObject private var devices = AudioInputDeviceCatalog.shared
+    @ObservedObject private var openAtLogin = OpenAtLoginController.shared
     @State private var capturesKey = false
     @Environment(\.openURL) private var openURL
 
@@ -32,6 +33,7 @@ struct GeneralPane: View {
                 if let version = settings.pendingUpdateVersion {
                     SettingsUpdateRow(version: version, install: checkForUpdates).settingsAnchor(.update)
                 }
+                Toggle("Open at login", isOn: Binding(get: { openAtLogin.isEnabled }, set: { openAtLogin.setEnabled($0) }))
             }
             Section {
                 Picker("Dictation key", selection: Binding(get: { triggerChoices.firstIndex(of: settings.configuration.trigger) ?? 0 }, set: {
@@ -43,10 +45,9 @@ struct GeneralPane: View {
                     Text("Other key…").tag(-1)
                 }
                 if !dictationKeyProblems.isEmpty { SettingsProblemFootnoteGroup(problems: dictationKeyProblems) }
-                Toggle(isOn: $settings.configuration.acceptsAdditionalTrigger) {
-                    Text("F18 also starts dictation")
-                    Text("For a mouse button mapped to F18.")
-                }
+                // One line keeps General inside a small screen with Open at login added; the help tag says why F18.
+                Toggle("F18 also starts dictation", isOn: $settings.configuration.acceptsAdditionalTrigger)
+                    .help("For a mouse button mapped to F18 in the mouse’s own software.")
                 Picker("Recording mode", selection: $settings.configuration.triggerMode) {
                     ForEach(Self.recordingModes, id: \.mode) { Text($0.title).tag($0.mode) }
                 }

@@ -113,21 +113,21 @@ final class InterfacePersistenceTests: XCTestCase {
         XCTAssertEqual(try VocabularyCorrections.load(from: file), external)
     }
 
-    @MainActor func testMenuReflectsHistoryPauseRecordingAndLoginState() {
+    @MainActor func testMenuReflectsHistoryPauseAndRecordingState() {
         let menu = NSMenu()
-        StatusMenu.populate(menu, state: .init(recording: true, canPaste: true, showsHistory: true, paused: true, opensAtLogin: true), target: nil)
-        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "separator" : String($0.title.split(separator: "\t", omittingEmptySubsequences: false)[0]) }, [
-            "Stop dictation", "Paste last text", "Show history", "Resume all shortcuts", "separator", "Open at login", "Settings…", "Quit Local Dictation",
+        StatusMenu.populate(menu, state: .init(recording: true, canPaste: true, showsHistory: true, paused: true), target: nil)
+        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "separator" : $0.title }, [
+            "Stop Dictation", "Paste Last Text", "History…", "separator", "Resume Shortcuts", "separator", "Settings…", "separator",
+            "Quit Local Dictation",
         ])
-        XCTAssertEqual(menu.items[5].state, .on)
         XCTAssertEqual(menu.items[6].keyEquivalent, ",")
-        XCTAssertEqual(menu.items[7].keyEquivalent, "q")
+        XCTAssertEqual(menu.items[8].keyEquivalent, "q")
         XCTAssertEqual(menu.items[0].keyEquivalent, "")
         XCTAssertNil(menu.items[0].attributedTitle)
         XCTAssertEqual(menu.items[1].keyEquivalent, "v")
         XCTAssertEqual(menu.items[1].keyEquivalentModifierMask, [.option, .shift])
         StatusMenu.populate(menu, state: .init(), target: nil)
-        XCTAssertFalse(menu.items.contains { $0.title == "Show history" })
-        XCTAssertFalse(menu.items.first {  $0.title.hasPrefix("Paste last text") }!.isEnabled)
+        XCTAssertFalse(menu.items.contains { $0.title == "History…" })
+        XCTAssertFalse(menu.items.first { $0.title == "Paste Last Text" }!.isEnabled)
     }
 }

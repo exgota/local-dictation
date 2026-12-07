@@ -124,7 +124,7 @@ reason, preserves newer clipboard contents, and prevents the worker from later s
 waits for the preceding delivery's terminal outcome, not its worker task or history write. Successful insertion into
 setup's field is logged through the same boundary. Setup never receives a dictation captured for another application.
 
-Paste last text works during other recording or transcription work. The last usable transcript stays in memory until
+Paste Last Text works during other recording or transcription work. The last usable transcript stays in memory until
 a newer usable result replaces it or the app exits; short, empty, suppressed and cancelled recordings do not erase it.
 Missing text or a missing target is logged. Without a focused application, the command copies the text for recovery.
 
@@ -195,8 +195,8 @@ and downloaded with it.
   logs the event.
 - Secure Event Input is a macOS mode that an app enables to keep key events from other processes. While another app
   holds it, event taps receive no key events, so the hotkeys cannot work. The app polls for it every second, including
-  while the menu is open, and adds a lock badge to the waveform menu-bar icon. The menu says “Shortcuts blocked” and
-  names the application using secure input. Attribution first checks `kCGSSessionSecureInputPID` in
+  while the menu is open, and adds a lock badge to the waveform menu-bar icon. The menu opens with a disabled row,
+  “Shortcuts Blocked by <App>”, that names the application using secure input. Attribution first checks `kCGSSessionSecureInputPID` in
   `CGSessionCopyCurrentDictionary()`, then the current user's on-console entry in `IOConsoleUsers` at the I/O Registry
   root. The IOService plane entry does not expose these sessions on the release-check Mac. The PID key is not a
   guaranteed public API: when macOS omits it or the process name is unavailable, the app keeps “Another app” rather
@@ -235,7 +235,7 @@ full every 20 ms.
 Stopping capture records the pasteboard change count before stopping the recorder. Every automatic clipboard write,
 including no-field and focus-moved misses, Accessibility fallback, model or microphone recovery, delivery timeout and
 paste insertion, uses that boundary. A newer copy is preserved and Park uses the newer-clipboard reason and VoiceOver
-announcement, with no copy glyph. The transcript remains available through Paste last text. Explicit Paste last text
+announcement, with no copy glyph. The transcript remains available through Paste Last Text. Explicit Paste Last Text
 starts a new boundary at that command, so it can recover text without overwriting a copy made while recovery is pending.
 Paste rechecks the count after snapshotting promised data, immediately before writing. Restoration and conversion from
 on-demand to plain text require the transaction's own change count to remain current.
@@ -495,7 +495,9 @@ models; its menu groups every model after the recommended one by vendor under Mo
 models directly, the recommended model and the current choice among them, and put the rest under More Models; a
 provider with four models or fewer lists them all. Catalogs belong to provider endpoints, not tasks, so both
 task menus list the same models. Opening Settings reads which presets have saved keys and loads the catalog of each
-listed provider; a provider without a key is never contacted. Each endpoint caches the last successful catalog for 24
+listed provider; a provider without a key is never contacted. Where each key is saved is read from Keychain and the key
+file once and kept in memory until a key is saved or removed in Settings, so a window that becomes key, an app
+activation or a return to the AI tab reads nothing again. Each endpoint caches the last successful catalog for 24
 hours under `~/Library/Caches/<bundle identifier>/CloudModelCatalogs.json`. A failed refresh retains the cached recommendation.
 An explicit model ID survives catalog failure or removal from the list. Custom accepts a server without a key and a
 manually entered model ID when the server has no catalog. Presets require a key. HTTPS works for internet services.
@@ -554,11 +556,15 @@ restored. Each pane is a native grouped form: full-width rounded sections, each 
 subtitle on the leading edge, and its switch, menu, shortcut field or button on the trailing edge. The window fits the
 selected pane, up to 760 pt of content, and keeps its top-left corner in place. The form shows no scroll bar: lists
 that grow with the person's data scroll inside their own sections instead, so every pane fits. A tab switch
-animates the resize unless Reduce Motion is on; a change within a pane resizes at once. The tab icons share the moon’s
+animates the resize in a fixed 0.15 s ease-out through Core Animation unless Reduce Motion is on; a change within a pane
+resizes at once. AppKit's own animated `setFrame` takes 0.2 s per 150 pt of change and holds the main thread until it
+ends. App rows read their location, name and icon from Launch Services once, prepared in the background at launch, and
+General shares one microphone list for the life of the app. The tab icons share the moon’s
 1-bit ordered dither. The four panes are:
 
-- **General** shows the Parakeet Ultra download state, an Update row while a new version waits, the dictation key,
-  F18 also starts dictation, recording mode (Toggle, Push to talk, or Push to talk, double-press to lock), Paste last
+- **General** shows the Parakeet Ultra download state, an Update row while a new version waits, Open at login (through
+  `SMAppService.mainApp`, its status read off the main thread), the dictation key, F18 also starts dictation (its help
+  tag explains the mouse button), recording mode (Toggle, Push to talk, or Push to talk, double-press to lock), Paste last
   dictation, Edit selection, Pause all shortcuts, Stop and send with ⌘↩, microphone, sounds, silence stop and recording
   limit. An empty shortcut field reads Click to Record, and the fn key is written in lowercase after any modifier
   symbols, as in “⌃ fn”. Shortcut capture temporarily passes keys through the global event tap to the recorder. A recorder refuses,
@@ -604,7 +610,7 @@ availability, Accessibility, the fn key conflict, the cloud configuration, disab
 transcript write. An available update is news, not a problem: it is an Update row in General with Install Update…, and
 it does not mark a tab. Choosing a marked tab highlights the first affected control and focuses it when it is a text
 field. Network timeouts and rate limits do not mark tabs. A cloud model or key problem clears only when the repair
-settings change or a request succeeds. The status menu retains Open at login.
+settings change or a request succeeds. Open at login is in General, not in the status menu.
 
 VoiceOver reads each footnote’s sentence, then its link as a button. Two footnotes can both link “System Settings”, so
 each button is labeled with its subject, such as “Open System Settings, Accessibility access”, and carries the help tag
@@ -794,13 +800,13 @@ Park is requested. Hidden preparation cannot consume its duration. At 60 fps, en
 The scratchy dots before a normal miss are the shared stop-particle animation, not a Park dither phase or a
 transcribing shimmer: this HUD path leaves `uRate` at zero. Those pre-miss frames remain unchanged.
 
-A Command-V of the current dictation or successful Paste last text releases Park; timeout or Escape uses the same
+A Command-V of the current dictation or successful Paste Last Text releases Park; timeout or Escape uses the same
 release. The fold stops where it is, and the shape on screen, normally the copy icon, rises away in the existing
 450 ms successful-dictation smoke and coin fade. It does not turn back into the moon first. Passive AppKit global and local key-down monitors observe Command-V delivered
 to other applications and this app while Park is displayed. This includes physical and synthetic events, including
 session/targeted events that bypass the HID hotkey tap. Event-source markers and timestamps do not gate release;
 the observer uses the presentation's monotonic clock. Repeated Command-V also releases. Key-up, other modifier combinations and a changed
-clipboard do not release it. Paste last text from the menu and the configured re-paste shortcut share the same
+clipboard do not release it. Paste Last Text from the menu and the configured re-paste shortcut share the same
 successful-insertion release path. No observer swallows a paste or reads its text.
 An early release sends the partly folded shape up without jumping. Without a paste, Park leaves by itself after its
 visible duration: 5 s normally, 2.72 s for a newer clipboard and 1.57 s for secure fields, counted from its first
@@ -824,13 +830,22 @@ The startup timing flag `--measure-moon-startup` is available only under `DEBUG`
 
 ### Menu and icon
 
-The menu is an `NSMenu`. It starts with Start dictation (Stop dictation while recording), followed by Paste last
-text, Show history when history is enabled or still holds dictations, and Pause all shortcuts or Resume all shortcuts. After a separator:
-Install update… only while a scheduled update awaits attention, Open at login with its checkmark, Settings, and
-Quit Local Dictation. Install update… calls Sparkle's `checkForUpdates` to bring the standard alert into focus.
-Start dictation has no shortcut legend. Paste last text and Pause all shortcuts use native key equivalents for
-configured chords that macOS can draw; unsupported chords have no legend. Settings and Quit retain `⌘,` and `⌘Q`.
-Paste stays visible but disabled when no usable transcript is available. The menu has no state line or moon.
+The menu is an `NSMenu` in Title Case, in four groups divided by separators, and every row carries an SF Symbol, so no
+row reserves a checkmark column. The first group is Start Dictation (`mic`; Stop Dictation with a red
+`stop.circle.fill` while recording), Paste Last Text (`doc.on.clipboard`), and History… (`clock`) when history is
+enabled or still holds dictations. The second is Pause Shortcuts (`pause.circle`) or Resume Shortcuts (`play.circle`).
+The third is Install Update… (`arrow.down.circle`) only while a scheduled update awaits attention, then Settings…
+(`gearshape`). Quit Local Dictation (`power`) stands alone at the bottom. Install Update… calls Sparkle's
+`checkForUpdates` to bring the standard alert into focus.
+Start Dictation carries the dictation key as a quiet badge, such as “fn” or “Right ⌥”, because a lone modifier cannot be
+a key equivalent and a real one would also fire from the open menu. The badge is hidden while shortcuts are paused or
+blocked, when the key does nothing. Start Dictation itself stays enabled then: pausing and secure input stop only the
+keys, and the menu command starts recording either way. Paste Last Text and Pause Shortcuts use native key equivalents
+for configured chords that macOS can draw; unsupported chords have no legend. Settings… and Quit retain `⌘,` and `⌘Q`.
+Paste stays visible but disabled when no usable transcript is available. While another app uses secure input, the menu
+opens with a disabled row, an amber `lock.fill` and “Shortcuts Blocked by <App>” (“Shortcuts Blocked by Secure Input”
+for an unknown holder or `loginwindow`), with the subtitle “Resumes when secure input ends.” and a separator below it.
+The menu rebuilds if secure input changes while it is open. Open at login is in General.
 
 While another application uses secure input, the waveform has a small lower-right lock badge, separated by a clear
 cutout. Both icons are template images that follow the menu-bar appearance. Releasing secure input restores the
@@ -914,7 +929,7 @@ false in `Packaging/Info.plist`, so the alert contains its message and buttons w
 Update requests contain no dictated audio or text.
 
 Sparkle shows a scheduled alert itself only when it would be in immediate focus, such as just after launch.
-Otherwise the app adds Install update… above Open at login in the menu's second command group and posts one quiet
+Otherwise the app adds Install Update… above Settings… in the menu's third group and posts one quiet
 notification if notification authorization already exists. The title is “Local Dictation update available” and the
 body is “Version <display version> is ready to install.” No notification permission is requested for an update.
 Selecting either reminder calls `checkForUpdates` to bring the standard alert into focus. Both reminders, including
