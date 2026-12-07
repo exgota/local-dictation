@@ -237,6 +237,56 @@ final class TextRepairSettingsTests: XCTestCase {
         XCTAssertEqual(window.toolbar?.items.map(\.label), SettingsPane.allCases.map(\.title))
     }
 
+    @MainActor func testLongListsScrollInsideTheirSectionsAndTheWindowNeverOverflows() throws {
+        let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
+        let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
+        for index in 0..<12 { settings.configuration.profiles.overrides["com.example.rule\(index)"] = .chat }
+        settings.configuration.textRepair.excludedApplications = Set((0..<8).map { "com.example.excluded\($0)" })
+        // Six providers: two built-in providers in use and four custom servers.
+        settings.configuration.setRoute(.model(CloudRepairProvider.anthropic.endpoint()!, ""), for: .repair)
+        settings.configuration.setRoute(.model(CloudRepairProvider.openai.endpoint()!, ""), for: .selectionEdit)
+        for port in [8080, 8081, 8082, 8083] { settings.configuration.addCustomServer("http://localhost:\(port)/v1") }
+        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .text)
+        let window = SettingsWindowController.makeWindow(tabs)
+        defer { window.close() }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func settle() {
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            tabs.fitWindow()
+            window.layoutIfNeeded()
+        }
+        for pane in SettingsPane.allCases {
+            tabs.select(pane)
+            settle()
+            let content = window.contentRect(forFrameRect: window.frame).size
+            XCTAssertLessThan(content.height, SettingsPaneRoot.maximumHeight, "\(pane) fits below the maximum height")
+            let scrollViews = descendants(tabs.view).compactMap { $0 as? NSScrollView }
+            // The first scroll view in the tree is the form's own.
+            let form = try XCTUnwrap(scrollViews.first, "\(pane)")
+            let document = try XCTUnwrap(form.documentView, "\(pane)")
+            XCTAssertLessThanOrEqual(document.frame.height, form.contentView.bounds.height + 1, "\(pane) never scrolls as a whole")
+            XCTAssertTrue(form.verticalScroller == nil || form.verticalScroller!.isHidden || !form.hasVerticalScroller,
+                          "\(pane) shows no scroll bar")
+            if pane == .text || pane == .ai {
+                let lists = scrollViews.dropFirst().filter { !$0.isHiddenOrHasHiddenAncestor }
+                XCTAssertEqual(lists.count, pane == .text ? 1 : 2, "\(pane) scrolls each long list inside its section")
+                for list in lists { XCTAssertTrue(list.verticalScroller == nil || list.verticalScroller!.isHidden || !list.hasVerticalScroller) }
+            }
+        }
+    }
+
+    func testBoundedListsFitShortListsAndShowHalfARowPastTheLimit() {
+        let row: CGFloat = 40, separator = SettingsListMetrics.separatorHeight
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 0, rowHeight: row), 0)
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 1, rowHeight: row), row)
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 4, rowHeight: row), 4 * row + 3 * separator, "Four rows show whole")
+        let capped = 4 * row + 4 * separator + row / 2
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 5, rowHeight: row), capped)
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 12, rowHeight: row), capped, "A longer list keeps its height")
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 4, rowHeight: row, visibleRowLimit: 3), 3 * row + 3 * separator + row / 2)
+    }
+
     @MainActor func testFittedHeightClampsToTheMaximum() {
         XCTAssertEqual(SettingsPaneRoot.fittedHeight(0), 1)
         XCTAssertEqual(SettingsPaneRoot.fittedHeight(240.2), 241)

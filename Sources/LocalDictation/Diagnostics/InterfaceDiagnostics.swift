@@ -22,7 +22,7 @@ extension EnvironmentValues {
         try FileManager.default.createDirectory(at: fixtureDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: fixtureDirectory) }
         try renderSettings(directory: directory, fixtureDirectory: fixtureDirectory, captureWindow: settingsOnly)
-        if settingsOnly || ProcessInfo.processInfo.environment["LOCAL_DICTATION_RENDER_SET"] == "edit-selection" { return }
+        if settingsOnly || ["edit-selection", "long-lists"].contains(ProcessInfo.processInfo.environment["LOCAL_DICTATION_RENDER_SET"]) { return }
         let settings = DictationSettings(fileURL: fixtureDirectory.appendingPathComponent("settings.json"))
         settings.configuration.profiles.defaultProfile = .chat
         settings.configuration.vocabularyCorrectionsEnabled = true
@@ -74,6 +74,17 @@ extension EnvironmentValues {
     ]
     private static let customURL = "http://localhost:11434/v1"
 
+    /// A long list of rules from system applications, for checking that long lists scroll inside their sections.
+    static let manyApplicationRules: [AppExceptionEntry] = [
+        ("com.apple.iCal", "Calendar", "/System/Applications/Calendar.app"), ("com.apple.mail", "Mail", "/System/Applications/Mail.app"),
+        ("com.apple.Maps", "Maps", "/System/Applications/Maps.app"), ("com.apple.MobileSMS", "Messages", "/System/Applications/Messages.app"),
+        ("com.apple.Music", "Music", "/System/Applications/Music.app"), ("com.apple.Notes", "Notes", "/System/Applications/Notes.app"),
+        ("com.apple.Passwords", "Passwords", "/System/Applications/Passwords.app"),
+        ("com.apple.reminders", "Reminders", "/System/Applications/Reminders.app"), ("com.apple.Safari", "Safari", "/Applications/Safari.app"),
+        ("com.apple.Terminal", "Terminal", "/System/Applications/Utilities/Terminal.app"),
+        ("com.apple.TextEdit", "TextEdit", "/System/Applications/TextEdit.app"), ("com.apple.dt.Xcode", "Xcode", "/Applications/Xcode.app"),
+    ].map { AppExceptionEntry(id: $0.0, name: $0.1, url: URL(fileURLWithPath: $0.2), builtIn: false) }
+
     /// Settings backed by files in `fixtureDirectory`, with cached model catalogs and a key store that never opens
     /// Keychain. No provider has a key until `showSavedKeys` names some. Nothing is read from or written to the user's
     /// own settings.
@@ -118,11 +129,12 @@ extension EnvironmentValues {
         for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
             func pane(_ name: String, _ pane: SettingsPane, notices: SettingsNotices = .init(),
                       availability: AppleIntelligenceAvailability = .available, hasStoredHistory: Bool = false,
-                      sheet: NSAlert? = nil, change: ((SettingsPresentation) -> Void)? = nil) throws {
+                      rules: [AppExceptionEntry] = applicationRules, sheet: NSAlert? = nil,
+                      change: ((SettingsPresentation) -> Void)? = nil) throws {
                 NSApp.appearance = NSAppearance(named: appearance)
                 let presentation = SettingsPresentation(settings: settings, notices: notices, availability: availability)
                 presentation.hasStoredHistory = hasStoredHistory
-                presentation.diagnosticApplicationRules = applicationRules
+                presentation.diagnosticApplicationRules = rules
                 let window = SettingsWindowController.makeWindow(SettingsTabViewController(presentation: presentation, initialPane: pane))
                 window.appearance = NSAppearance(named: appearance)
                 if captureWindow {
@@ -193,6 +205,21 @@ extension EnvironmentValues {
                 settings.configuration.textRepair.mode = .appleIntelligence
                 settings.configuration.selectionEdit.mode = .followRepair
             }
+            /// Ten app rules; then eight excluded apps and six providers, with the AI pane scrolled to neither end.
+            func longListPanes() throws {
+                try pane("text_ten_rules", .text, rules: Array(manyApplicationRules.prefix(10)))
+                try pane("text_four_rules", .text, rules: Array(manyApplicationRules.prefix(4)))
+                let excluded = settings.configuration.textRepair.excludedApplications
+                settings.configuration.textRepair.excludedApplications = Set(manyApplicationRules.prefix(8).map(\.id))
+                showSavedKeys([.anthropic, .openai, .openrouter], in: settings)
+                settings.configuration.customServers = [customURL, "http://localhost:8080/v1", "https://models.example.com/v1"]
+                settings.configuration.setRoute(.model(CloudRepairProvider.anthropic.endpoint()!, ""), for: .repair)
+                try pane("ai_long_lists", .ai, rules: manyApplicationRules)
+                settings.configuration.textRepair.excludedApplications = excluded
+                showSavedKeys([], in: settings)
+                settings.configuration.textRepair.mode = .appleIntelligence
+                settings.configuration.selectionEdit.mode = .followRepair
+            }
             /// Each fixture state in turn, then the clean state again.
             func attentionPanes(_ fixtures: [SettingsAttentionFixture]) throws {
                 for fixture in fixtures {
@@ -209,6 +236,11 @@ extension EnvironmentValues {
                 settings.configuration.editModifierChord = ModifierChord([.function, .control])
                 try pane("general", .general)
                 try aiPanes()
+                continue
+            }
+            // LOCAL_DICTATION_RENDER_SET=long-lists renders every list long enough to scroll inside its section.
+            if renderSet == "long-lists" {
+                try longListPanes()
                 continue
             }
             if renderSet == "attention" {

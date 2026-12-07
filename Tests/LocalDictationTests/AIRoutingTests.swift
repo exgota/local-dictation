@@ -198,10 +198,25 @@ final class AIRoutingTests: XCTestCase {
         let gpt = (0..<20).map { CloudModel(id: "gpt-\($0)", title: "GPT \($0)") } + [.init(id: "gpt-6-luna", title: "GPT-6 Luna")]
         let long = AIModelMenu.make(for: openAI, catalog: gpt, selected: "gpt-15")
         XCTAssertEqual(long.recommended?.id, "gpt-6-luna")
-        XCTAssertEqual(long.inline.map(\.id), ["gpt-15", "gpt-0", "gpt-1", "gpt-2"], "The current choice stays in view")
+        XCTAssertEqual(long.inline.map(\.id), ["gpt-15", "gpt-0"], "The current choice stays in view within the top three")
         XCTAssertEqual(long.more.count, 1)
-        XCTAssertEqual(long.more[0].models.count, 21 - 1 - 4)
+        XCTAssertEqual(long.more[0].models.count, 21 - 3)
         XCTAssertFalse(long.more[0].models.contains { $0.id == "gpt-15" || $0.id == "gpt-6-luna" })
+        let unselected = AIModelMenu.make(for: openAI, catalog: gpt, selected: nil)
+        XCTAssertEqual(unselected.inline.map(\.id), ["gpt-0", "gpt-1"], "Three models in all at the top level")
+        XCTAssertEqual(unselected.more.first?.models.count, 21 - 3)
+        let recommendedSelected = AIModelMenu.make(for: openAI, catalog: gpt, selected: "gpt-6-luna")
+        XCTAssertEqual(recommendedSelected.inline.map(\.id), ["gpt-0", "gpt-1"])
+
+        // Four models show whole; a fifth puts all but the top three under More Models.
+        let four = claude + [CloudModel(id: "claude-fable-5-2", title: "Claude Fable 5.2")]
+        XCTAssertEqual(AIModelMenu.make(for: anthropic, catalog: four, selected: nil).inline.count, 3)
+        XCTAssertEqual(AIModelMenu.make(for: anthropic, catalog: four, selected: nil).more, [])
+        let five = four + [CloudModel(id: "claude-fable-5-1", title: "Claude Fable 5.1")]
+        let fiveMenu = AIModelMenu.make(for: anthropic, catalog: five, selected: "claude-fable-5-1")
+        XCTAssertEqual(fiveMenu.recommended?.id, "claude-haiku-5-5")
+        XCTAssertEqual(fiveMenu.inline.map(\.id), ["claude-fable-5-1", "claude-sonnet-5-5"], "An older current model stays checked in view")
+        XCTAssertEqual(fiveMenu.more.first?.models.map(\.id), ["claude-opus-5-5", "claude-fable-5-2"])
 
         let router = [CloudModel(id: "openai/gpt-6-luna", title: "GPT-6 Luna", vendor: "OpenAI"),
                       .init(id: "z/b", title: "B", vendor: "Zeta"), .init(id: "a/c", title: "C", vendor: "alpha"),

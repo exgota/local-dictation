@@ -63,11 +63,11 @@ struct SettingsActions {
 }
 
 /// The selected pane alone, as a native grouped form: full-width rounded sections, labels on the leading edge and
-/// controls on the trailing edge. The root takes the height of the selected pane's content, up to `maximumHeight`, past
-/// which the form scrolls, so each tab sizes the window to itself.
+/// controls on the trailing edge. The root takes the height of the selected pane's content, up to `maximumHeight`, so each
+/// tab sizes the window to itself. Long lists scroll inside their sections, which keeps every pane below the maximum.
 struct SettingsPaneRoot: View {
     static let width: CGFloat = 520
-    static let maximumHeight: CGFloat = 720
+    static let maximumHeight: CGFloat = 760
     @ObservedObject var presentation: SettingsPresentation
     /// The selected form's content height, measured by its scroll view. A tab switch builds a new form, which reports
     /// its own height.
@@ -78,6 +78,8 @@ struct SettingsPaneRoot: View {
             .formStyle(.grouped)
             .toggleStyle(.switch)
             .scrollBounceBehavior(.basedOnSize)
+            // Long lists scroll inside their sections, so the form fits the window and never shows a scroll bar.
+            .scrollIndicators(.never)
             .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom }) {
                 contentHeight = $1
             }

@@ -181,7 +181,8 @@ extension ProfileResolver {
     }
 }
 
-/// App rules, or the apps no model may read, as one grouped section: a row per app, then an add row. A rule the person
+/// App rules, or the apps no model may read, as one grouped section: a row per app, then an add row. Past four app rules,
+/// or three excluded apps, the rows scroll inside the section and the add row stays in view below them. A rule the person
 /// added shows a remove button while the pointer is over it; a built-in rule changed from its default shows a reset
 /// button instead.
 struct ApplicationList: View {
@@ -205,7 +206,11 @@ struct ApplicationList: View {
 
     var body: some View {
         Section {
-            ForEach(entries) { row($0) }
+            if !entries.isEmpty {
+                SettingsBoundedRows(items: entries, rowHeight: SettingsListMetrics.rowHeight,
+                                    visibleRowLimit: exclusions ? SettingsListMetrics.compactVisibleRowLimit : SettingsListMetrics.visibleRowLimit,
+                                    row: row)
+            }
             SettingsListAddRow(title: exclusions ? "Exclude App…" : "Add App…", action: add)
         } header: {
             Text(exclusions ? "Never send text from" : "App rules")
@@ -228,12 +233,7 @@ struct ApplicationList: View {
             // the menu, so the menus end on the same trailing edge as the controls in the sections above.
             if !exclusions { accessoryButton(accessory, entry: entry).frame(width: SettingsListMetrics.accessoryWidth) }
             if !exclusions {
-                Picker("Text style for " + entry.name, selection: styleBinding(entry.id)) {
-                    Text("Unformatted").tag(ApplicationTextStyle.unformatted)
-                    Text("Formatted").tag(ApplicationTextStyle.formatted)
-                    Divider()
-                    Text("Do not insert").tag(ApplicationTextStyle.doNotInsert)
-                }.labelsHidden().fixedSize()
+                ApplicationStylePopUpButton(title: "Text style for " + entry.name, selection: styleBinding(entry.id)).fixedSize()
             }
             if exclusions { accessoryButton(accessory, entry: entry).frame(width: SettingsListMetrics.accessoryWidth) }
         }
@@ -296,11 +296,123 @@ struct ApplicationList: View {
     }
 }
 
+/// An app rule's text style menu. An AppKit pop-up button draws the form's own menu style in every row, also in rows
+/// that scroll inside their section, where a SwiftUI picker would draw a bordered button.
+struct ApplicationStylePopUpButton: NSViewRepresentable {
+    let title: String
+    @Binding var selection: ApplicationTextStyle
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        for (style, name) in [(ApplicationTextStyle.unformatted, "Unformatted"), (.formatted, "Formatted"), (.doNotInsert, "Do not insert")] {
+            if style == .doNotInsert { button.menu?.addItem(.separator()) }
+            let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
+            item.tag = style.rawValue
+            button.menu?.addItem(item)
+        }
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.choose(_:))
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.selection = $selection
+        button.setAccessibilityLabel(title)
+        if button.selectedTag() != selection.rawValue { button.selectItem(withTag: selection.rawValue) }
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var selection: Binding<ApplicationTextStyle>
+        init(selection: Binding<ApplicationTextStyle>) { self.selection = selection }
+
+        @objc func choose(_ sender: NSPopUpButton) {
+            if let style = ApplicationTextStyle(rawValue: sender.selectedTag()) { selection.wrappedValue = style }
+        }
+    }
+}
+
 /// The measurements the application and provider rows share.
 enum SettingsListMetrics {
     static let iconSize: CGFloat = 20
     /// The trailing slot for a row's remove, reset or chevron mark.
     static let accessoryWidth: CGFloat = 16
+    /// A list row, as tall as a grouped form's own row with a pop-up menu, so a list matches the rows around it.
+    static let rowHeight: CGFloat = 40
+    /// Rows a list shows before it scrolls inside its section.
+    static let visibleRowLimit = 4
+    /// The AI pane holds two lists under the Models section, so each shows fewer rows to keep the pane inside the
+    /// window's maximum height.
+    static let compactVisibleRowLimit = 3
+    static let separatorHeight: CGFloat = 1
+    /// The padding a grouped form puts above and below each row's content.
+    static let formRowPadding: CGFloat = 10
+
+    /// The height of a bounded list of `rowCount` rows: every row up to `visibleRowLimit`, then that many rows and half
+    /// of the next, so the cut row shows that the list scrolls.
+    static func listHeight(rowCount: Int, rowHeight: CGFloat, visibleRowLimit: Int = visibleRowLimit) -> CGFloat {
+        guard rowCount > 0 else { return 0 }
+        let height = { (rows: Int) in CGFloat(rows) * rowHeight + CGFloat(rows - 1) * separatorHeight }
+        guard rowCount > visibleRowLimit else { return height(rowCount) }
+        return height(visibleRowLimit) + separatorHeight + (rowHeight / 2).rounded()
+    }
+}
+
+/// A grouped section's variable rows as one block: each row at a fixed height with a separator between rows. Up to
+/// `visibleRowLimit` rows the block is exactly as tall as its rows. Past that it keeps its height and scrolls inside the
+/// section without scroll bars, fading at an edge with more rows beyond it, so a long list never makes the window
+/// taller.
+struct SettingsBoundedRows<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    let rowHeight: CGFloat
+    var visibleRowLimit = SettingsListMetrics.visibleRowLimit
+    @ViewBuilder let row: (Item) -> Row
+    @State private var hiddenEdges = HiddenEdges()
+
+    private struct HiddenEdges: Equatable {
+        var above = false
+        var below = true
+    }
+
+    var body: some View {
+        let height = SettingsListMetrics.listHeight(rowCount: items.count, rowHeight: rowHeight, visibleRowLimit: visibleRowLimit)
+        Group {
+            if items.count > visibleRowLimit {
+                ScrollView(.vertical) { rows }
+                    .scrollIndicators(.never)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onScrollGeometryChange(for: HiddenEdges.self, of: { geometry in
+                        HiddenEdges(above: geometry.contentOffset.y > 0.5,
+                                    below: geometry.contentOffset.y + geometry.containerSize.height < geometry.contentSize.height - 0.5)
+                    }) { hiddenEdges = $1 }
+                    .mask { fade }
+            } else {
+                rows
+            }
+        }
+        .frame(height: height)
+        // The block replaces the form's own rows, so it spans the row's padding and lines up with the add row below.
+        .padding(.vertical, -SettingsListMetrics.formRowPadding)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 0) {
+            ForEach(items) { item in
+                if item.id != items.first?.id { Divider().frame(height: SettingsListMetrics.separatorHeight) }
+                row(item).frame(height: rowHeight)
+            }
+        }
+    }
+
+    private var fade: some View {
+        let length: CGFloat = 18
+        return VStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(hiddenEdges.above ? 0 : 1), .black], startPoint: .top, endPoint: .bottom).frame(height: length)
+            Color.black
+            LinearGradient(colors: [.black, .black.opacity(hiddenEdges.below ? 0 : 1)], startPoint: .top, endPoint: .bottom).frame(height: length)
+        }
+    }
 }
 
 /// The last row of a grouped list, which adds an entry.

@@ -491,8 +491,9 @@ Chat Completions sends system and user messages and an output-token limit. A par
 All three protocols refuse redirects and incomplete responses.
 
 Saving a key validates it with `GET {base}/models`. Anthropic follows pagination. OpenRouter filters for active text
-models; its menu groups every model after the recommended one by vendor under More Models. Other providers list up to
-eight models directly and put the rest under More Models. Catalogs belong to provider endpoints, not tasks, so both
+models; its menu groups every model after the recommended one by vendor under More Models. Other providers list three
+models directly, the recommended model and the current choice among them, and put the rest under More Models; a
+provider with four models or fewer lists them all. Catalogs belong to provider endpoints, not tasks, so both
 task menus list the same models. Opening Settings reads which presets have saved keys and loads the catalog of each
 listed provider; a provider without a key is never contacted. Each endpoint caches the last successful catalog for 24
 hours under `~/Library/Caches/<bundle identifier>/CloudModelCatalogs.json`. A failed refresh retains the cached recommendation.
@@ -551,7 +552,8 @@ repair while recording revokes consent for that dictation. Unreadable privacy se
 Settings uses toolbar tabs in a 520 pt wide window. The title follows the selected tab, and the last tab chosen is
 restored. Each pane is a native grouped form: full-width rounded sections, each row's label and an optional one-line
 subtitle on the leading edge, and its switch, menu, shortcut field or button on the trailing edge. The window fits the
-selected pane, up to 720 pt of content, scrolling beyond that, and keeps its top-left corner in place. A tab switch
+selected pane, up to 760 pt of content, and keeps its top-left corner in place. The form shows no scroll bar: lists
+that grow with the person's data scroll inside their own sections instead, so every pane fits. A tab switch
 animates the resize unless Reduce Motion is on; a change within a pane resizes at once. The tab icons share the moon’s
 1-bit ordered dither. The four panes are:
 
@@ -626,7 +628,10 @@ for one that awaits confirmation. In names the application of the latest observa
 rows at once, Remove All asks first, and neither touches `vocabulary.json`. Apply after sets `confirmationsRequired`.
 
 App rules lists installed built-in applications and saved overrides alphabetically. Built-in entries can be overridden.
-The list ends in an Add App… row (Exclude App… for Never send text from). Each removable row shows a remove button while
+The list ends in an Add App… row (Exclude App… for Never send text from). Up to four app rules show at their full
+height. Past that the rows keep the height of four and a half rows and scroll inside the section, with no scroll bar
+and a fade at an edge with more rows beyond it, while the add row stays in view below them. Never send text from and
+Provider keys, which share the AI pane under the Models section, do the same past three rows. Each removable row shows a remove button while
 the pointer is over it and offers Remove in its context menu; built-in entries have neither. A built-in entry set to a
 style other than its default shows a reset button (↺) and Restore Default in its context menu, which remove the
 override. Choosing a built-in entry's default style also removes the override, so Code and Terminal apps keep their
@@ -861,7 +866,8 @@ AI settings offscreen: first run, both tasks on Anthropic, and each task on a di
 `LOCAL_DICTATION_RENDER_SET=documentation` with `--render-settings DIRECTORY` renders the General, Text, AI and History frames
 used in `docs/screenshots` in both appearances.
 Its temporary preferences, model catalogs and credential-status fixture are isolated from the installed app.
-`LOCAL_DICTATION_RENDER_SET=attention` limits it to the fixture states that show problems, and
+`LOCAL_DICTATION_RENDER_SET=long-lists` with `--render-interface DIRECTORY` renders Text with four and ten app rules
+and AI with six providers and eight excluded apps. `LOCAL_DICTATION_RENDER_SET=attention` limits it to the fixture states that show problems, and
 `LOCAL_DICTATION_DUMP_ACCESSIBILITY=1` writes the accessibility tree VoiceOver reads beside each dark image. The
 `attention_resolved_live` fixture grants microphone access while the window is on screen, to exercise the live update.
 

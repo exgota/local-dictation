@@ -7,6 +7,9 @@
   my fixes, and the vocabulary booster is Names on screen. Empty shortcut fields read Click to Record, and fn is
   written in lowercase, as in “⌃ fn”.
 - A built-in app rule you changed shows a reset button that restores its default style.
+- Long lists in Settings scroll inside their own section, with no scroll bar, and the add row stays in view, so App
+  rules, Provider keys and Never send text from no longer make the window taller than the screen.
+- Each provider in the Repair and Edit selection menus lists three models, with the rest under More Models.
 - Settings now uses toolbar tabs: General, Text, AI and History. Each pane is a set of grouped sections with labels
   on the left and controls on the right, and the window fits the tab you choose, so History is short. The speech model moved to General, and Excluded apps
   moved to AI. Exclusions also protect those apps from context vocabulary harvesting.

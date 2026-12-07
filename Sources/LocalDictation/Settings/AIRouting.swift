@@ -95,9 +95,10 @@ struct AIModelMenu: Equatable {
     /// The More Models submenu: OpenRouter by vendor, other providers as one untitled group.
     let more: [Group]
 
-    static let inlineLimit = 4
-    /// Providers listing this many models or fewer show all of them directly.
-    static let flatLimit = 8
+    /// Models directly under the provider's name, the recommended one included.
+    static let topLevelLimit = 3
+    /// Providers listing this many models or fewer show all of them directly, rather than a submenu of one.
+    static let flatLimit = 4
 
     /// `selected` is the model the task resolves to now, kept visible even when the catalog no longer lists it.
     static func make(for endpoint: RepairEndpoint, catalog: [CloudModel]?, selected: String?) -> Self {
@@ -111,7 +112,7 @@ struct AIModelMenu: Equatable {
         if endpoint.provider != .openrouter && catalog.count <= flatLimit {
             return Self(recommended: recommended, inline: inline + remaining, more: [])
         }
-        let shown = endpoint.provider == .openrouter ? [] : Array(remaining.prefix(max(0, inlineLimit - inline.count)))
+        let shown = endpoint.provider == .openrouter ? [] : Array(remaining.prefix(max(0, topLevelLimit - (recommended == nil ? 0 : 1) - inline.count)))
         inline += shown
         let rest = remaining.filter { model in !shown.contains { $0.id == model.id } }
         guard !rest.isEmpty else { return Self(recommended: recommended, inline: inline, more: []) }

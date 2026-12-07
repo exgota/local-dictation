@@ -156,7 +156,7 @@ struct AIPane: View {
 }
 
 /// The providers as a grouped section. Each row opens the provider's sheet; an empty list says so and offers Add
-/// Provider….
+/// Provider…. Past three providers the rows scroll inside the section and Add Provider… stays in view below them.
 struct ProviderKeyList: View {
     let entries: [AIProviderEntry]
     let open: (RepairEndpoint) -> Void
@@ -165,7 +165,10 @@ struct ProviderKeyList: View {
     var body: some View {
         Section {
             if entries.isEmpty { emptyRow }
-            ForEach(entries) { row($0) }
+            else {
+                SettingsBoundedRows(items: entries, rowHeight: SettingsListMetrics.rowHeight,
+                                    visibleRowLimit: SettingsListMetrics.compactVisibleRowLimit, row: row)
+            }
             SettingsListAddRow(title: "Add Provider…", action: add).settingsAnchor(.key)
         } header: {
             Text("Provider keys")

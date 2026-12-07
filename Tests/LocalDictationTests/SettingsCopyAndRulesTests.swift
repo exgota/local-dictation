@@ -1,4 +1,6 @@
+import AppKit
 import DictationCore
+import SwiftUI
 import TextProcessing
 import XCTest
 @testable import LocalDictation
@@ -71,5 +73,22 @@ final class SettingsCopyAndRulesTests: XCTestCase {
         XCTAssertEqual(ApplicationTextStyle(.code), .unformatted)
         XCTAssertEqual(ApplicationTextStyle(.terminal), .unformatted)
         XCTAssertEqual(ApplicationTextStyle.allCases.map(\.profile), [.verbatim, .chat, .suppressed])
+    }
+
+    @MainActor func testRuleMenuShowsAndChangesTheStyle() throws {
+        var style = ApplicationTextStyle.formatted
+        let binding = Binding(get: { style }, set: { style = $0 })
+        let hosting = NSHostingController(rootView: ApplicationStylePopUpButton(title: "Text style for Notes", selection: binding).fixedSize())
+        let window = NSWindow(contentViewController: hosting)
+        defer { window.close() }
+        window.layoutIfNeeded()
+        func find(_ view: NSView) -> NSPopUpButton? { (view as? NSPopUpButton) ?? view.subviews.lazy.compactMap(find).first }
+        let button = try XCTUnwrap(find(hosting.view))
+        XCTAssertEqual(button.itemArray.map(\.title), ["Unformatted", "Formatted", "", "Do not insert"])
+        XCTAssertEqual(button.titleOfSelectedItem, "Formatted")
+        XCTAssertEqual(button.accessibilityLabel(), "Text style for Notes")
+        let menu = try XCTUnwrap(button.menu)
+        menu.performActionForItem(at: try XCTUnwrap(button.itemArray.firstIndex { $0.title == "Do not insert" }))
+        XCTAssertEqual(style, .doNotInsert)
     }
 }
