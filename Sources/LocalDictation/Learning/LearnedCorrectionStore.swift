@@ -62,6 +62,11 @@ import TextProcessing
         }
     }
 
+    /// Forgets that the user undid these swaps, so Names on screen may make them again.
+    func removeBlockedBoosts(_ boosts: Set<LearnedCorrections.BlockedBoost>) {
+        update { $0.blockedBoosts.removeAll { boosts.contains($0) } }
+    }
+
     private func assign(_ loaded: LearnedCorrections, isUnreadable: Bool) {
         if corrections != loaded { corrections = loaded }
         if self.isUnreadable != isUnreadable { self.isUnreadable = isUnreadable }

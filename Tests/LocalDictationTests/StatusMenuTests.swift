@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import DictationCore
 import XCTest
 @testable import LocalDictation
@@ -47,8 +48,9 @@ final class StatusMenuTests: XCTestCase {
     @MainActor func testEveryRowKeepsItsSymbolVisibleOnMacOS27() throws {
         guard #available(macOS 27.0, *) else { throw XCTSkip("Menu image visibility exists from macOS 27") }
         let states: [StatusMenu.State] = [
-            .init(canPaste: true, showsHistory: true, hasPendingUpdate: true),
-            .init(recording: true, paused: true, secureInput: .init(processIdentifier: 1, applicationName: "Terminal")),
+            .init(offersEditSelection: true, canPaste: true, showsHistory: true, hasPendingUpdate: true),
+            .init(recording: true, paused: true, secureInput: .init(processIdentifier: 1, applicationName: "Terminal"),
+                  failure: FailureMessage.modelUnavailable),
         ]
         for state in states {
             let menu = NSMenu()
@@ -57,6 +59,20 @@ final class StatusMenuTests: XCTestCase {
                 XCTAssertEqual(item.value(forKey: StatusMenu.imageVisibilityKey) as? Int, StatusMenu.visibleImage, item.title)
             }
         }
+    }
+
+    @MainActor func testAFailureIsExplainedAtTheTopOfTheMenu() throws {
+        let menu = NSMenu()
+        StatusMenu.populate(menu, state: .init(failure: FailureMessage.submissionHeldBack), target: nil)
+        let row = try XCTUnwrap(menu.items.first)
+        XCTAssertEqual(row.title, StatusMenu.failureTitle)
+        let lines = try XCTUnwrap(row.subtitle).split(separator: "\n")
+        XCTAssertEqual(lines.joined(separator: " "), FailureMessage.submissionHeldBack)
+        XCTAssertTrue(lines.allSatisfy { $0.count <= StatusMenu.failureLineLength })
+        XCTAssertFalse(row.isEnabled)
+        XCTAssertTrue(menu.items[1].isSeparatorItem)
+        StatusMenu.populate(menu, state: .init(), target: nil)
+        XCTAssertNil(menu.item(withTitle: StatusMenu.failureTitle))
     }
 
     @MainActor func testRecordingSwapsToARedStopAndPauseOffersResume() throws {
@@ -82,6 +98,79 @@ final class StatusMenuTests: XCTestCase {
         let start = try XCTUnwrap(menu.item(withTitle: "Start Dictation"))
         XCTAssertNil(start.badge)
         XCTAssertTrue(start.isEnabled)
+    }
+
+    @MainActor func testEditSelectionJoinsTheDictationGroupOnlyWhenAModelCanEdit() throws {
+        let menu = NSMenu()
+        StatusMenu.populate(menu, state: .init(canPaste: true), target: nil)
+        XCTAssertNil(menu.item(withTitle: "Edit Selection"))
+        let target = NSObject()
+        StatusMenu.populate(menu, state: .init(offersEditSelection: true, canPaste: true, showsHistory: true), target: target)
+        XCTAssertEqual(Array(outline(menu).prefix(5)), ["Start Dictation", "Edit Selection", "Paste Last Text", "History…", "—"])
+        let edit = try XCTUnwrap(menu.item(withTitle: "Edit Selection"))
+        XCTAssertEqual(edit.action, #selector(ApplicationDelegate.toggleEditSelection))
+        XCTAssertTrue(edit.target === target)
+        XCTAssertTrue(edit.isEnabled)
+        XCTAssertEqual(edit.keyEquivalent, "")
+        XCTAssertNil(edit.badge)
+        let image = try XCTUnwrap(edit.image)
+        let reference = try XCTUnwrap(NSImage(systemSymbolName: StatusMenu.Symbol.editSelection, accessibilityDescription: nil))
+        XCTAssertEqual(image.size, reference.size)
+        StatusMenu.populate(menu, state: .init(recording: true, offersEditSelection: true), target: target)
+        XCTAssertFalse(try XCTUnwrap(menu.item(withTitle: "Edit Selection")).isEnabled)
+    }
+
+    @MainActor func testEditSelectionShowsItsShortcutAsAKeyEquivalentOrAHint() throws {
+        let menu = NSMenu()
+        func row(_ shortcut: RecordedShortcut, paused: Bool = false) throws -> NSMenuItem {
+            StatusMenu.populate(menu, state: .init(offersEditSelection: true, editShortcut: shortcut, paused: paused), target: nil)
+            return try XCTUnwrap(menu.item(withTitle: "Edit Selection"))
+        }
+        let chord = try row(.key(KeyChord(keyCode: 122, modifiers: [.control])))
+        XCTAssertEqual(chord.keyEquivalent, String(UnicodeScalar(NSF1FunctionKey)!))
+        XCTAssertEqual(chord.keyEquivalentModifierMask, [.control])
+        XCTAssertNil(chord.badge)
+        // Modifiers alone, and a chord with fn, cannot be key equivalents.
+        let modifiers = try XCTUnwrap(ModifierChord([.function, .control]))
+        XCTAssertEqual(try row(.modifiers(modifiers)).badge?.stringValue, "⌃ fn")
+        XCTAssertEqual(try row(.modifiers(modifiers)).keyEquivalent, "")
+        let functionChord = KeyChord(keyCode: 122, modifiers: [.function])
+        XCTAssertEqual(try row(.key(functionChord)).badge?.stringValue, functionChord.displayName)
+        // Like the dictation key's hint, it is shown only while the keys work.
+        XCTAssertNil(try row(.modifiers(modifiers), paused: true).badge)
+    }
+
+    @MainActor func testEditSelectionIsOfferedExactlyWhenTheEditPermissionAllowsAModel() throws {
+        try XCTSkipIf(IsSecureEventInputEnabled(), "Secure input forbids every edit")
+        let target = InsertionTarget(processIdentifier: 4242, applicationName: "Notes", bundleIdentifier: "com.apple.Notes",
+                                     focusedElement: nil, wasSecure: false)
+        let openAI = try XCTUnwrap(CloudRepairProvider.openai.endpoint())
+        let repairRoutes: [AIRoute] = [.off, .appleIntelligence, .model(openAI, "")]
+        var offered = 0, withheld = 0
+        for repairRoute in repairRoutes {
+            for mode in SelectionEditMode.allCases {
+                for (provider, fallback) in [(CloudRepairProvider.openai, true), (.custom, true), (.custom, false)] {
+                    for restricted in [false, true] {
+                        var configuration = DictationConfiguration()
+                        configuration.setRoute(repairRoute, for: .repair)
+                        configuration.selectionEdit.mode = mode
+                        // A custom provider without a URL has nowhere to send.
+                        configuration.selectionEdit.provider = provider
+                        configuration.selectionEdit.offlineFallback = fallback
+                        configuration.modelProcessingRestricted = restricted
+                        for availability in [AppleIntelligenceAvailability.available, .preparing, .disabledInSystemSettings, .unsupported] {
+                            let consent = TranscriptRepairPermission.consent(
+                                for: target, configuration: configuration, purpose: .selectionEdit, availability: availability)
+                            let offers = configuration.permitsSelectionEditing(availability: availability)
+                            XCTAssertEqual(offers, consent != .init(), "\(repairRoute) \(mode) \(provider) \(fallback) \(restricted) \(availability)")
+                            if offers { offered += 1 } else { withheld += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(offered, 0)
+        XCTAssertGreaterThan(withheld, 0)
     }
 
     @MainActor func testSecureInputPutsADisabledAmberRowOnTop() throws {

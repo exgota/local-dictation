@@ -13,6 +13,7 @@ struct SettingsActions {
     var downloadVocabulary: () -> Void = {}
     var cancelVocabularyDownload: () -> Void = {}
     var checkForUpdates: () -> Void = {}
+    var showReleaseNotes: () -> Void = {}
     /// Opens a System Settings pane from a problem's link. The preview harness replaces it, so a fix opens nothing there.
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 }
@@ -104,7 +105,8 @@ struct SettingsPaneRoot: View {
         case .general:
             GeneralPane(settings: settings, notices: presentation.notices, suspendShortcuts: actions.suspendShortcuts,
                         previewSound: actions.previewSound, openPermission: actions.openPermission, download: actions.download,
-                        cancelDownload: actions.cancelDownload, checkForUpdates: actions.checkForUpdates)
+                        cancelDownload: actions.cancelDownload, checkForUpdates: actions.checkForUpdates,
+                        showReleaseNotes: actions.showReleaseNotes)
         case .text:
             TextPane(settings: settings, vocabularyModel: presentation.notices.vocabularyModel,
                      downloadVocabulary: actions.downloadVocabulary, cancelVocabularyDownload: actions.cancelVocabularyDownload)
@@ -244,7 +246,8 @@ struct SettingsPaneRoot: View {
     }
 }
 
-/// Tab glyphs in the moon's 1-bit ordered dither (4 × 4 Bayer, as in Moon.metal).
+/// Tab glyphs in the moon's 1-bit ordered dither (4 × 4 Bayer, as in Moon.metal) at 2x. At 1x the pattern's cell is a
+/// sixth of the glyph and erased its strokes, so that representation draws the same shapes solid, with smooth edges.
 @MainActor enum SettingsTabGlyph {
     private static let bayer: [Double] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map { ($0 + 0.5) / 16 }
     private static let points = 24
@@ -257,13 +260,19 @@ struct SettingsPaneRoot: View {
         if let cached = cache[key] { return cached }
         let image = NSImage(size: NSSize(width: points, height: points))
         for scale in [1, 2] {
-            let pixels = points * scale
-            var coverage = pane == .general ? moonCoverage(pixels) : symbolCoverage(symbolName(pane), pixels)
+            let pixels = points * scale, dithers = scale > 1
+            var coverage = pane == .general
+                ? (dithers ? moonCoverage(pixels) : smoothMoonCoverage(pixels))
+                : symbolCoverage(symbolName(pane), pixels, fades: dithers)
             if showsWarning { cutWarning(into: &coverage, pixels: pixels) }
             let rep = bitmap(pixels)
             let data = rep.bitmapData!
             for y in 0..<pixels {
-                for x in 0..<pixels where coverage[y * pixels + x] > bayer[(y % 4) * 4 + x % 4] { data[(y * pixels + x) * 4 + 3] = 255 }
+                for x in 0..<pixels {
+                    let value = coverage[y * pixels + x]
+                    let alpha = dithers ? (value > bayer[(y % 4) * 4 + x % 4] ? 1 : 0) : min(1, max(0, value))
+                    data[(y * pixels + x) * 4 + 3] = UInt8((alpha * 255).rounded())
+                }
             }
             rep.size = image.size
             image.addRepresentation(rep)
@@ -305,28 +314,45 @@ struct SettingsPaneRoot: View {
                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: pixels * 4, bitsPerPixel: 32)!
     }
 
-    /// The symbol's alpha, fading from full at the top to a sparse dither at the bottom.
-    private static func symbolCoverage(_ name: String, _ pixels: Int) -> [Double] {
+    /// The symbol's alpha. With `fades`, it thins from full at the top to a sparse dither at the bottom; without, the
+    /// symbol sits on whole pixels so its strokes stay sharp.
+    private static func symbolCoverage(_ name: String, _ pixels: Int, fades: Bool) -> [Double] {
         let rep = bitmap(pixels)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
         let configuration = NSImage.SymbolConfiguration(pointSize: CGFloat(pixels) * 0.62, weight: .semibold)
         if let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) {
             let size = symbol.size
-            symbol.draw(in: NSRect(x: (CGFloat(pixels) - size.width) / 2, y: (CGFloat(pixels) - size.height) / 2,
-                                   width: size.width, height: size.height))
+            var origin = NSPoint(x: (CGFloat(pixels) - size.width) / 2, y: (CGFloat(pixels) - size.height) / 2)
+            if !fades { origin = NSPoint(x: origin.x.rounded(), y: origin.y.rounded()) }
+            symbol.draw(in: NSRect(origin: origin, size: size))
         }
         NSGraphicsContext.restoreGraphicsState()
         let data = rep.bitmapData!
         return (0..<pixels * pixels).map { index in
             let row = Double(index / pixels) / Double(pixels - 1)
-            let fade = row <= 0.15 ? 1 : 1 - (row - 0.15) / 0.85 * 0.82
+            let fade = !fades || row <= 0.15 ? 1 : 1 - (row - 0.15) / 0.85 * 0.82
             return Double(data[index * 4 + 3]) / 255 * fade
         }
     }
 
-    /// A lit sphere with a mottled surface, the same light as the heads-up display moon.
-    private static func moonCoverage(_ pixels: Int) -> [Double] {
+    /// The moon for 1x: sampled sixteen times a pixel for a round edge, with a shadow side bright enough to keep the
+    /// whole disc in view.
+    private static func smoothMoonCoverage(_ pixels: Int) -> [Double] {
+        let samples = 4, fine = moonCoverage(pixels * samples, shadow: 0.35)
+        return (0..<pixels * pixels).map { index in
+            let column = index % pixels * samples, row = index / pixels * samples
+            var total = 0.0
+            for y in row..<row + samples {
+                for x in column..<column + samples { total += fine[y * pixels * samples + x] }
+            }
+            return total / Double(samples * samples)
+        }
+    }
+
+    /// A lit sphere with a mottled surface, the same light as the heads-up display moon. `shadow` is the least coverage
+    /// anywhere on the disc.
+    private static func moonCoverage(_ pixels: Int, shadow: Double = 0) -> [Double] {
         let radius = Double(pixels) * 0.4, center = Double(pixels) / 2
         return (0..<pixels * pixels).map { index in
             let x = (Double(index % pixels) + 0.5 - center) / radius, y = (Double(index / pixels) + 0.5 - center) / radius
@@ -334,7 +360,7 @@ struct SettingsPaneRoot: View {
             guard r2 <= 1 else { return 0 }
             let z = (1 - r2).squareRoot()
             let light = pow(max(0, x * -0.58 + y * -0.5 + z * 0.64), 1.4) * (0.45 + 0.6 * albedo(x, y))
-            return min(1, light * 270 / 255)
+            return shadow + (1 - shadow) * min(1, light * 270 / 255)
         }
     }
 

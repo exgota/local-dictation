@@ -28,6 +28,27 @@ final class SettingsCopyAndRulesTests: XCTestCase {
         XCTAssertEqual(GeneralPane.recordingModes.map(\.mode), [.toggle, .hold, .doubleTapLock])
     }
 
+    @MainActor func testStopAndSendNamesTheChordItPresses() {
+        XCTAssertEqual(GeneralPane.stopAndSendExplanation, "Inserts the text, then presses ⌘↩.")
+    }
+
+    @MainActor func testTabGlyphsAreDitheredAt2xAndSolidAt1x() throws {
+        func alphas(_ image: NSImage, pixels: Int) throws -> [Int] {
+            let bitmap = try XCTUnwrap(image.representations.compactMap { $0 as? NSBitmapImageRep }.first { $0.pixelsWide == pixels })
+            let data = try XCTUnwrap(bitmap.bitmapData)
+            return (0..<pixels * pixels).map { Int(data[$0 * 4 + 3]) }
+        }
+        for pane in SettingsPane.allCases {
+            let image = SettingsTabGlyph.image(for: pane)
+            XCTAssertTrue(try alphas(image, pixels: 48).allSatisfy { $0 == 0 || $0 == 255 }, pane.title)
+            XCTAssertTrue(try alphas(image, pixels: 24).contains { $0 > 0 && $0 < 255 }, pane.title)
+        }
+        // The 2x fade thins the lower half. At 1x the clock's ring is as strong below as above.
+        let clock = try alphas(SettingsTabGlyph.image(for: .history), pixels: 24)
+        let top = clock.prefix(24 * 8).reduce(0, +), bottom = clock.suffix(24 * 8).reduce(0, +)
+        XCTAssertGreaterThan(Double(bottom), Double(top) * 0.8)
+    }
+
     @MainActor func testProviderKeyFootnoteHoldsForBothKeyStores() {
         // Ad-hoc signed builds keep keys in a private file, so the footnote must not promise Keychain.
         XCTAssertFalse(ProviderKeyList.storageFootnote.contains("Keychain"))

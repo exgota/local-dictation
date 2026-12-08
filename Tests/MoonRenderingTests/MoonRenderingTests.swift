@@ -165,6 +165,35 @@ final class MoonSetupMotionTests: XCTestCase {
         }
     }
 
+    /// The microphone and the fn key rock about facing front. A full turn would show each edge on, as a slab.
+    @MainActor func testSetupObjectsNeverTurnEdgeOn() throws {
+        let renderer = try MoonRenderer(capturesTone: true)
+        let pixels = 240
+        func tones(_ shape: Float, time: Float) throws -> [Int] {
+            var frame = MoonFrame()
+            frame.mode = 2
+            frame.previousShape = shape
+            frame.nextShape = shape
+            frame.transition = 1
+            frame.time = time
+            let bitmap = try renderer.render(frame, pixels: pixels)
+            return stride(from: 0, to: bitmap.bytes.count, by: 4).map {
+                Int(bitmap.bytes[$0]) | Int(bitmap.bytes[$0 + 1]) << 8 | Int(bitmap.bytes[$0 + 2]) << 16
+            }
+        }
+        let times = (0..<24).map { Float($0) * 0.5 }
+        // Only the key's legend is drawn at full tone.
+        let legend = try times.map { time in try tones(2, time: time).filter { $0 == 0xFF_FFFF }.count }
+        XCTAssertGreaterThan(try XCTUnwrap(legend.min()), try XCTUnwrap(legend.max()) * 6 / 10)
+        // The silhouette's width above the shadow.
+        let widths = try times.map { time -> Int in
+            let columns = try tones(1, time: time).prefix(pixels * pixels * 3 / 4).enumerated()
+                .filter { $0.element > 0 }.map { $0.offset % pixels }
+            return try XCTUnwrap(columns.max()) - XCTUnwrap(columns.min())
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(widths.min()), try XCTUnwrap(widths.max()) * 3 / 4)
+    }
+
     @MainActor func testVoiceLevelStillChangesTheFormingMoon() throws {
         let renderer = try MoonRenderer()
         var frame = MoonFrame()

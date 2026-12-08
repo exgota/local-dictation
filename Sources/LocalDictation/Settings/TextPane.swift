@@ -78,12 +78,12 @@ struct TextPane: View {
                     HStack(spacing: 10) {
                         Button("Edit…") { showsLearnedCorrections = true }.accessibilityLabel("Edit learned corrections")
                         Toggle("Learn from my fixes", isOn: $settings.configuration.correctionLearning.isEnabled).labelsHidden()
+                            .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
                     }
                 } label: {
                     Text("Learn from my fixes")
                     Text("Remembers words you fix after dictating. Stays on this Mac.")
                 }
-                .disabled(!settings.configuration.vocabularyCorrectionsEnabled)
             }
             Section {
                 LabeledContent {
@@ -224,7 +224,7 @@ struct ApplicationList: View {
         } header: {
             Text(exclusions ? "Never send text from" : "App rules")
         } footer: {
-            if exclusions { Text("Password managers are always excluded.").font(.caption).foregroundStyle(.secondary) }
+            if exclusions { Text("Known password managers are always excluded.").font(.caption).foregroundStyle(.secondary) }
         }
     }
 

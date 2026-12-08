@@ -10,6 +10,7 @@ struct GeneralPane: View {
     let download: () -> Void
     let cancelDownload: () -> Void
     let checkForUpdates: () -> Void
+    let showReleaseNotes: () -> Void
     @ObservedObject private var devices = AudioInputDeviceCatalog.shared
     @ObservedObject private var openAtLogin = OpenAtLoginController.shared
     @State private var capturesKey = false
@@ -71,7 +72,7 @@ struct GeneralPane: View {
                     Text("Stop and send with ⌘↩")
                     Text(settings.configuration.commandReturnIsAssigned
                          ? "Reassign the other ⌘↩ shortcut to use this."
-                         : "Inserts the text, then presses Return.")
+                         : Self.stopAndSendExplanation)
                 }
                 .disabled(settings.configuration.commandReturnIsAssigned && !settings.configuration.stopAndSubmitOnCommandReturn)
             }
@@ -113,6 +114,15 @@ struct GeneralPane: View {
                 }
             }
         }
+        // The link sits in the form's bottom margin: a row or a section footer pushes General past a small screen.
+        .contentMargins(.bottom, 12, for: .scrollContent)
+        .overlay(alignment: .bottomTrailing) {
+            Button("What’s New in 2.0…", action: showReleaseNotes)
+                .buttonStyle(.link)
+                .font(.footnote)
+                .padding(.trailing, 20)
+                .padding(.bottom, 9)
+        }
         .sheet(isPresented: $capturesKey) {
             DictationKeyCaptureSheet(suspendShortcuts: suspendShortcuts,
                                      isAssignedElsewhere: { settings.configuration.assignsChord($0, toAnotherShortcutThan: .dictation) }) { key in
@@ -121,6 +131,9 @@ struct GeneralPane: View {
             }
         }
     }
+
+    /// What Stop and send with ⌘↩ does once the text is in: it presses the same chord, not a plain Return.
+    static let stopAndSendExplanation = "Inserts the text, then presses ⌘↩."
 
     /// The recording modes in menu order, with the names the Recording mode menu shows.
     static let recordingModes: [(mode: TriggerMode, title: String)] = [

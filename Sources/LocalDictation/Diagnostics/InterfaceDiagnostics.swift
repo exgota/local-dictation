@@ -46,6 +46,12 @@ extension EnvironmentValues {
             ]
         }
         try capture(LearnedCorrectionsSheet(settings: settings), name: "learned_corrections", directory: directory)
+        settings.learnedCorrections.update {
+            $0.blockedBoosts = [.init(term: "Kustomer", original: "customers"), .init(term: "Supabase", original: "")]
+        }
+        try capture(LearnedCorrectionsSheet(settings: settings), name: "learned_corrections_blocked", directory: directory)
+        settings.learnedCorrections.update { $0.corrections = [] }
+        try capture(LearnedCorrectionsSheet(settings: settings), name: "learned_corrections_blocked_only", directory: directory)
         settings.configuration.profiles.overrides["com.google.Chrome"] = .verbatim
         settings.configuration.profiles.overrides["com.apple.Notes"] = .chat
         try capture(AddCorrectionSheet(save: { _, _ in }, heard: "super base"), name: "add_correction", directory: directory)
@@ -282,12 +288,18 @@ extension EnvironmentValues {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let states: [(String, StatusMenu.State)] = [
             ("menu", .init(canPaste: true, showsHistory: true)),
+            ("menu_edit_selection", .init(offersEditSelection: true, canPaste: true, showsHistory: true)),
+            ("menu_edit_selection_modifiers", .init(offersEditSelection: true,
+                editShortcut: ModifierChord([.function, .control]).map(RecordedShortcut.modifiers), canPaste: true, showsHistory: true)),
+            ("menu_edit_selection_chord", .init(offersEditSelection: true,
+                editShortcut: .key(KeyChord(keyCode: 14, modifiers: [.option, .shift])), canPaste: true, showsHistory: true)),
             ("menu_empty", .init()),
             ("menu_recording", .init(recording: true, canPaste: true)),
             ("menu_paused", .init(canPaste: true, showsHistory: true, paused: true)),
             ("menu_secure_input", .init(canPaste: true, showsHistory: true,
                                         secureInput: .init(processIdentifier: nil, applicationName: "1Password"))),
             ("menu_update_available", .init(canPaste: true, showsHistory: true, hasPendingUpdate: true)),
+            ("menu_failure", .init(canPaste: true, showsHistory: true, failure: FailureMessage.submissionHeldBack)),
         ]
         for (name, state) in states {
             let menu = NSMenu()
@@ -295,6 +307,62 @@ extension EnvironmentValues {
             try capture(MenuDiagnosticView(menu: menu), name: name, directory: directory)
         }
         try "Production NSMenu model with AppKit text, symbols, subtitles, badges and separators, dark at 2x. Tracking and compositor vibrancy need a desktop check.\n"
+            .write(to: directory.appendingPathComponent("render.txt"), atomically: true, encoding: .utf8)
+    }
+
+    static func renderReleaseNotes(directory: URL) throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            NSApp.appearance = NSAppearance(named: appearance)
+            let window = ReleaseNotesWindowController.makeWindow()
+            window.appearance = NSAppearance(named: appearance)
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            guard let frame = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
+            try capture(frame, name: "release_notes_" + theme, directory: directory)
+        }
+    }
+
+    /// Each Settings tab glyph with and without its warning, as its own pixels at 1x and 2x. An enlarged copy of both
+    /// follows, so the 1x pixels can be judged on any display.
+    static func renderTabIcons(directory: URL) throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let panes = SettingsPane.allCases, cell = 224, sheetWidth = cell * panes.count, sheetHeight = cell * 4
+        guard let sheet = CGContext(data: nil, width: sheetWidth, height: sheetHeight, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw CocoaError(.fileWriteUnknown) }
+        sheet.setFillColor(CGColor(gray: 0.16, alpha: 1))
+        sheet.fill(CGRect(x: 0, y: 0, width: sheetWidth, height: sheetHeight))
+        sheet.interpolationQuality = .none
+        for (column, pane) in panes.enumerated() {
+            for (row, variant) in [(1, false), (2, false), (1, true), (2, true)].enumerated() {
+                let (scale, warning) = variant
+                let image = SettingsTabGlyph.image(for: pane, showsWarning: warning)
+                guard let glyph = image.representations.compactMap({ $0 as? NSBitmapImageRep })
+                    .first(where: { $0.pixelsWide == 24 * scale }), let mask = glyph.cgImage else { throw CocoaError(.fileReadCorruptFile) }
+                let name = "tab_\(pane.rawValue)\(warning ? "_warning" : "")_\(scale)x"
+                try glyph.representation(using: .png, properties: [:])?.write(to: directory.appendingPathComponent(name + ".png"))
+                // The toolbar tints the template, so the sheet draws its alpha in a light gray.
+                let box = CGRect(x: column * cell + 16, y: sheetHeight - (row + 1) * cell + 16, width: 192, height: 192)
+                sheet.saveGState()
+                sheet.beginTransparencyLayer(in: box, auxiliaryInfo: nil)
+                sheet.draw(mask, in: box)
+                sheet.setBlendMode(.sourceIn)
+                sheet.setFillColor(CGColor(gray: 0.8, alpha: 1))
+                sheet.fill(box)
+                sheet.endTransparencyLayer()
+                sheet.restoreGState()
+            }
+        }
+        guard let result = sheet.makeImage(),
+              let data = NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:])
+        else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: directory.appendingPathComponent("tab_icons.png"))
+        try "Columns: general, text, ai, history. Rows: 1x ×8, 2x ×4, 1x with warning ×8, 2x with warning ×4.\n"
             .write(to: directory.appendingPathComponent("render.txt"), atomically: true, encoding: .utf8)
     }
 
@@ -436,8 +504,12 @@ final class DiagnosticRepairKeyStatus: RepairSecretStoring {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
+    private static func subtitleLines(of item: NSMenuItem) -> Int {
+        item.subtitle?.split(separator: "\n").count ?? 0
+    }
+
     private static func height(of item: NSMenuItem) -> CGFloat {
-        item.isSeparatorItem ? 12 : (item.subtitle == nil ? 24 : 40)
+        item.isSeparatorItem ? 12 : 24 + 16 * CGFloat(subtitleLines(of: item))
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -466,7 +538,7 @@ final class DiagnosticRepairKeyStatus: RepairSecretStoring {
                 title.draw(in: NSRect(x: titleX, y: top + 4, width: 250 - titleX, height: 19))
                 if let subtitle = item.subtitle {
                     NSAttributedString(string: subtitle, attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
-                        .draw(in: NSRect(x: titleX, y: top + 21, width: 250 - titleX, height: 16))
+                        .draw(in: NSRect(x: titleX, y: top + 21, width: 250 - titleX, height: 16 * CGFloat(Self.subtitleLines(of: item))))
                 }
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.alignment = .right

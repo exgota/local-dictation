@@ -3,8 +3,9 @@ import Carbon.HIToolbox
 import DictationCore
 
 /// The status item's menu, in four groups: dictation actions, the pause control, app items, then Quit alone. Every row
-/// carries an SF Symbol, so the symbol column stands where an empty checkmark gutter would otherwise be. While another
-/// app holds secure input, a disabled amber row at the top says why the shortcuts stopped working.
+/// carries an SF Symbol, so the symbol column stands where an empty checkmark gutter would otherwise be. Disabled amber
+/// rows at the top say why the shortcuts stopped working while another app holds secure input, and why the last thing
+/// asked for did not happen.
 @MainActor enum StatusMenu {
     struct State {
         var recording = false
@@ -13,12 +14,17 @@ import DictationCore
         var trigger: TriggerKey = .function
         var pasteChord: KeyChord? = .defaultRepaste
         var pauseChord: KeyChord?
+        /// A model can edit selected text under the current settings, so the menu offers Edit Selection.
+        var offersEditSelection = false
+        var editShortcut: RecordedShortcut?
         var canPaste = false
         /// History is on, or it still holds dictations saved before it was turned off.
         var showsHistory = false
         var paused = false
         /// The application using secure input, which keeps every shortcut from reaching the app.
         var secureInput: SecureInputMonitor.Holder?
+        /// Why the last thing the user asked for did not happen.
+        var failure: String?
         var hasPendingUpdate = false
     }
 
@@ -26,6 +32,7 @@ import DictationCore
     enum Symbol {
         static let start = "mic"
         static let stop = "stop.circle.fill"
+        static let editSelection = "pencil.line"
         static let paste = "doc.on.clipboard"
         static let history = "clock"
         static let pause = "pause.circle"
@@ -34,7 +41,12 @@ import DictationCore
         static let settings = "gearshape"
         static let quit = "power"
         static let blocked = "lock.fill"
+        static let failure = "exclamationmark.triangle.fill"
     }
+
+    static let failureTitle = "Last Action Not Completed"
+    /// A longer reason continues on another line rather than widening the menu.
+    static let failureLineLength = 44
 
     static func populate(_ menu: NSMenu, state: State, target: AnyObject?) {
         menu.removeAllItems()
@@ -46,14 +58,33 @@ import DictationCore
             menu.addItem(blockedItem(holder))
             menu.addItem(.separator())
         }
+        if let failure = state.failure {
+            menu.addItem(failureItem(failure))
+            menu.addItem(.separator())
+        }
         // The menu starts and stops dictation even while shortcuts are paused or blocked: pausing and secure input stop
         // only the keys, not `DictationController.toggle()`.
         let dictation = item(state.recording ? "Stop Dictation" : "Start Dictation",
                              symbol: state.recording ? Symbol.stop : Symbol.start, #selector(ApplicationDelegate.toggleDictation))
         if state.recording { dictation.image = tinted(Symbol.stop, [.white, .systemRed]) }
-        // The hint teaches the key only while the key works.
-        if !state.paused && state.secureInput == nil { dictation.badge = NSMenuItemBadge(string: triggerHint(state.trigger)) }
+        // A hint teaches a key only while the key works.
+        let keysWork = !state.paused && state.secureInput == nil
+        if keysWork { dictation.badge = NSMenuItemBadge(string: triggerHint(state.trigger)) }
         menu.addItem(dictation)
+        if state.offersEditSelection {
+            let edit = item("Edit Selection", symbol: Symbol.editSelection, #selector(ApplicationDelegate.toggleEditSelection))
+            switch state.editShortcut {
+            case .key(let chord):
+                // A chord with fn, or on a key AppKit cannot name, is shown the way the dictation key is.
+                if !setShortcut(chord, on: edit), keysWork { edit.badge = NSMenuItemBadge(string: chord.displayName) }
+            case .modifiers(let chord):
+                if keysWork { edit.badge = NSMenuItemBadge(string: chord.displayName) }
+            case nil: break
+            }
+            // An edit cannot start during a recording, and Stop Dictation finishes a spoken instruction.
+            edit.isEnabled = !state.recording
+            menu.addItem(edit)
+        }
         let paste = item("Paste Last Text", symbol: Symbol.paste, #selector(ApplicationDelegate.repasteLastTranscript))
         setShortcut(state.pasteChord, on: paste)
         paste.isEnabled = state.canPaste
@@ -101,6 +132,27 @@ import DictationCore
         return blocked
     }
 
+    /// A disabled row with the reason below its title.
+    private static func failureItem(_ reason: String) -> NSMenuItem {
+        let failure = NSMenuItem(title: failureTitle, action: nil, keyEquivalent: "")
+        failure.image = tinted(Symbol.failure, [.white, .systemOrange])
+        failure.subtitle = wrapped(reason, lineLength: failureLineLength)
+        failure.isEnabled = false
+        keepImageVisible(failure)
+        return failure
+    }
+
+    /// `text` broken between words into lines of at most `lineLength` characters.
+    static func wrapped(_ text: String, lineLength: Int) -> String {
+        text.split(separator: " ").reduce(into: [String]()) { lines, word in
+            if let line = lines.last, line.count + 1 + word.count <= lineLength {
+                lines[lines.count - 1] = line + " " + word
+            } else {
+                lines.append(String(word))
+            }
+        }.joined(separator: "\n")
+    }
+
     private static func item(_ title: String, symbol: String, _ action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
@@ -127,9 +179,10 @@ import DictationCore
             .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: colors))
     }
 
-    private static func setShortcut(_ chord: KeyChord?, on item: NSMenuItem) {
+    /// Shows `chord` as the row's key equivalent. False when AppKit cannot express it.
+    @discardableResult private static func setShortcut(_ chord: KeyChord?, on item: NSMenuItem) -> Bool {
         guard let chord, let equivalent = keyEquivalent(for: chord.keyCode),
-              chord.modifiers.subtracting([.control, .option, .shift, .command]).isEmpty else { return }
+              chord.modifiers.subtracting([.control, .option, .shift, .command]).isEmpty else { return false }
         item.keyEquivalent = equivalent
         var modifiers: NSEvent.ModifierFlags = []
         if chord.modifiers.contains(.control) { modifiers.insert(.control) }
@@ -137,6 +190,7 @@ import DictationCore
         if chord.modifiers.contains(.shift) { modifiers.insert(.shift) }
         if chord.modifiers.contains(.command) { modifiers.insert(.command) }
         item.keyEquivalentModifierMask = modifiers
+        return true
     }
 
     private static func keyEquivalent(for keyCode: UInt16) -> String? {
@@ -153,5 +207,16 @@ import DictationCore
            let scalar = UnicodeScalar(NSF1FunctionKey + number - 1) { return String(scalar) }
         let name = KeyDisplayNames.name(of: keyCode).lowercased()
         return name.unicodeScalars.count == 1 && name.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) } ? name : nil
+    }
+}
+
+extension DictationConfiguration {
+    /// Whether any model could edit a selection under these settings, before the focused app is considered. It follows
+    /// `TranscriptRepairPermission.consent`: the provider the task sends to, or else Apple Intelligence where the task
+    /// may use it.
+    func permitsSelectionEditing(availability: AppleIntelligenceAvailability) -> Bool {
+        guard !modelProcessingRestricted else { return false }
+        if destination(for: .selectionEdit) != nil { return true }
+        return availability == .available && (selectionEdit.mode != .cloud || selectionEdit.offlineFallback)
     }
 }

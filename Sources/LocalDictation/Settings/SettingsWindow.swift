@@ -13,7 +13,8 @@ import Combine
     private var observations = Set<AnyCancellable>()
     private var functionKeyConflict = false
 
-    init(context: SettingsContext, checkForUpdates: @escaping () -> Void, showHistory: @escaping () -> Void) {
+    init(context: SettingsContext, checkForUpdates: @escaping () -> Void, showHistory: @escaping () -> Void,
+         showReleaseNotes: @escaping () -> Void) {
         let permissions = context.permissions, model = context.model, controller = context.controller
         presentation = SettingsPresentation(settings: context.settings, actions: SettingsActions(
             showHistory: showHistory,
@@ -22,7 +23,7 @@ import Combine
             openPermission: { permissions.openSystemSettings(anchor: $0) },
             download: { model.install() }, cancelDownload: { model.cancelInstallation() },
             downloadVocabulary: { model.installVocabularyModel() }, cancelVocabularyDownload: { model.cancelVocabularyInstallation() },
-            checkForUpdates: checkForUpdates))
+            checkForUpdates: checkForUpdates, showReleaseNotes: showReleaseNotes))
         let window = Self.makeWindow(SettingsTabViewController(presentation: presentation))
         window.setFrameAutosaveName("Settings")
         super.init(window: window)

@@ -128,6 +128,44 @@ import MoonRendering
         print("Rendered 270 shadow frames on \(renderer.device.name)")
     }
 
+    /// Setup's three objects across one rocking period, at both display scales, and as Reduce Motion holds them.
+    static func renderSetupObjects(directory: URL) throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let renderer = try MoonRenderer.shared.get()
+        // Moon.metal's TURN_RATE: one period of the rocking, and one turn of the moon.
+        let period = 2 * Double.pi / 1.15
+        for (name, shape) in [("microphone", Float(1)), ("function_key", 2), ("downloading_moon", 0)] {
+            for scale in [1, 2] {
+                func write(_ frame: MoonFrame, _ suffix: String) throws {
+                    var bitmap = try renderer.render(frame, pixels: 240 * scale)
+                    compositeDarkBackground(&bitmap)
+                    try bitmap.write(to: directory.appendingPathComponent("\(name)_\(scale)x_\(suffix).png"))
+                }
+                var frame = MoonFrame()
+                frame.mode = 2
+                frame.previousShape = shape
+                frame.nextShape = shape
+                frame.transition = 1
+                frame.download = shape == 0 ? 0.52 : 0
+                for index in 0..<8 {
+                    frame.time = Float(period * Double(index) / 8)
+                    try write(frame, "eighth_\(index)")
+                }
+                frame.reduceMotion = true
+                frame.time = Float(MoonAnimation.shaderTime(elapsed: 0, reduceMotion: true))
+                try write(frame, "reduce_motion")
+            }
+        }
+        try """
+        240 pt setup tiles at 1x and 2x on dark background RGB 41/255. Eighths 0 through 7 sample one 5.46 s period.
+        The microphone and the fn key rock 0.5 radians either side of facing front; eighths 2 and 6 are the extremes.
+        The downloading moon, at a fixed 52%, turns once in the same period.
+        """.write(to: directory.appendingPathComponent("render.txt"), atomically: true, encoding: .utf8)
+        print("Rendered 54 setup object frames on \(renderer.device.name)")
+    }
+
     static func renderEntrance(directory: URL) throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)

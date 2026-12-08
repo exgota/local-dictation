@@ -1,13 +1,20 @@
 import SwiftUI
 import TextProcessing
 
-/// Lists every correction learned from the user's edits, with how often it was seen and where, and removes them.
+/// Lists every correction learned from the user's edits, with how often it was seen and where, and removes them. Below
+/// them it lists the swaps by Names on screen that the user undid, which stay blocked until they are allowed again.
 struct LearnedCorrectionsSheet: View {
     @ObservedObject var settings: DictationSettings
     @ObservedObject private var store: LearnedCorrectionStore
     @Environment(\.dismiss) private var dismiss
     @State private var selection: Set<String> = []
+    @State private var blockedSelection: Set<LearnedCorrections.BlockedBoost> = []
     @State private var confirmsRemovingAll = false
+
+    private struct BlockedSwapRow: Identifiable {
+        let boost: LearnedCorrections.BlockedBoost
+        var id: LearnedCorrections.BlockedBoost { boost }
+    }
 
     init(settings: DictationSettings) {
         self.settings = settings
@@ -18,6 +25,7 @@ struct LearnedCorrectionsSheet: View {
 
     var body: some View {
         let entries = store.corrections.corrections
+        let blocked = store.corrections.blockedBoosts.map(BlockedSwapRow.init)
         VStack(alignment: .leading, spacing: 12) {
             Text("Learned Corrections").font(.headline)
             if store.isUnreadable {
@@ -46,6 +54,7 @@ struct LearnedCorrectionsSheet: View {
             }
             Text("A fix between two real words, or one that sounds unlike the original, needs one more.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !blocked.isEmpty { blockedSwaps(blocked) }
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -62,10 +71,37 @@ struct LearnedCorrectionsSheet: View {
         } message: { Text("Corrections you added yourself are kept.") }
     }
 
+    @ViewBuilder private func blockedSwaps(_ rows: [BlockedSwapRow]) -> some View {
+        Text("Blocked Swaps").font(.headline).padding(.top, 4)
+        Table(rows, selection: $blockedSelection) {
+            TableColumn("Replace") { row in Text(Self.replacedWords(row.boost)).help(Self.replacedWords(row.boost)) }
+            TableColumn("With") { row in Text(row.boost.term).help(row.boost.term) }
+            TableColumn("Blocked") { row in
+                Text(row.boost.blocked, format: .dateTime.month(.abbreviated).day().year()).foregroundStyle(.secondary)
+            }.width(96)
+        }
+        .tableStyle(.bordered(alternatesRowBackgrounds: true)).frame(height: 110)
+        .onDeleteCommand { allowAgain() }
+        Button("Allow Again", action: allowAgain).disabled(blockedSelection.isEmpty)
+        Text("You undid these swaps, so Names on screen no longer makes them.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The recognized words a blocked swap would replace. A block saved without them covers every word.
+    static func replacedWords(_ boost: LearnedCorrections.BlockedBoost) -> String {
+        boost.original.isEmpty ? "Any word" : boost.original
+    }
+
     /// "Applied, 3×" for a correction in use, "1 of 2" for one that awaits confirmation.
     static func status(_ entry: LearnedCorrections.Entry, threshold: Int) -> String {
         entry.isActive ? "Applied, \(entry.observations)×"
             : "\(entry.observations) of \(max(entry.observations + 1, entry.confirmationsRequired(threshold: threshold)))"
+    }
+
+    private func allowAgain() {
+        guard !blockedSelection.isEmpty else { return }
+        store.removeBlockedBoosts(blockedSelection)
+        blockedSelection = []
     }
 
     private func remove() {

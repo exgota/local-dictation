@@ -595,6 +595,22 @@ import XCTest
 
     // MARK: Interface
 
+    func testAllowingABlockedSwapAgainRemovesOnlyThatBlock() throws {
+        let store = LearnedCorrectionStore(fileURL: try settingsFile().deletingLastPathComponent().appendingPathComponent("learned-corrections.json"))
+        let customers = LearnedCorrections.BlockedBoost(term: "Kustomer", original: "customers", blocked: Date(timeIntervalSinceReferenceDate: 100))
+        let everyWord = LearnedCorrections.BlockedBoost(term: "Kioxia", original: "", blocked: Date(timeIntervalSinceReferenceDate: 200))
+        store.update {
+            $0.corrections = [self.entry("codec", "codex")]
+            $0.blockedBoosts = [everyWord, customers]
+        }
+        store.removeBlockedBoosts([customers])
+        XCTAssertEqual(store.corrections.blockedBoosts, [everyWord])
+        XCTAssertEqual(try LearnedCorrections.load(from: store.fileURL).blockedBoosts, [everyWord])
+        XCTAssertEqual(store.corrections.corrections.map(\.canonical), ["codex"])
+        XCTAssertEqual(LearnedCorrectionsSheet.replacedWords(customers), "customers")
+        XCTAssertEqual(LearnedCorrectionsSheet.replacedWords(everyWord), "Any word")
+    }
+
     func testStatusNamesTheObservationsStillNeeded() {
         var entry = LearnedCorrections.Entry(mishearing: "codec", canonical: "codex", observations: 3, isActive: true)
         XCTAssertEqual(LearnedCorrectionsSheet.status(entry, threshold: 1), "Applied, 3×")

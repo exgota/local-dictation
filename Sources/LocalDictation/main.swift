@@ -13,8 +13,9 @@ import SwiftUI
     private lazy var model = ModelController(computeTarget: settings.configuration.computeTarget)
     private lazy var controller = DictationController(settings: settings, permissions: permissions, model: model)
     private lazy var context = SettingsContext(settings: settings, permissions: permissions, model: model, controller: controller)
-    private lazy var settingsWindow = SettingsWindowController(context: context, checkForUpdates: { [weak self] in self?.checkForUpdates() }, showHistory: { [weak self] in self?.showHistory() })
+    private lazy var settingsWindow = SettingsWindowController(context: context, checkForUpdates: { [weak self] in self?.checkForUpdates() }, showHistory: { [weak self] in self?.showHistory() }, showReleaseNotes: { [weak self] in self?.showReleaseNotes() })
     private lazy var historyWindow = HistoryWindowController(pipeline: controller.pipeline)
+    private lazy var releaseNotesWindow = ReleaseNotesWindowController(openSettings: { [weak self] in self?.showSettings() })
     private let onboarding = OnboardingWindowController()
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
@@ -82,7 +83,9 @@ import SwiftUI
             dictationLog.error("command channel could not start: \(error.localizedDescription)")
         }
 
+        // Setup comes first. An upgrade that opens it shows the release notes at a later launch instead.
         if iconState.opensSetup { showOnboarding() }
+        else if ReleaseNotesAnnouncement().isDue { showReleaseNotes() }
         ApplicationPresence.shared.returnToMenuBarWithoutWindows()
         InstallationCheck.current().recordLaunch()
         // Source builds remain usable before the release signing key is configured.
@@ -159,8 +162,10 @@ import SwiftUI
         StatusMenu.populate(menu, state: StatusMenu.State(
             recording: controller.phase == .recording, trigger: settings.configuration.trigger,
             pasteChord: settings.configuration.repasteChord, pauseChord: settings.configuration.pauseChord,
+            offersEditSelection: settings.configuration.permitsSelectionEditing(availability: FoundationModelsRepairer.availability),
+            editShortcut: settings.configuration.editShortcut,
             canPaste: controller.lastTranscript != nil, showsHistory: settings.configuration.keepsHistory || controller.pipeline.hasStoredHistory,
-            paused: controller.isPaused, secureInput: controller.secureInput.holder,
+            paused: controller.isPaused, secureInput: controller.secureInput.holder, failure: controller.lastMessage,
             hasPendingUpdate: hasPendingUpdate), target: self)
     }
 
@@ -198,6 +203,7 @@ import SwiftUI
     @objc func checkForUpdates() { updaterController?.checkForUpdates(nil) }
 
     @objc func toggleDictation() { controller.toggle() }
+    @objc func toggleEditSelection() { controller.toggleEditSelection() }
     @objc func repasteLastTranscript() { controller.repasteLastTranscript() }
     @objc func togglePause() { controller.togglePause() }
 
@@ -206,6 +212,11 @@ import SwiftUI
     }
 
     @objc func showHistory() { historyWindow.show() }
+
+    private func showReleaseNotes() {
+        releaseNotesWindow.show()
+        ReleaseNotesAnnouncement().markShown()
+    }
 
     /// A change that could not be written stays in effect until the app quits. Try Again writes it again; a repeated
     /// failure shows the alert again.
@@ -257,13 +268,17 @@ if commandLineArguments.first == "--verify-speech-features", commandLineArgument
 }
 #endif
 #if DEBUG || MOON_DIAGNOSTICS
-if ["--render-menu", "--render-move-alert", "--render-download"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
+if ["--render-menu", "--render-move-alert", "--render-download", "--render-setup-objects", "--render-release-notes",
+    "--render-tab-icons"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
     MainActor.assumeIsolated {
         do {
             let directory = URL(fileURLWithPath: commandLineArguments[1])
             switch commandLineArguments[0] {
             case "--render-menu": try InterfaceDiagnostics.renderMenu(directory: directory)
             case "--render-move-alert": try InterfaceDiagnostics.renderMoveAlert(directory: directory)
+            case "--render-setup-objects": try MotionDiagnostics.renderSetupObjects(directory: directory)
+            case "--render-release-notes": try InterfaceDiagnostics.renderReleaseNotes(directory: directory)
+            case "--render-tab-icons": try InterfaceDiagnostics.renderTabIcons(directory: directory)
             default: try SetupDiagnostics.renderDownload(directory: directory)
             }
         } catch { print("Interface render failed: \(error)"); exit(1) }
@@ -379,6 +394,9 @@ if CommandChannel.runningInstance != nil {
 
 CrashReporter.install()
 MainActor.assumeIsolated {
+    // Before the delegate's settings create settings.json, whose presence tells an upgrade from a fresh install.
+    ReleaseNotesAnnouncement().recordFirstLaunch(
+        settingsFileExists: FileManager.default.fileExists(atPath: ApplicationFiles.configurationURL.path))
     let application = NSApplication.shared
     let delegate = ApplicationDelegate()
     application.delegate = delegate
