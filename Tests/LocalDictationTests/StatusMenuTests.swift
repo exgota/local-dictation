@@ -66,9 +66,9 @@ final class StatusMenuTests: XCTestCase {
         StatusMenu.populate(menu, state: .init(failure: FailureMessage.submissionHeldBack), target: nil)
         let row = try XCTUnwrap(menu.items.first)
         XCTAssertEqual(row.title, StatusMenu.failureTitle)
-        let lines = try XCTUnwrap(row.subtitle).split(separator: "\n")
-        XCTAssertEqual(lines.joined(separator: " "), FailureMessage.submissionHeldBack)
-        XCTAssertTrue(lines.allSatisfy { $0.count <= StatusMenu.failureLineLength })
+        XCTAssertEqual(row.subtitle, "Inserted, but not sent.\nPress ⌘Return to send.")
+        XCTAssertEqual(StatusMenu.wrapped("The speech model could not be loaded from this disk.", lineLength: 20),
+                       "The speech model\ncould not be loaded\nfrom this disk.")
         XCTAssertFalse(row.isEnabled)
         XCTAssertTrue(menu.items[1].isSeparatorItem)
         StatusMenu.populate(menu, state: .init(), target: nil)

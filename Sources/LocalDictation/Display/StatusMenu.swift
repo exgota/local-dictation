@@ -45,8 +45,8 @@ import DictationCore
     }
 
     static let failureTitle = "Last Action Not Completed"
-    /// A longer reason continues on another line rather than widening the menu.
-    static let failureLineLength = 44
+    /// A longer sentence continues on another line rather than widening the menu.
+    static let failureLineLength = 38
 
     static func populate(_ menu: NSMenu, state: State, target: AnyObject?) {
         menu.removeAllItems()
@@ -142,15 +142,20 @@ import DictationCore
         return failure
     }
 
-    /// `text` broken between words into lines of at most `lineLength` characters.
+    /// `text` with each sentence starting its own line, and broken between words into lines of at most `lineLength`
+    /// characters.
     static func wrapped(_ text: String, lineLength: Int) -> String {
-        text.split(separator: " ").reduce(into: [String]()) { lines, word in
-            if let line = lines.last, line.count + 1 + word.count <= lineLength {
+        var lines: [String] = []
+        var startsSentence = true
+        for word in text.split(separator: " ") {
+            if !startsSentence, let line = lines.last, line.count + 1 + word.count <= lineLength {
                 lines[lines.count - 1] = line + " " + word
             } else {
                 lines.append(String(word))
             }
-        }.joined(separator: "\n")
+            startsSentence = word.hasSuffix(".")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private static func item(_ title: String, symbol: String, _ action: Selector) -> NSMenuItem {
