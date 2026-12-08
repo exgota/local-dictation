@@ -4,7 +4,7 @@ import XCTest
 
 final class ContextVocabularyRankerTests: XCTestCase {
     private func terms(_ prefix: String, _ count: Int) -> [String] { (1...count).map { "\(prefix)\($0)" } }
-    private let ordinary: Set<String> = ["settings", "inbox", "general", "apple", "tuesday", "harbor", "lighthouse", "local", "dictation", "context", "harvesting", "cursor", "spacing", "snippets", "main", "readme"]
+    private let ordinary: Set<String> = ["settings", "inbox", "general", "apple", "tuesday", "harbor", "lighthouse", "local", "dictation", "context", "harvesting", "cursor", "spacing", "snippets", "main", "readme", "streaming", "transcription", "status", "menu", "text", "inserter", "swift"]
     private var isOrdinaryWord: (String) -> Bool { { [ordinary] in ordinary.contains($0) } }
 
     func testResultNeverExceedsTheCapOfTwentyFive() {
@@ -94,7 +94,62 @@ final class ContextVocabularyRankerTests: XCTestCase {
             repositoryName: "local-dictation", branch: "t3/context-harvesting-cursor-spacing-snippets",
             fileNames: ["StreamingTranscription.swift", "CorrectionObserver.swift", "README.md", "main.swift", "a3f9c2e1.patch", "fluid_audio_bridge.py"],
             isOrdinaryWord: isOrdinaryWord)
-        // Ordinary words, interface chrome, short parts and commit-like hex names are dropped.
-        XCTAssertEqual(terms, ["StreamingTranscription", "CorrectionObserver", "fluid", "audio", "bridge"])
+        // Ordinary words, compounds of them, interface chrome, short parts and commit-like hex names are dropped.
+        XCTAssertEqual(terms, ["CorrectionObserver", "fluid", "audio", "bridge"])
+    }
+
+    // MARK: Compounds of ordinary words
+
+    func testNamesSplitIntoTheirWords() {
+        func words(_ name: String) -> [String] { ContextVocabularyExtractor.nameWords(name) }
+        XCTAssertEqual(words("DictationSettings"), ["dictation", "settings"])
+        XCTAssertEqual(words("statusMenu"), ["status", "menu"])
+        XCTAssertEqual(words("text_inserter-view.swift"), ["text", "inserter", "view", "swift"])
+        XCTAssertEqual(words("HTTPServer"), ["http", "server"])
+        XCTAssertEqual(words("APIs"), ["apis"])
+        XCTAssertEqual(words("Zor2Menu"), ["zor2", "menu"])
+        XCTAssertEqual(words("Kioxia"), ["kioxia"])
+    }
+
+    func testScreenDropsCompoundsOfOrdinaryWordsUnlessTheyAreUserTerms() {
+        let texts = ["TextInserter.swift", "Fix the StatusMenu and DictationSettings before ZorblaxMenu ships to Harbor and Harbor."]
+        let terms = ContextVocabularyExtractor.screenTerms(in: texts, isOrdinaryWord: isOrdinaryWord)
+        XCTAssertEqual(Set(terms), ["ZorblaxMenu", "Harbor"])
+        let withUserTerm = ContextVocabularyExtractor.screenTerms(
+            in: texts, isOrdinaryWord: isOrdinaryWord, userTerms: ["statusmenu"])
+        XCTAssertEqual(Set(withUserTerm), ["StatusMenu", "ZorblaxMenu", "Harbor"])
+    }
+
+    func testDroppedCompoundsDoNotTakeScreenSlots() {
+        let terms = ContextVocabularyExtractor.screenTerms(
+            in: ["StatusMenu TextInserter DictationSettings Kioxia"], isOrdinaryWord: isOrdinaryWord, maximumCount: 1)
+        XCTAssertEqual(terms, ["Kioxia"])
+    }
+
+    func testDeveloperDropsCompoundFileNamesUnlessTheyAreUserTerms() {
+        let fileNames = ["StatusMenu.swift", "TextInserter.swift", "ZorblaxMenu.swift"]
+        func terms(_ userTerms: [String]) -> [String] {
+            ContextVocabularyExtractor.developerTerms(
+                repositoryName: nil, branch: nil, fileNames: fileNames, isOrdinaryWord: isOrdinaryWord, userTerms: userTerms)
+        }
+        XCTAssertEqual(terms([]), ["ZorblaxMenu"])
+        XCTAssertEqual(terms(["TextInserter"]), ["TextInserter", "ZorblaxMenu"])
+    }
+
+    func testSpellCheckerSettlesWordsTheListLacksAndUserTermsStay() async {
+        let candidates = ContextVocabularyRanker.Candidates(
+            screen: ["RuntimeStatus", "ZorblaxStatus", "CoreML", "Kioxia", "FormatterMenu"],
+            developer: ["status_runtime", "runtime_zorblax"],
+            personal: ["FormatterMenu"])
+        let filtered = await ContextVocabularyRanker.removingOrdinaryCompounds(
+            from: candidates, isOrdinaryWord: { ["status", "menu"].contains($0) },
+            unrecognizedWords: { words in
+                // Neither a listed word nor a two-letter abbreviation is asked about.
+                XCTAssertEqual(words, ["formatter", "kioxia", "runtime", "zorblax"])
+                return ["kioxia", "zorblax"]
+            })
+        XCTAssertEqual(filtered.screen, ["ZorblaxStatus", "CoreML", "Kioxia", "FormatterMenu"])
+        XCTAssertEqual(filtered.developer, ["runtime_zorblax"])
+        XCTAssertEqual(filtered.personal, ["FormatterMenu"])
     }
 }

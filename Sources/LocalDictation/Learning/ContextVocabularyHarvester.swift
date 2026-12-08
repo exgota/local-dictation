@@ -33,6 +33,9 @@ struct ContextVocabularyRequest: @unchecked Sendable {
 /// only `.git/HEAD` and file names inside the resolved repository, never in a folder macOS guards with a privacy
 /// prompt. Tier 3 is the user's own vocabulary.
 ///
+/// Tiers 1 and 2 never offer a compound of ordinary words, such as a file named `StatusMenu`, unless the user's own
+/// vocabulary holds it.
+///
 /// Every Accessibility element answers within 50 ms or is skipped, and the whole harvest stops adding work after
 /// `harvestBudget`. The terms live only in memory for the one dictation: they are never logged, written to disk, or
 /// added to a repair request.
@@ -82,7 +85,8 @@ enum ContextVocabularyHarvester {
                 }
                 let ordinary = WordLexicon.system.isOrdinaryWord
                 var candidates = ContextVocabularyRanker.Candidates(personal: request.personalTerms)
-                let screen = ContextVocabularyExtractor.screenCandidates(in: window.texts, isOrdinaryWord: ordinary)
+                let screen = ContextVocabularyExtractor.screenCandidates(
+                    in: window.texts, isOrdinaryWord: ordinary, userTerms: request.personalTerms)
                 candidates.screen = screen.map(\.term)
                 let checkSpelling = screen.filter(\.needsSpellCheck).map(\.term)
                 if request.harvestsDeveloper, monotonicSeconds() < deadline {
@@ -90,7 +94,7 @@ enum ContextVocabularyHarvester {
                                                           titles: window.titles, deadline: deadline)
                     candidates.developer = ContextVocabularyExtractor.developerTerms(
                         repositoryName: developer.repositoryName, branch: developer.branch, fileNames: developer.recentFileNames,
-                        isOrdinaryWord: ordinary)
+                        isOrdinaryWord: ordinary, userTerms: request.personalTerms)
                 }
                 continuation.resume(returning: (candidates, checkSpelling))
             }
@@ -102,6 +106,9 @@ enum ContextVocabularyHarvester {
             let unknown = await WordLexicon.unrecognizedScreenWords(words, before: deadline)
             candidates.screen.removeAll { checkSpelling.contains($0) && !unknown.contains($0.lowercased()) }
         }
+        candidates = await ContextVocabularyRanker.removingOrdinaryCompounds(
+            from: candidates, isOrdinaryWord: { WordLexicon.system.isOrdinaryWord($0) },
+            unrecognizedWords: { await WordLexicon.unrecognizedScreenWords($0, before: deadline) })
         guard !IsSecureEventInputEnabled() else { return [] }
         return ContextVocabularyRanker.rank(candidates, excludedTerms: request.excludedTerms)
     }

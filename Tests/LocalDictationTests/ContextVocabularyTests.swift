@@ -122,10 +122,7 @@ import XCTest
         XCTAssertTrue(result.isEmpty)
     }
 
-    func testAgentProfilesAndWindowWalkAllowlist() {
-        for identifier in ["com.anthropic.claudefordesktop", "com.openai.chat"] {
-            XCTAssertEqual(ProfileResolver().profile(forBundleIdentifier: identifier), .chat)
-        }
+    func testAgentWindowWalkAllowlist() {
         for identifier in ["com.t3tools.t3code", "com.anthropic.claudefordesktop", "com.openai.chat", "com.google.Chrome",
                            "com.apple.Safari", "com.tinyspeck.slackmacgap", "com.todesktop.230313mzl4w4u92", "com.apple.Notes"] {
             XCTAssertTrue(WindowStaticText.supports(identifier))

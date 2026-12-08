@@ -4,13 +4,10 @@ import Foundation
 
 /// On-device acoustic vocabulary boosting powered by FluidAudio's parakeet-ctc-110m keyword spotter.
 ///
-/// Gate 2 dev-calibrated defaults (`cbw: 0.50`, `minSimilarity: 0.65`, `itnDefaultConfig`, candidate-gated via
-/// `hasCTCRescoringCandidates`, and filtered through `VocabularyEditSafetyGuard`). The term cap is 25, the winner on
-/// the 772-clip held-out Gate 2 set; the dev figures below were measured with a cap of 40:
-/// - Lifts contextual-earnings22 dev hard-term recall from 53.85% -> 76.92% (+23.1 pts, above Canto-2's 69.2% bar)
-/// - Keeps false flips at 2.00% full / 3.00% target-withheld (below the 3.75% bar)
-/// - 0 added negation or digit flips across all 203 measured clips
-/// - ~18 ms median CTC inference on windows with candidates (0 ms on candidate-free windows; ~56 ms total median)
+/// The defaults (`cbw: 0.50`, `minSimilarity: 0.65`, `itnDefaultConfig`, candidate-gated via
+/// `hasCTCRescoringCandidates`, and filtered through `VocabularyEditSafetyGuard`) were calibrated on the
+/// contextual-earnings22 dev split, and the cap of 25 terms won on its held-out test split.
+/// `docs/measurements/v2-names-on-screen.txt` holds the test split results and the commands that produce them.
 public actor VocabularyBooster {
     public struct Configuration: Sendable, Equatable {
         public var cbw: Float
@@ -152,95 +149,98 @@ public actor VocabularyBooster {
             return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
         }
         var replacements: [VocabularyBoostReplacement] = []
+        var spans: [ReplacedSpan] = []
         for replacement in applied {
             guard let replacementWord = replacement.replacementWord,
                   VocabularyEditSafetyGuard.isSafeReplacement(
                     original: replacement.originalWord,
                     replacement: replacementWord
                   ),
-                  vocabulary.blockList.permits(original: replacement.originalWord, term: replacementWord)
+                  vocabulary.blockList.permits(original: replacement.originalWord, term: replacementWord),
+                  let words = replacement.wordRange
             else {
                 return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
             }
             replacements.append(VocabularyBoostReplacement(original: replacement.originalWord, term: replacementWord))
+            spans.append(ReplacedSpan(
+                words: words, replacementWordCount: replacementWord.split(whereSeparator: \.isWhitespace).count))
         }
 
-        let projectedTimings = Self.projectWordTimings(
-            originalTimings: tokenTimings,
-            rescoredText: output.text
-        )
+        guard let rescoredTimings = Self.rescoredTimings(
+            originalTimings: tokenTimings, rescoredText: output.text, replacedSpans: spans
+        ) else {
+            return RescoreResult(text: text, tokenTimings: tokenTimings, wasModified: false, hadCandidates: true)
+        }
         return RescoreResult(
             text: output.text,
-            tokenTimings: projectedTimings ?? tokenTimings,
+            tokenTimings: rescoredTimings,
             wasModified: true,
             hadCandidates: true,
             replacements: replacements
         )
     }
 
-    /// Re-projects rescored words onto monotonic word-level `TokenTiming` entries so `TranscriptOverlapMerger`
-    /// keeps exact `reconstructed == expected` consistency across 14.5 s windows.
-    static func projectWordTimings(originalTimings: [TokenTiming], rescoredText: String) -> [TokenTiming]? {
-        let newWords = rescoredText.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !newWords.isEmpty, let firstTime = originalTimings.first?.startTime,
-              let lastTime = originalTimings.last?.endTime, lastTime >= firstTime else {
-            return nil
-        }
+    /// One replacement: the half-open range of recognized words it covers and the number of words it writes.
+    struct ReplacedSpan {
+        let words: Range<Int>
+        let replacementWordCount: Int
+    }
 
-        // Group original token pieces into word spans with start/end timestamps.
-        var origSpans: [(word: String, start: Double, end: Double)] = []
-        var curWord = ""
-        var curStart = firstTime
-        var curEnd = firstTime
-        for token in originalTimings {
-            let piece = TranscriptUnknownMarker.remove(fromPiece: token.token).replacingOccurrences(of: "▁", with: " ")
-            guard !piece.isEmpty else { continue }
-            let parts = piece.split(separator: " ", omittingEmptySubsequences: false)
-            for (index, part) in parts.enumerated() {
-                if index > 0 || curWord.isEmpty {
-                    if !curWord.isEmpty {
-                        origSpans.append((curWord, curStart, curEnd))
-                        curWord = ""
-                    }
-                    curStart = token.startTime
-                }
-                curWord += part
-                curEnd = token.endTime
+    /// The recognizer's token timings with the tokens of each replaced span joined into one that spells the replacement
+    /// and lasts from the span's first token to its last. Every other token is unchanged, so `TranscriptOverlapMerger`
+    /// still aligns overlapping windows by when each word was spoken. Nil when the spans do not account for
+    /// `rescoredText`.
+    static func rescoredTimings(
+        originalTimings: [TokenTiming], rescoredText: String, replacedSpans: [ReplacedSpan]
+    ) -> [TokenTiming]? {
+        let recognizedWords = wordTokenRanges(originalTimings)
+        let rescoredWords = rescoredText.split(whereSeparator: \.isWhitespace)
+        var joinedTokens: [(range: Range<Int>, timing: TokenTiming)] = []
+        // Rescored words minus recognized words ahead of the span being placed.
+        var wordCountChange = 0
+        var precedingWordEnd = 0
+        for span in replacedSpans.sorted(by: { $0.words.lowerBound < $1.words.lowerBound }) {
+            let start = span.words.lowerBound + wordCountChange
+            let end = start + span.replacementWordCount
+            guard !span.words.isEmpty, span.words.lowerBound >= precedingWordEnd,
+                  span.words.upperBound <= recognizedWords.count,
+                  start >= 0, end > start, end <= rescoredWords.count else { return nil }
+            let tokens = recognizedWords[span.words.lowerBound].lowerBound..<recognizedWords[span.words.upperBound - 1].upperBound
+            let first = originalTimings[tokens.lowerBound]
+            let last = originalTimings[tokens.upperBound - 1]
+            joinedTokens.append((tokens, TokenTiming(
+                token: " " + rescoredWords[start..<end].joined(separator: " "), tokenId: first.tokenId,
+                startTime: first.startTime, endTime: last.endTime, confidence: 1)))
+            wordCountChange += span.replacementWordCount - span.words.count
+            precedingWordEnd = span.words.upperBound
+        }
+        var timings = originalTimings
+        for joined in joinedTokens.reversed() { timings.replaceSubrange(joined.range, with: [joined.timing]) }
+
+        // The merger accepts a window only when its tokens spell its text.
+        var merger = TranscriptOverlapMerger()
+        let tokens = timings.map { TranscriptOverlapMerger.Token(piece: $0.token, start: $0.startTime, end: $0.endTime) }
+        return merger.append(text: rescoredText, tokens: tokens, windowStart: 0) ? timings : nil
+    }
+
+    /// The tokens of each recognized word, grouped as the rescorer groups them, so its word ranges index this list. A
+    /// token that is only a word boundary, which the model writes ahead of some numbers, belongs to no word; the
+    /// rescorer therefore reports no token range for a phrase that crosses one.
+    private static func wordTokenRanges(_ timings: [TokenTiming]) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var current: Range<Int>?
+        for (index, timing) in timings.enumerated() {
+            let token = timing.token
+            guard !token.isEmpty, token != "<blank>", token != "<pad>" else { continue }
+            let text = stripWordBoundaryPrefix(token).trimmingCharacters(in: .whitespaces)
+            if isWordBoundary(token) || current == nil {
+                if let word = current { ranges.append(word) }
+                current = text.isEmpty ? nil : index..<(index + 1)
+            } else if let word = current {
+                current = word.lowerBound..<(index + 1)
             }
         }
-        if !curWord.isEmpty {
-            origSpans.append((curWord, curStart, curEnd))
-        }
-        guard !origSpans.isEmpty else { return nil }
-
-        // If word counts match (common single-word swap), map 1:1 with exact timestamps.
-        if origSpans.count == newWords.count {
-            return zip(newWords, origSpans).enumerated().map { idx, pair in
-                let prefix = idx == 0 ? "" : " "
-                return TokenTiming(
-                    token: prefix + pair.0,
-                    tokenId: 0,
-                    startTime: pair.1.start,
-                    endTime: max(pair.1.start, pair.1.end),
-                    confidence: 1.0
-                )
-            }
-        }
-
-        // Otherwise linearly interpolate monotonic timestamps across the window's [firstTime, lastTime] span.
-        let totalDuration = max(lastTime - firstTime, 0.001)
-        let step = totalDuration / Double(newWords.count)
-        return newWords.enumerated().map { idx, word in
-            let start = firstTime + Double(idx) * step
-            let end = firstTime + Double(idx + 1) * step
-            let prefix = idx == 0 ? "" : " "
-            return TokenTiming(
-                token: prefix + word,
-                tokenId: 0,
-                startTime: start,
-                endTime: max(start, end),
-                confidence: 1.0
-            )
-        }
+        if let word = current { ranges.append(word) }
+        return ranges
     }
 }
