@@ -195,6 +195,8 @@ final class StatusMenuTests: XCTestCase {
     }
 
     @MainActor func testPasteKeyEquivalentActuallyInvokesTheMenuAction() throws {
+        // The menu sends its action through the application object, which no earlier test is certain to have created.
+        _ = NSApplication.shared
         let target = MenuActionTarget()
         let menu = NSMenu()
         StatusMenu.populate(menu, state: .init(canPaste: true), target: target)
