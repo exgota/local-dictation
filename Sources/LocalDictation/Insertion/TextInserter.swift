@@ -368,10 +368,12 @@ enum Accessibility {
 
     /// Probes the target's focused element, then inserts `text`, fitted to the characters around the insertion point
     /// by `CursorInsertionFormatter`. Text is never sent to a different element. `profile` defaults to the built-in
-    /// profile of the target's application. `onFormatted` receives the text as it is sent, before it lands.
+    /// profile of the target's application. A text that opens with the saved text of one of `snippets` keeps its letter
+    /// case. `onFormatted` receives the text as it is sent, before it lands.
     /// `onLanded` runs after Accessibility confirms arrival, or on the first clipboard read before the clipboard is restored.
     static func insert(
-        _ text: String, into target: InsertionTarget, profile: TranscriptProfile? = nil, clipboardChangeCount: Int? = nil,
+        _ text: String, into target: InsertionTarget, profile: TranscriptProfile? = nil, snippets: [VoiceSnippet] = [],
+        clipboardChangeCount: Int? = nil,
         onLanded: @escaping @MainActor () -> Void = {}, onFormatted: @MainActor (String) -> Void = { _ in }
     ) async -> InjectionOutcome {
         let clipboardChangeCount = clipboardChangeCount ?? NSPasteboard.general.changeCount
@@ -391,16 +393,19 @@ enum Accessibility {
             applicationIgnoresAccessibilityInsertion: applicationsIgnoringAccessibilityInsertion.contains(target.applicationKey))
         let inserter = TextInserter(target: target, element: element, clipboardChangeCount: clipboardChangeCount, onLanded: onLanded)
         let profile = profile ?? ProfileResolver().profile(forBundleIdentifier: target.bundleIdentifier)
-        let formatted = formattedText(text, profile: profile, surroundings: Accessibility.surroundings(of: element))
+        let formatted = formattedText(text, profile: profile, snippets: snippets,
+                                      surroundings: Accessibility.surroundings(of: element))
         onFormatted(formatted)
         return await InjectionChain.run(formatted, decision: decision, injector: inserter)
     }
 
-    static func formattedText(_ text: String, profile: TranscriptProfile,
+    static func formattedText(_ text: String, profile: TranscriptProfile, snippets: [VoiceSnippet] = [],
                               surroundings: @autoclosure () -> CursorInsertionFormatter.Surroundings?) -> String {
         CursorInsertionFormatter.format(
             text, surroundings: profile == .terminal ? nil : surroundings(), profile: profile,
-            adjustsCapitalization: profile.defaultOptions().capitalizeFirst, isOrdinaryWord: WordLexicon.system.isOrdinaryWord)
+            adjustsCapitalization: profile.defaultOptions().capitalizeFirst
+                && !VoiceSnippetExpander.opensWithExpansion(text, snippets: snippets),
+            isOrdinaryWord: WordLexicon.system.isOrdinaryWord)
     }
 
     /// Replaces the target's current selection with `text` by paste only, so the application records one change that its

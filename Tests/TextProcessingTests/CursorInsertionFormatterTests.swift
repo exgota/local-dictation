@@ -30,6 +30,36 @@ final class CursorInsertionFormatterTests: XCTestCase {
         XCTAssertEqual(format("name", before: " @", profile: .verbatim), "name")
     }
 
+    func testSpaceAfterAClosingStraightQuoteOrBacktick() {
+        XCTAssertEqual(format("then", before: "o\"", profile: .verbatim), " then")
+        XCTAssertEqual(format("then", before: ".\"", profile: .verbatim), " then")
+        XCTAssertEqual(format("then", before: "s'", profile: .verbatim), " then")
+        XCTAssertEqual(format("then", before: "s`", profile: .code), " then")
+        XCTAssertEqual(format("then", before: ")`", profile: .code), " then")
+    }
+
+    func testNoSpaceAfterAnOpeningStraightQuoteOrBacktick() {
+        for before in [" \"", "\n'", " `", "(\"", "=\"", ":\"", "[`", "``", "\"'"] {
+            XCTAssertEqual(format("main", before: before, profile: .code), "main", before)
+        }
+        XCTAssertEqual(format("main", before: "\"", beginsField: true, profile: .code), "main")
+    }
+
+    func testSpaceAfterAnEllipsisOrEmoji() {
+        for before in ["t…", "k 🎉", "❤️", "👍🏽", "🇺🇸"] {
+            XCTAssertEqual(format("then", before: before, profile: .verbatim), " then", before)
+        }
+        XCTAssertEqual(format(", then", before: " 🎉", profile: .verbatim), ", then")
+        // "#" is an emoji to Unicode, and still starts an identifier here.
+        XCTAssertEqual(format("name", before: " #", profile: .verbatim), "name")
+    }
+
+    func testClosingQuoteAtTheEndOfTheTextIsSeparatedFromTheNextWord() {
+        XCTAssertEqual(format("say \"yes\"", before: "o ", after: "and", profile: .verbatim), "say \"yes\" ")
+        XCTAssertEqual(format("say \"", before: "o ", after: "and", profile: .verbatim), "say \"")
+        XCTAssertEqual(format("run `make`", before: "o ", after: "in", profile: .code), "run `make` ")
+    }
+
     func testNoSpaceBeforePunctuation() {
         XCTAssertEqual(format(", and then", before: "ok", profile: .verbatim), ", and then")
     }

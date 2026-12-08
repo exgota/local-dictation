@@ -71,6 +71,16 @@ final class ProfileResolverTests: XCTestCase {
         for identifier in chat { XCTAssertEqual(resolver.profile(forBundleIdentifier: identifier), .chat) }
     }
 
+    func testAgentApplicationsKeepDictationAsSpokenUnlessTheUserChoosesChat() {
+        let spoken = "check why the trial period ends early"
+        for identifier in ["com.anthropic.claudefordesktop", "com.openai.chat"] {
+            let profile = ProfileResolver().profile(forBundleIdentifier: identifier)
+            XCTAssertEqual(profile, .verbatim)
+            XCTAssertEqual(TranscriptProcessor().process(spoken, options: profile.defaultOptions(), corrections: .init()), spoken)
+            XCTAssertEqual(ProfileResolver(overrides: [identifier: .chat]).profile(forBundleIdentifier: identifier), .chat)
+        }
+    }
+
     func testUnknownAndMissingBundleUseConfiguredDefault() {
         XCTAssertEqual(ProfileResolver().profile(forBundleIdentifier: "com.example.Notes"), .verbatim)
         XCTAssertEqual(ProfileResolver().profile(forBundleIdentifier: nil), .verbatim)

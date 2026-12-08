@@ -1,10 +1,11 @@
 import AppKit
 import DictationCore
+import TextProcessing
 
 /// Explicit recovery is available during recording, transcription and an earlier delivery.
 @MainActor enum LastTranscriptPaste {
     static func perform(
-        text: String?, target: InsertionTarget?,
+        text: String?, target: InsertionTarget?, snippets: [VoiceSnippet] = [],
         insert: (@MainActor (String, InsertionTarget) async -> InjectionOutcome)? = nil,
         copy: (@MainActor (String) -> Bool)? = nil,
         onInserted: @MainActor () -> Void = {},
@@ -16,7 +17,9 @@ import DictationCore
         }
         // Explicit recovery starts a new clipboard boundary, so a parked transcript can be pasted later.
         let clipboardChangeCount = NSPasteboard.general.changeCount
-        let insert = insert ?? { await TextInserter.insert($0, into: $1, clipboardChangeCount: clipboardChangeCount) }
+        let insert = insert ?? {
+            await TextInserter.insert($0, into: $1, snippets: snippets, clipboardChangeCount: clipboardChangeCount)
+        }
         let copy = copy ?? { TextInserter.placeOnClipboardIfUnchanged($0, since: clipboardChangeCount) }
         guard let target else {
             let copied = copy(text)

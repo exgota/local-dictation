@@ -21,9 +21,11 @@ public enum CursorInsertionFormatter {
     }
 
     /// Characters after which a word needs a separating space.
-    private static let closingPunctuation: Set<Character> = [".", ",", ";", ":", "!", "?", ")", "]", "}", "”", "’", "%"]
+    private static let closingPunctuation: Set<Character> = [".", ",", ";", ":", "!", "?", "…", ")", "]", "}", "”", "’", "%"]
     /// Characters a word joins directly: openings, connectors and symbols that start an identifier or address.
-    private static let joiningCharacters: Set<Character> = ["(", "[", "{", "“", "‘", "/", "\\", "-", "–", "—", "@", "#", "$", "_", "~", "'", "\"", "`", "=", "+", "*", "<", "&", "|", "^"]
+    private static let joiningCharacters: Set<Character> = ["(", "[", "{", "“", "‘", "/", "\\", "-", "–", "—", "@", "#", "$", "_", "~", "=", "+", "*", "<", "&", "|", "^"]
+    /// Marks that open and close with the same character. What stands before one tells which it is.
+    private static let straightMarks: Set<Character> = ["'", "\"", "`"]
     private static let sentenceEnds: Set<Character> = [".", "!", "?"]
     /// Punctuation that may follow a word without a space.
     private static let trailingPunctuation: Set<Character> = [".", ",", ";", ":", "!", "?", ")", "]", "}", "”", "’"]
@@ -47,7 +49,7 @@ public enum CursorInsertionFormatter {
         if let previous, previous.isWhitespace || previous.isNewline {
             // The field already separates the words.
             while let first = result.first, first == " " || first == "\t" { result.removeFirst() }
-        } else if let previous, let first = result.first, needsSpace(after: previous, before: first) {
+        } else if let first = result.first, needsSpace(after: surroundings.before, before: first) {
             result = " " + result
         }
 
@@ -64,17 +66,33 @@ public enum CursorInsertionFormatter {
                 if sentenceEnds.contains(next) || next == ",", let last = result.last, sentenceEnds.contains(last) {
                     result.removeLast()
                 }
-            } else if next.isLetter || next.isNumber, let last = result.last, !last.isWhitespace, !joiningCharacters.contains(last) {
+            } else if next.isLetter || next.isNumber, let last = result.last, !last.isWhitespace,
+                      !joinsFollowingWord(surroundings.before + result) {
                 result += " "
             }
         }
         return result
     }
 
-    private static func needsSpace(after previous: Character, before first: Character) -> Bool {
-        guard !first.isWhitespace, !trailingPunctuation.contains(first) else { return false }
-        if joiningCharacters.contains(previous) { return false }
+    private static func needsSpace(after preceding: String, before first: Character) -> Bool {
+        guard let previous = preceding.last, !first.isWhitespace, !trailingPunctuation.contains(first),
+              !joinsFollowingWord(preceding) else { return false }
         return previous.isLetter || previous.isNumber || closingPunctuation.contains(previous)
+            || straightMarks.contains(previous) || isEmoji(previous)
+    }
+
+    /// Whether the next word attaches directly to the end of `text`. A straight quote or backtick takes it when it is
+    /// an opening one: at the start of the field, or after a space, a colon, another mark or a joining character.
+    private static func joinsFollowingWord(_ text: String) -> Bool {
+        guard let last = text.last else { return false }
+        guard straightMarks.contains(last) else { return joiningCharacters.contains(last) }
+        guard let previous = text.dropLast().last else { return true }
+        return previous.isWhitespace || previous == ":" || straightMarks.contains(previous) || joiningCharacters.contains(previous)
+    }
+
+    /// Digits and "#" count as emoji in Unicode, so only pictures drawn as emoji count here.
+    private static func isEmoji(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0 == "\u{FE0F}" }
     }
 
     private static func adjustCapitalization(

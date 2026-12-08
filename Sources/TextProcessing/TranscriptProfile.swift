@@ -118,7 +118,7 @@ public struct ProfileResolver: Codable, Equatable, Sendable {
         ]
         let chat = [
             "com.tinyspeck.slackmacgap", "com.hnc.Discord", "ru.keepcoder.Telegram", "net.whatsapp.WhatsApp",
-            "com.apple.MobileSMS", "com.anthropic.claudefordesktop", "com.openai.chat",
+            "com.apple.MobileSMS",
         ]
         for identifier in suppressed { profiles[identifier] = .suppressed }
         for identifier in terminal { profiles[identifier] = .terminal }

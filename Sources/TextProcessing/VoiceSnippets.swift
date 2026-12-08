@@ -56,6 +56,18 @@ public enum VoiceSnippetExpander {
         return result
     }
 
+    /// Whether `text` begins with a snippet's saved text, whose letter case must stay as saved.
+    public static func opensWithExpansion(_ text: String, snippets: [VoiceSnippet]) -> Bool {
+        let opening = text.drop(while: \.isWhitespace)
+        return snippets.contains { snippet in
+            let saved = snippet.expansion.drop(while: \.isWhitespace)
+            guard let end = saved.last, opening.hasPrefix(saved) else { return false }
+            // Saved text that ends in a word must end a word here too, so a saved "the" does not claim "there".
+            guard end.isLetter || end.isNumber, let following = opening.dropFirst(saved.count).first else { return true }
+            return !(following.isLetter || following.isNumber)
+        }
+    }
+
     /// The trigger's words as they are compared.
     public static func normalizedWords(_ phrase: String) -> [String] {
         wordRanges(in: phrase).map { key(String(phrase[$0])) }

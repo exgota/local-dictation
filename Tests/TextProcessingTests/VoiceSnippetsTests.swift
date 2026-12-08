@@ -36,6 +36,15 @@ final class VoiceSnippetsTests: XCTestCase {
         XCTAssertEqual(VoiceSnippetExpander.expand("", snippets: snippets), "")
     }
 
+    func testTextThatOpensWithSavedTextIsRecognized() {
+        XCTAssertTrue(VoiceSnippetExpander.opensWithExpansion("https://calendly.com/example/30min", snippets: snippets))
+        XCTAssertTrue(VoiceSnippetExpander.opensWithExpansion(" One Apple Park Way, then.", snippets: snippets))
+        XCTAssertFalse(VoiceSnippetExpander.opensWithExpansion("Go to One Apple Park Way.", snippets: snippets))
+        XCTAssertFalse(VoiceSnippetExpander.opensWithExpansion("One Apple Park Wayside", snippets: snippets))
+        XCTAssertFalse(VoiceSnippetExpander.opensWithExpansion("one apple park way", snippets: snippets))
+        XCTAssertFalse(VoiceSnippetExpander.opensWithExpansion("Anything", snippets: [VoiceSnippet(trigger: "blank", expansion: " ")]))
+    }
+
     func testSnippetWithoutIdentifierDecodes() throws {
         let decoded = try JSONDecoder().decode([VoiceSnippet].self, from: Data(#"[{"trigger": "my calendly", "expansion": "x"}]"#.utf8))
         XCTAssertEqual(decoded.map(\.trigger), ["my calendly"])
