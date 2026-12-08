@@ -97,6 +97,8 @@ final class SettingsCopyAndRulesTests: XCTestCase {
     }
 
     @MainActor func testRuleMenuShowsAndChangesTheStyle() throws {
+        // The menu sends its action through the application object, which no earlier test is certain to have created.
+        _ = NSApplication.shared
         var style = ApplicationTextStyle.formatted
         let binding = Binding(get: { style }, set: { style = $0 })
         let hosting = NSHostingController(rootView: ApplicationStylePopUpButton(title: "Text style for Notes", selection: binding).fixedSize())

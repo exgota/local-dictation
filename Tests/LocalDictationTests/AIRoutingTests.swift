@@ -274,6 +274,8 @@ final class AIRoutingTests: XCTestCase {
     }
 
     @MainActor func testRouteMenuListsEachProviderUnderItsNameAndKeepsLongCatalogsInSubmenus() throws {
+        // The menu sends its action through the application object, which no earlier test is certain to have created.
+        _ = NSApplication.shared
         let claude = [CloudModel(id: "claude-haiku-5-5", title: "Claude Haiku 5.5"), .init(id: "claude-sonnet-5-5", title: "Claude Sonnet 5.5")]
         let router = [CloudModel(id: "openai/gpt-6-luna", title: "GPT-6 Luna", vendor: "OpenAI"),
                       .init(id: "sample/second", title: "Second model", vendor: "Sample")]

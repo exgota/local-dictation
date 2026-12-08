@@ -147,6 +147,8 @@ import XCTest
     }
 
     @MainActor func testDimmedAppleIntelligenceItemKeepsTheStoredRouteAndRejectsChoice() throws {
+        // The menu sends its action through the application object, which no earlier test is certain to have created.
+        _ = NSApplication.shared
         var route = AIRoute.appleIntelligence, writes = 0
         let contents = AIRoutePopUpButton.Contents(purpose: .repair, route: route, selectedModel: nil,
                                                    availability: .disabledInSystemSettings, sections: [])
