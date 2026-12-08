@@ -5,7 +5,8 @@ and Xcode with Swift 6.2 or later. Packaging the app also requires the Metal Too
 [README.md](README.md) covers installing a prebuilt copy.
 
 ```sh
-./build_application.sh
+./build_application.sh             # with the signing identity below
+./build_application.sh --ad-hoc    # without it, for a local build
 ```
 
 The script builds the release product, assembles `dist/Local Dictation.app`, signs it, verifies the signature and
@@ -163,8 +164,9 @@ across rebuilds. The certificate is self-signed:
 | Certificate SHA-1 | 08C3908B94C45A28C421181CAD0B367880EBCE86 |
 | Configuration | `Packaging/signing-certificate.cnf` (code signing extended key usage, self-signed) |
 
-`build_application.sh` looks the identity up by common name. Without it the app is signed ad hoc, and macOS asks for
-the permissions again after every build. To recreate the identity on another Mac:
+`build_application.sh` looks the identity up by common name. Without it the script stops before building, so a release
+can never go out with another signature by accident. `--ad-hoc` signs ad hoc instead, and macOS then asks for the
+permissions again after every build. To recreate the identity on another Mac:
 
 1. Generate a certificate and key from `Packaging/signing-certificate.cnf` with OpenSSL.
 2. Import the certificate and key into the login keychain.
@@ -258,10 +260,10 @@ swift build -c release --product CorrectionLearningBenchmark
 Sparkle 2.10.1 is pinned in `Package.swift`. The app carries the `com.apple.security.cs.disable-library-validation`
 entitlement: the self-signed identity has no Apple team ID, and the hardened runtime otherwise refuses to load the
 embedded Sparkle framework ("different Team IDs"). Sparkle's own helpers load only system libraries and need no
-exception. The build embeds its framework, XPC services and helpers, signing inside out with the existing identity
-lookup and ad hoc fallback. Run `build_application.sh` only in the logged-in desktop session: it **installs** the app,
-and SSH cannot see the signing identity that preserves Microphone and Accessibility grants. Over SSH, use `swift build`
-and `swift test`.
+exception. The build embeds its framework, XPC services and helpers, signing inside out with the same identity. Run
+`build_application.sh` only in the logged-in desktop session: it **installs** the app, and SSH cannot see the signing
+identity that preserves Microphone and Accessibility grants. Over SSH, use `swift build` and `swift test`. Do not pass
+`--ad-hoc` for a release.
 
 Scheduled checks use Sparkle's gentle reminder delegate. Near launch, Sparkle can show its standard alert in
 immediate focus. Otherwise Install Update… appears in the menu's third group, above Settings….
