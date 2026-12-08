@@ -66,8 +66,8 @@ before 1.1 cannot check, so install the latest version by hand once.
   transcribed, and once the text is in, the app presses ⌘↩ in that field, which sends the message in most chat and
   agent apps. Escape cancels it. If it cannot send, a sound plays and the menu says why.
 - **When it cannot type,** because focus moved or there is no text field, the moon folds into a copy icon and the text
-  goes on the clipboard: press ⌘V. The icon rises away after 5 seconds, or sooner if you paste. Your text stays on the
-  clipboard until you copy something else. To get your last dictation back later, choose Paste Last Text from the menu.
+  goes on this Mac’s clipboard, not your other devices’: press ⌘V. The icon rises away after 5 seconds, or sooner if
+  you paste. Your text stays on the clipboard until you copy something else. To get your last dictation back later, choose Paste Last Text from the menu.
   If the app could not confirm the text was typed, check before pasting, because it may already be there.
 - **Cleanup depends on the app.** Most apps get no cleanup. Slack, Discord, Telegram, WhatsApp and Messages
   get light cleanup: "um" and similar fillers go, "comma" and "new line" become punctuation, sentences are capitalized,

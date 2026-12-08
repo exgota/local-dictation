@@ -256,6 +256,11 @@ fetches each type over the network on the main thread. Their snapshot is therefo
 here is empty, and the other device still holds them. The Command-C fallback of Edit selection likewise ignores them.
 Unit tests cover this with a private pasteboard that carries the marker. It has not been tested against a second device.
 
+Every dictation the app puts on the clipboard by itself, for a paste or after a miss, is written with
+`NSPasteboard.ContentsOptions.currentHostOnly`, so Universal Clipboard does not offer it to other devices. A restored
+clipboard and the Copy button in History are written as ordinary copies. The option leaves nothing on the pasteboard
+that a test can read back.
+
 Paste writes the transcript to the clipboard as on-demand pasteboard data (`NSPasteboardItemDataProvider`), which calls
 back into the app when a process reads it, and then posts Cmd-V. If the write fails, the app posts no shortcut and
 restores the previous contents if it still owns the clipboard. The read confirms the paste. macOS calls back only for

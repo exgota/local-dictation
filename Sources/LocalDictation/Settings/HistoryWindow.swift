@@ -98,7 +98,7 @@ struct HistoryView: View {
                 HStack(spacing: 8) {
                     Spacer()
                     Button("Add Correction…") { addsCorrection = true }
-                    Button("Copy") { TextInserter.placeOnClipboard(selectedText.isEmpty ? selected.finalText : selectedText) }.keyboardShortcut("c")
+                    Button("Copy") { TextInserter.placeOnClipboard(selectedText.isEmpty ? selected.finalText : selectedText, thisMacOnly: false) }.keyboardShortcut("c")
                 }
             }.padding(16)
         } else {

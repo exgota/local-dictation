@@ -69,6 +69,8 @@
 - A copy made on an iPhone or another Mac no longer stops a dictation from pasting, and the app no longer fetches it
   first. Because it is never read, it can’t be put back: after the paste this Mac’s clipboard is empty, and the other
   device still has the copy.
+- A dictation the app puts on the clipboard stays on this Mac, so Universal Clipboard no longer offers it to your other
+  devices. A copy you make from History still goes to them.
 
 ## 1.2 (December 3, 2026)
 

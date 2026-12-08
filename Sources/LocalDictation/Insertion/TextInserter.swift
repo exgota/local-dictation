@@ -560,8 +560,12 @@ enum Accessibility {
         return true
     }
 
-    @discardableResult static func placeOnClipboard(_ text: String, pasteboard: NSPasteboard = .general) -> Bool {
-        pasteboard.clearContents()
+    /// `thisMacOnly` keeps Universal Clipboard from offering the text to the user's other devices. It is true for text
+    /// the app puts on the clipboard by itself, and false for a copy the user asks for.
+    @discardableResult static func placeOnClipboard(
+        _ text: String, thisMacOnly: Bool, pasteboard: NSPasteboard = .general
+    ) -> Bool {
+        pasteboard.prepareForNewContents(with: thisMacOnly ? .currentHostOnly : [])
         return pasteboard.setString(text, forType: .string)
     }
 
@@ -575,7 +579,7 @@ enum Accessibility {
            pasteboard.changeCount == changeCount { return true }
         // Reading promised clipboard data may take time. Recheck immediately before clearing it.
         guard mayReplace() else { return false }
-        return placeOnClipboard(text, pasteboard: pasteboard)
+        return placeOnClipboard(text, thisMacOnly: true, pasteboard: pasteboard)
     }
 }
 
@@ -621,7 +625,7 @@ extension NSPasteboard {
     func writeOnDemand(_ text: String, onRead: @escaping @MainActor () -> Void) -> (succeeded: Bool, changeCount: Int) {
         onDemandText = text
         self.onRead = onRead
-        let changeCount = pasteboard.clearContents()
+        let changeCount = pasteboard.prepareForNewContents(with: .currentHostOnly)
         let item = NSPasteboardItem()
         item.setDataProvider(self, forTypes: [.string])
         // Clipboard managers that honor the nspasteboard.org conventions skip transient entries without reading them.
@@ -634,7 +638,7 @@ extension NSPasteboard {
 
     func writePlainText(_ text: String) {
         onDemandText = nil
-        TextInserter.placeOnClipboard(text, pasteboard: pasteboard)
+        TextInserter.placeOnClipboard(text, thisMacOnly: true, pasteboard: pasteboard)
     }
 
     nonisolated func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
