@@ -259,7 +259,9 @@ Unit tests cover this with a private pasteboard that carries the marker. It has 
 Every dictation the app puts on the clipboard by itself, for a paste or after a miss, is written with
 `NSPasteboard.ContentsOptions.currentHostOnly`, so Universal Clipboard does not offer it to other devices. A restored
 clipboard and the Copy button in History are written as ordinary copies. The option leaves nothing on the pasteboard
-that a test can read back.
+that a test can read back, but the system log shows its effect. On macOS 27.2 each of these writes was marked local
+(`make-generation-local`) and no update was sent for it, while an ordinary write was advertised and another device asked
+for its types three seconds later.
 
 Paste writes the transcript to the clipboard as on-demand pasteboard data (`NSPasteboardItemDataProvider`), which calls
 back into the app when a process reads it, and then posts Cmd-V. If the write fails, the app posts no shortcut and
