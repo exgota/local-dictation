@@ -108,6 +108,64 @@ import XCTest
         }
     }
 
+    /// A pasteboard marked as received from another device, whose text must be requested to be read.
+    private final class OtherDeviceContents: NSObject, NSPasteboardItemDataProvider {
+        private(set) var requests = 0
+
+        func deliver(to pasteboard: NSPasteboard) {
+            pasteboard.clearContents()
+            let item = NSPasteboardItem()
+            item.setDataProvider(self, forTypes: [.string])
+            item.setData(Data(), forType: .init("com.apple.is-remote-clipboard"))
+            XCTAssertTrue(pasteboard.writeObjects([item]))
+        }
+
+        func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+            requests += 1
+            item.setString("copied on a phone", forType: type)
+        }
+    }
+
+    func testContentsFromAnotherDeviceAreReplacedWithoutBeingRead() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let otherDevice = OtherDeviceContents()
+        for reason in copiedReasons {
+            pasteboard.clearContents()
+            let stoppedChangeCount = pasteboard.changeCount
+            otherDevice.deliver(to: pasteboard)
+            let result = DictationClipboardRecovery.prepare("dictated sentence", reason: reason,
+                clipboard: .writeIfUnchanged(changeCount: stoppedChangeCount),
+                stoppedChangeCount: stoppedChangeCount, pasteboard: pasteboard)
+            XCTAssertEqual(result.reason, reason)
+            XCTAssertEqual(result.changeCount, pasteboard.changeCount)
+            XCTAssertEqual(pasteboard.string(forType: .string), "dictated sentence")
+        }
+        XCTAssertEqual(otherDevice.requests, 0)
+    }
+
+    func testSnapshotAndUnconfirmedPasteDoNotReadContentsFromAnotherDevice() {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let otherDevice = OtherDeviceContents()
+        otherDevice.deliver(to: pasteboard)
+        let changeCount = pasteboard.changeCount
+        XCTAssertTrue(SystemPasteboard(pasteboard: pasteboard).takeSnapshot().isEmpty)
+        let result = DictationClipboardRecovery.prepare("dictated sentence", reason: .unconfirmed,
+            clipboard: .preserve, stoppedChangeCount: changeCount, pasteboard: pasteboard)
+        XCTAssertEqual(result.reason, .clipboardChanged)
+        XCTAssertNil(result.changeCount)
+        XCTAssertEqual(pasteboard.changeCount, changeCount)
+        XCTAssertEqual(otherDevice.requests, 0)
+        // The count is meaningful: an ordinary read of the same contents does request them.
+        XCTAssertEqual(pasteboard.string(forType: .string), "copied on a phone")
+        XCTAssertEqual(otherDevice.requests, 1)
+        // The marker alone decides: the same pasteboard without it is copied in full.
+        pasteboard.clearContents()
+        pasteboard.setString("copied on this Mac", forType: .string)
+        XCTAssertEqual(SystemPasteboard(pasteboard: pasteboard).takeSnapshot().first?.string(forType: .string), "copied on this Mac")
+    }
+
     func testExplicitRecoveryCanUseANewClipboardBoundary() async {
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }

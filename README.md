@@ -59,7 +59,8 @@ before 1.1 cannot check, so install the latest version by hand once.
   records anyway and types your words once the model is ready. If the model fails to load, or is still not ready two
   minutes after you start recording, a sound plays and the recording stays in memory until the model recovers, you
   cancel it or you quit.
-- **The text is typed where you were working,** and your clipboard is put back the way it was. It fits the text around
+- **The text is typed where you were working,** and your clipboard is put back the way it was. A copy that arrived
+  from another device is the exception: the app does not fetch it, so it is not put back. Typed text fits the text around
   the cursor: one space between words, no stray capital mid-sentence. Terminals are not fitted.
 - **Stop and send with ⌘↩** is optional, in General. Press ⌘↩ instead of fn to finish, or while the text is still being
   transcribed, and once the text is in, the app presses ⌘↩ in that field, which sends the message in most chat and

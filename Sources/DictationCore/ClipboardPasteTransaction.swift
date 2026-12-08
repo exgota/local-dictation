@@ -18,7 +18,10 @@ public enum PasteOutcome: Equatable, Sendable {
 @MainActor public protocol PasteboardAccessing: AnyObject {
     associatedtype Snapshot
     var changeCount: Int { get }
-    /// Copies every item and type currently on the clipboard.
+    /// True when the contents arrived from another device. Answering fetches no data from that device.
+    var holdsContentsFromAnotherDevice: Bool { get }
+    /// Copies every item and type currently on the clipboard. Contents from another device are not copied, so their
+    /// snapshot is empty.
     func takeSnapshot() -> Snapshot
     func restore(_ snapshot: Snapshot)
     /// Puts `text` on the clipboard as data supplied on demand. `onRead` runs when a process first reads it.
@@ -36,6 +39,10 @@ public enum PasteOutcome: Equatable, Sendable {
 /// does not, and only if no other process wrote to the clipboard in the meantime. If nothing reads the transcript
 /// within `readTimeout`, the transcript is left on the clipboard as plain text for the user to paste, again only if no
 /// other process wrote to the clipboard.
+///
+/// Contents that arrived from another device are not a copy made on this Mac. They do not stop a paste, and they are
+/// never read: reading them fetches each type over the network on the main thread. The other device still holds them,
+/// and the clipboard here is left empty after the paste.
 @MainActor public final class ClipboardPasteTransaction<Pasteboard: PasteboardAccessing> {
     public struct Timing: Sendable {
         /// Seconds to wait for the first read after Command-V.
@@ -71,11 +78,13 @@ public enum PasteOutcome: Equatable, Sendable {
         _ text: String, expectedChangeCount: Int? = nil, postPasteShortcut: () -> Void,
         onLanded: () -> Void = {}, showsText: () -> Bool = { false }
     ) async -> PasteOutcome {
-        let expectedChangeCount = expectedChangeCount ?? pasteboard.changeCount
-        guard pasteboard.changeCount == expectedChangeCount else { return .clipboardChanged }
-        let snapshot = pasteboard.takeSnapshot()
+        guard mayReplace(since: expectedChangeCount ?? pasteboard.changeCount) else { return .clipboardChanged }
+        let snapshotChangeCount = pasteboard.changeCount
+        var snapshot = pasteboard.takeSnapshot()
         // Snapshotting promised data can block while another application copies. Never overwrite that copy.
-        guard pasteboard.changeCount == expectedChangeCount else { return .clipboardChanged }
+        guard mayReplace(since: snapshotChangeCount) else { return .clipboardChanged }
+        // Contents from another device that arrived meanwhile replaced what the snapshot holds, so retake it.
+        if pasteboard.changeCount != snapshotChangeCount { snapshot = pasteboard.takeSnapshot() }
         var firstRead: TimeInterval?
         let write = pasteboard.writeOnDemand(text) { [clock] in
             if firstRead == nil { firstRead = clock() }
@@ -101,14 +110,18 @@ public enum PasteOutcome: Equatable, Sendable {
         } else {
             outcome = .notRead
         }
-        if pasteboard.changeCount == ownChangeCount {
-            switch outcome {
-            case .landed: pasteboard.restore(snapshot)
-            case .notRead: pasteboard.writePlainText(text)
-            case .writeFailed, .clipboardChanged: break
-            }
+        switch outcome {
+        case .landed: if pasteboard.changeCount == ownChangeCount { pasteboard.restore(snapshot) }
+        case .notRead: if mayReplace(since: ownChangeCount) { pasteboard.writePlainText(text) }
+        case .writeFailed, .clipboardChanged: break
         }
         return outcome
+    }
+
+    /// Whether the clipboard may be written: nothing was written since `changeCount`, or what was written arrived from
+    /// another device.
+    private func mayReplace(since changeCount: Int) -> Bool {
+        pasteboard.changeCount == changeCount || pasteboard.holdsContentsFromAnotherDevice
     }
 
     private func sleep(_ seconds: TimeInterval) async {

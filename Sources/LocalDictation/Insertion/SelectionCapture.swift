@@ -146,12 +146,14 @@ import TextProcessing
               TranscriptRepairPermission.hasUnprotectedSubrole(field), pasteboard.changeCount == before
         else { return .clipboardUnchanged }
         TextInserter.postKey(VirtualKey.letterC, flags: .maskCommand)
+        // Contents arriving from another device also move the change count. Only a copy made here is the selection.
+        func hasCopied() -> Bool { pasteboard.changeCount != before && !pasteboard.holdsContentsFromAnotherDevice }
         let deadline = monotonicSeconds() + copyTimeout
-        while pasteboard.changeCount == before, monotonicSeconds() < deadline {
+        while !hasCopied(), monotonicSeconds() < deadline {
             try? await Task.sleep(nanoseconds: 15_000_000)
         }
         let after = pasteboard.changeCount
-        guard after != before else { return .clipboardUnchanged }
+        guard hasCopied() else { return .clipboardUnchanged }
         let outcome = SelectionCopyInspection.inspect(
             changeCountBefore: before, changeCountAfter: after, string: pasteboard.string(forType: .string),
             editorData: pasteboard.data(forType: NSPasteboard.PasteboardType(SelectionCopyInspection.editorDataType)))

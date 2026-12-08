@@ -66,6 +66,9 @@
 - A recording that is waiting for the speech model is no longer discarded two minutes after you stop. It stays until
   the model loads, you cancel it or you quit.
 - A speech model that downloaded but failed to load says “Couldn’t load” instead of “Download failed”.
+- A copy made on an iPhone or another Mac no longer stops a dictation from pasting, and the app no longer fetches it
+  first. Because it is never read, it can’t be put back: after the paste this Mac’s clipboard is empty, and the other
+  device still has the copy.
 
 ## 1.2 (December 3, 2026)
 

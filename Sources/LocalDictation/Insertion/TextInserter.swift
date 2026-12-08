@@ -560,35 +560,51 @@ enum Accessibility {
         return true
     }
 
-    static func placeOnClipboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    @discardableResult static func placeOnClipboardIfUnchanged(
-        _ text: String, since changeCount: Int, pasteboard: NSPasteboard = .general
-    ) -> Bool {
-        guard pasteboard.changeCount == changeCount else { return false }
-        let alreadyCopied = pasteboard.string(forType: .string) == text
-        // Reading promised clipboard data may take time. Recheck immediately before clearing it.
-        guard pasteboard.changeCount == changeCount else { return false }
-        if alreadyCopied { return true }
+    @discardableResult static func placeOnClipboard(_ text: String, pasteboard: NSPasteboard = .general) -> Bool {
         pasteboard.clearContents()
         return pasteboard.setString(text, forType: .string)
     }
+
+    /// Writes `text` only if nothing was written since `changeCount`, or what was written arrived from another device.
+    @discardableResult static func placeOnClipboardIfUnchanged(
+        _ text: String, since changeCount: Int, pasteboard: NSPasteboard = .general
+    ) -> Bool {
+        func mayReplace() -> Bool { pasteboard.changeCount == changeCount || pasteboard.holdsContentsFromAnotherDevice }
+        guard mayReplace() else { return false }
+        if !pasteboard.holdsContentsFromAnotherDevice, pasteboard.string(forType: .string) == text,
+           pasteboard.changeCount == changeCount { return true }
+        // Reading promised clipboard data may take time. Recheck immediately before clearing it.
+        guard mayReplace() else { return false }
+        return placeOnClipboard(text, pasteboard: pasteboard)
+    }
 }
 
-/// The general pasteboard. The transcript is written with a data provider, so the target's read on Command-V calls
-/// back here and confirms the paste.
+extension NSPasteboard {
+    /// True when the contents arrived from another device through Universal Clipboard. macOS lists this marker among
+    /// the types, so the check fetches no data from the other device.
+    var holdsContentsFromAnotherDevice: Bool {
+        types?.contains(PasteboardType("com.apple.is-remote-clipboard")) == true
+    }
+}
+
+/// The general pasteboard, or a private one in tests. The transcript is written with a data provider, so the target's
+/// read on Command-V calls back here and confirms the paste.
 @MainActor final class SystemPasteboard: NSObject, PasteboardAccessing, NSPasteboardItemDataProvider {
-    private let pasteboard = NSPasteboard.general
+    private let pasteboard: NSPasteboard
     private var onDemandText: String?
     private var onRead: (@MainActor () -> Void)?
 
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+        super.init()
+    }
+
     var changeCount: Int { pasteboard.changeCount }
+    var holdsContentsFromAnotherDevice: Bool { pasteboard.holdsContentsFromAnotherDevice }
 
     func takeSnapshot() -> [NSPasteboardItem] {
-        (pasteboard.pasteboardItems ?? []).map { original in
+        guard !holdsContentsFromAnotherDevice else { return [] }
+        return (pasteboard.pasteboardItems ?? []).map { original in
             let copy = NSPasteboardItem()
             for type in original.types {
                 if let data = original.data(forType: type) { copy.setData(data, forType: type) }
@@ -618,7 +634,7 @@ enum Accessibility {
 
     func writePlainText(_ text: String) {
         onDemandText = nil
-        TextInserter.placeOnClipboard(text)
+        TextInserter.placeOnClipboard(text, pasteboard: pasteboard)
     }
 
     nonisolated func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {

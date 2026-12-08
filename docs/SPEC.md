@@ -249,6 +249,13 @@ starts a new boundary at that command, so it can recover text without overwritin
 Paste rechecks the count after snapshotting promised data, immediately before writing. Restoration and conversion from
 on-demand to plain text require the transaction's own change count to remain current.
 
+Contents that arrived from another device through Universal Clipboard, marked by the type
+`com.apple.is-remote-clipboard`, are the one exception. They are not a copy made on this Mac, so they neither count as a
+newer copy nor stop a write, and an unread transcript may replace them. The app never reads their data, because reading
+fetches each type over the network on the main thread. Their snapshot is therefore empty: after a paste the clipboard
+here is empty, and the other device still holds them. The Command-C fallback of Edit selection likewise ignores them.
+Unit tests cover this with a private pasteboard that carries the marker. It has not been tested against a second device.
+
 Paste writes the transcript to the clipboard as on-demand pasteboard data (`NSPasteboardItemDataProvider`), which calls
 back into the app when a process reads it, and then posts Cmd-V. If the write fails, the app posts no shortcut and
 restores the previous contents if it still owns the clipboard. The read confirms the paste. macOS calls back only for
