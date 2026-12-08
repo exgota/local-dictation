@@ -45,9 +45,9 @@ audio carries more spoken numbers, and some of them were transcribed wrong.
 Measured on 2026-12-07, with the commands that produce each figure, in v2-names-on-screen.txt.
 
 
-3. Learn from my fixes, held-out replay
+3. Learn from my fixes, replay
 
-Replay of the correction learner over 2,217 held-out dictations, 163,340 reference words.
+Replay of the correction learner over 2,217 dictations, 163,340 reference words.
 Transcripts came from the seven local models of the 2.0 model shootout and thirteen published
 speech-to-text systems, each scored against the reference text. The simulated user corrects
 errors in four styles (every replacement, first replacement, terms only, thorough).
@@ -67,8 +67,8 @@ A harmed word is a word that was correct before the learned rules and wrong afte
   unguarded thorough            19019      28687      342     16923    1164      0
   README: 2,217 transcripts of 217 clips, 163,340 words, no correct word changed
 
-Each of the 2,217 dictations is one clip transcribed by one recognizer; they cover 217 clips. The same set was used to refine the
-guards, so it is not an unseen test. Scoring ignores capitals.
+Each of the 2,217 dictations is one clip transcribed by one recognizer; they cover 217 clips. The same set was used to
+refine the guards, so it is not an unseen test. Scoring ignores capitals.
 
 The guarded learner harmed 0 words in every style. It fixed few words because it waits for a
 correction to repeat before it applies a rule. The unguarded rows show what the guard prevents.
