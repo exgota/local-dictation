@@ -28,9 +28,9 @@ import TextProcessing
 
         var message: String {
             switch self {
-            case .noFocusedField: return "Edit Mode needs a text field with selected text."
-            case .protectedField: return "Edit Mode is not available in password fields."
-            case .disabledInApplication(let name): return "Edit Mode is not available in \(name)."
+            case .noFocusedField: return "Edit selection needs a text field with selected text."
+            case .protectedField: return "Edit selection is not available in password fields."
+            case .disabledInApplication(let name): return "Edit selection is not available in \(name)."
             case .noSelection: return "Select the text to edit first."
             case .selectionTooLong(let limit): return "The selection is too long to edit (limit \(limit) characters)."
             }

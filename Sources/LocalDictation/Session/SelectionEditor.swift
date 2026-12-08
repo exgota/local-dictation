@@ -149,7 +149,7 @@ enum SelectionEditBackend: Equatable {
         return .failed(failure)
     }
 
-    static let unavailableMessage = "Edit selection needs Apple Intelligence or a cloud model in Repair settings."
+    static let unavailableMessage = "Edit selection needs Apple Intelligence or a cloud model. Choose one in Settings → AI."
 
     private func editor(for backend: SelectionEditBackend,
                         currentPermission: @escaping @MainActor @Sendable () -> TranscriptRepairPermission) -> (any SelectionEditing)? {

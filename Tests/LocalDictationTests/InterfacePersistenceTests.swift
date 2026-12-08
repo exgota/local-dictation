@@ -32,10 +32,16 @@ final class InterfacePersistenceTests: XCTestCase {
         XCTAssertEqual(saved.profiles, decoded.profiles)
     }
 
-    func testSecondDictationKeyDefaultsOnAndTurnsOffTheAdditionalTrigger() throws {
-        let older = try JSONDecoder().decode(DictationConfiguration.self, from: Data("{}".utf8))
-        XCTAssertTrue(older.acceptsAdditionalTrigger)
-        XCTAssertEqual(older.hotkeyConfiguration.additionalTrigger, .mouseButtonTrigger)
+    @MainActor func testSecondDictationKeyIsOnForNewInstallationsAndOffAfterAnUpgrade() throws {
+        let file = try directory().appendingPathComponent("settings.json")
+        let installed = DictationSettings(fileURL: file)
+        XCTAssertTrue(installed.configuration.acceptsAdditionalTrigger)
+        XCTAssertEqual(installed.configuration.hotkeyConfiguration.additionalTrigger, .mouseButtonTrigger)
+        XCTAssertTrue(DictationSettings.readConfiguration(fileURL: file).acceptsAdditionalTrigger)
+        let older = try JSONDecoder().decode(DictationConfiguration.self, from: Data(#"{"triggerMode":"hold"}"#.utf8))
+        XCTAssertFalse(older.acceptsAdditionalTrigger)
+        XCTAssertNil(older.hotkeyConfiguration.additionalTrigger)
+        XCTAssertEqual(older.invalidKeys, [])
         let malformed = try JSONDecoder().decode(DictationConfiguration.self, from: Data(#"{"acceptsAdditionalTrigger":"yes"}"#.utf8))
         XCTAssertTrue(malformed.acceptsAdditionalTrigger)
         XCTAssertEqual(malformed.invalidKeys, ["acceptsAdditionalTrigger"])

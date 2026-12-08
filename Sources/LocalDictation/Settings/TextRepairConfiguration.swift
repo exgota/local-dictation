@@ -157,7 +157,7 @@ struct SelectionEditConfiguration: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         mode = try values.decodeIfPresent(SelectionEditMode.self, forKey: .mode) ?? .followRepair
-        // Explicit cloud consent names the destination provider, as in the Repair settings.
+        // Explicit cloud consent names the destination provider, as Repair requires.
         if mode == .cloud { provider = try values.decode(CloudRepairProvider.self, forKey: .provider) }
         else { provider = try values.decodeIfPresent(CloudRepairProvider.self, forKey: .provider) ?? .openai }
         offlineFallback = try values.decodeIfPresent(Bool.self, forKey: .offlineFallback) ?? true

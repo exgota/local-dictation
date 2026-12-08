@@ -84,7 +84,7 @@ public final class TappedKeyEventQueue: @unchecked Sendable {
 /// key-downs it swallowed.
 ///
 /// The tap swallows these key-downs: the trigger key when it is an ordinary key (a modifier-only trigger has no chord),
-/// the additional trigger key, the re-paste chord, the pause chord, the Edit Mode chord, opted-in Command-Return during normal recording, and Escape while a dictation is active. While paused, the
+/// the additional trigger key, the re-paste chord, the pause chord, the Edit Mode chord, opted-in Command-Return while an ordinary dictation records or is on its way into the application in front, and Escape while a dictation is active. While paused, the
 /// trigger keys, the re-paste chord and the Edit Mode chord pass through. The tap also swallows the autorepeats and the key-up of every key-down it swallowed.
 /// Modifier changes always pass through.
 public final class EventTapSharedState: Sendable {
@@ -93,11 +93,13 @@ public final class EventTapSharedState: Sendable {
     private static let suspendedBit: UInt64 = 1 << 2
 
     private static let normalRecordingBit: UInt64 = 1 << 3
+    private static let holdsSubmissionBit: UInt64 = 1 << 4
     // Escape must invalidate a submit even if the main thread is inside the final AX read.
     private let escapeCount = Atomic<UInt64>(0)
     public var escapeGeneration: UInt64 { escapeCount.load(ordering: .acquiring) }
 
     private let submissionEnabled = Atomic<Bool>(false)
+    private let rightOptionIsHeldToTalk = Atomic<Bool>(false)
     private let status = Atomic<UInt64>(0)
     private let triggerChord = Atomic<UInt64>(0)
     private let additionalTriggerChord = Atomic<UInt64>(0)
@@ -115,6 +117,7 @@ public final class EventTapSharedState: Sendable {
 
     public func publish(configuration: HotkeyConfiguration) {
         submissionEnabled.store(configuration.stopAndSubmitOnCommandReturn, ordering: .releasing)
+        rightOptionIsHeldToTalk.store(configuration.trigger == .rightOption && configuration.mode != .toggle, ordering: .releasing)
         triggerChord.store(configuration.trigger.chord?.packed ?? 0, ordering: .releasing)
         additionalTriggerChord.store(configuration.additionalTrigger?.packed ?? 0, ordering: .releasing)
         repasteChord.store(configuration.repasteChord?.packed ?? 0, ordering: .releasing)
@@ -122,9 +125,12 @@ public final class EventTapSharedState: Sendable {
         editChord.store(configuration.editChord?.packed ?? 0, ordering: .releasing)
     }
 
-    public func publish(dictationActive: Bool, paused: Bool, suspended: Bool = false, normalRecording: Bool = false) {
+    /// `holdsSubmission`: no recording is running, and the application in front is waiting for a dictation's text.
+    public func publish(dictationActive: Bool, paused: Bool, suspended: Bool = false, normalRecording: Bool = false,
+                        holdsSubmission: Bool = false) {
         status.store((dictationActive ? Self.activeBit : 0) | (paused ? Self.pausedBit : 0) | (suspended ? Self.suspendedBit : 0)
-                     | (normalRecording ? Self.normalRecordingBit : 0), ordering: .releasing)
+                     | (normalRecording ? Self.normalRecordingBit : 0) | (holdsSubmission ? Self.holdsSubmissionBit : 0),
+                     ordering: .releasing)
     }
 
     // MARK: Tap thread
@@ -148,9 +154,10 @@ public final class EventTapSharedState: Sendable {
                 escapeCount.wrappingAdd(1, ordering: .releasing)
             }
             let paused = current & Self.pausedBit != 0
-            event.capturedSubmission = !paused && !event.isRepeat && current & Self.activeBit != 0
-                && current & Self.normalRecordingBit != 0 && submissionEnabled.load(ordering: .acquiring)
-                && KeyChord.commandReturn.matches(keyCode: event.keyCode, flags: event.flags)
+            let awaitsSubmission = current & Self.activeBit != 0 && current & Self.normalRecordingBit != 0
+                || current & Self.holdsSubmissionBit != 0
+            event.capturedSubmission = !paused && !event.isRepeat && awaitsSubmission
+                && submissionEnabled.load(ordering: .acquiring) && isCommandReturn(event)
             let swallow = event.capturedSubmission ||
                 (!paused && matchesTrigger(event))
                 || (event.keyCode == VirtualKey.escape && current & Self.activeBit != 0)
@@ -166,6 +173,13 @@ public final class EventTapSharedState: Sendable {
         case .flagsChanged, .tapDisabledByTimeout, .tapDisabledByUserInput:
             return false
         }
+    }
+
+    /// Holding Right Option to talk is not part of the shortcut pressed with it.
+    private func isCommandReturn(_ event: TappedKeyEvent) -> Bool {
+        let flags = rightOptionIsHeldToTalk.load(ordering: .acquiring)
+            ? EventFlagBits.ignoringRightOption(event.flags) : event.flags
+        return KeyChord.commandReturn.matches(keyCode: event.keyCode, flags: flags)
     }
 
     private func matchesTrigger(_ event: TappedKeyEvent) -> Bool {

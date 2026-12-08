@@ -332,6 +332,60 @@ final class EventTapSharedStateTests: XCTestCase {
         XCTAssertEqual(machine.handle(.keyUp(keyCode: trigger.keyCode, flags: 0, time: 3)), [])
     }
 
+    func testCommandReturnIsHeldWhileADictationIsOnItsWay() {
+        let state = EventTapSharedState()
+        var configuration = HotkeyConfiguration(trigger: .function, mode: .toggle, repasteChord: nil, pauseChord: nil)
+        let down = event(.keyDown, VirtualKey.carriageReturn, flags: EventFlagBits.command)
+        let up = event(.keyUp, VirtualKey.carriageReturn)
+        state.publish(configuration: configuration)
+        state.publish(dictationActive: true, paused: false, holdsSubmission: true)
+        XCTAssertFalse(state.shouldSwallow(down), "Stop and send is off")
+        configuration.stopAndSubmitOnCommandReturn = true
+        state.publish(configuration: configuration)
+        // Every press is kept from the application; the controller attaches one send.
+        for _ in 0..<2 {
+            var held = down
+            XCTAssertTrue(state.classify(&held))
+            XCTAssertTrue(held.capturedSubmission)
+            XCTAssertTrue(state.shouldSwallow(up))
+        }
+        for (paused, suspended, holds) in [(true, false, true), (false, true, true), (false, false, false)] {
+            state.publish(dictationActive: true, paused: paused, suspended: suspended, holdsSubmission: holds)
+            XCTAssertFalse(state.shouldSwallow(down))
+            XCTAssertFalse(state.shouldSwallow(up))
+        }
+    }
+
+    func testHoldingRightOptionToTalkIsNotPartOfCommandReturn() {
+        let rightOption: UInt64 = EventFlagBits.option | 0x40
+        let leftOption: UInt64 = EventFlagBits.option | 0x20
+        let command: UInt64 = EventFlagBits.command | 0x08
+        func captures(_ flags: UInt64, mode: TriggerMode, trigger: TriggerKey = .rightOption) -> Bool {
+            let state = EventTapSharedState()
+            state.publish(configuration: HotkeyConfiguration(trigger: trigger, mode: mode, repasteChord: nil, pauseChord: nil,
+                                                             stopAndSubmitOnCommandReturn: true))
+            state.publish(dictationActive: true, paused: false, normalRecording: true)
+            return state.shouldSwallow(event(.keyDown, VirtualKey.carriageReturn, flags: flags))
+        }
+        for mode in [TriggerMode.hold, .doubleTapLock] {
+            XCTAssertTrue(captures(command | rightOption, mode: mode))
+            XCTAssertTrue(captures(command, mode: mode))
+            XCTAssertFalse(captures(command | leftOption, mode: mode))
+            XCTAssertFalse(captures(command | rightOption | leftOption, mode: mode))
+            XCTAssertFalse(captures(command | rightOption | EventFlagBits.shift, mode: mode))
+            XCTAssertFalse(captures(rightOption, mode: mode))
+        }
+        XCTAssertFalse(captures(command | rightOption, mode: .toggle), "Nothing is held to talk in toggle mode")
+        XCTAssertFalse(captures(command | rightOption, mode: .hold, trigger: .function))
+
+        var machine = HotkeyStateMachine(configuration: HotkeyConfiguration(
+            trigger: .rightOption, mode: .hold, repasteChord: nil, pauseChord: nil, stopAndSubmitOnCommandReturn: true))
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.rightOption, flags: rightOption, time: 0)), [.holdBegan])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.command, flags: rightOption | command, time: 1)), [])
+        XCTAssertEqual(machine.handle(.stopAndSubmit), [.stopAndSubmit(chord: .commandReturn)])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.rightOption, flags: command, time: 2)), [])
+    }
+
     func testEscapeSwallowedOnlyWhileActive() {
         let state = state()
         XCTAssertFalse(state.shouldSwallow(event(.keyDown, VirtualKey.escape)))

@@ -44,6 +44,12 @@ public enum EventFlagBits {
     static let deviceRightOption: UInt64 = 0x0000_0040
     static let deviceRightControl: UInt64 = 0x0000_2000
 
+    /// `flags` read as if Right Option were up, unless Left Option is down too, which is then a modifier of its own.
+    static func ignoringRightOption(_ flags: UInt64) -> UInt64 {
+        guard flags & deviceRightOption != 0, flags & deviceLeftOption == 0 else { return flags }
+        return flags & ~option
+    }
+
     /// Whether the modifier key `keyCode` is down according to `flags`. Returns nil when `keyCode` is not one of the
     /// nine modifier keys it reads: Fn, and the left and right Option, Control, Shift and Command keys. Caps Lock
     /// returns nil.

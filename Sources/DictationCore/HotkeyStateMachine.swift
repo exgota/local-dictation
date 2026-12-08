@@ -5,7 +5,7 @@ public enum HotkeyInput: Equatable, Sendable {
     case flagsChanged(keyCode: UInt16, flags: UInt64, time: TimeInterval)
     case keyDown(keyCode: UInt16, flags: UInt64, isRepeat: Bool, time: TimeInterval)
     case keyUp(keyCode: UInt16, flags: UInt64, time: TimeInterval)
-    /// The tap captured Command-Return while an ordinary recording was active.
+    /// The tap captured Command-Return while an ordinary dictation was recording or on its way.
     case stopAndSubmit
     /// A deadline requested with `HotkeyAction.scheduleDeadline` has passed.
     case deadlineElapsed(time: TimeInterval)

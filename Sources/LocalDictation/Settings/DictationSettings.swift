@@ -53,7 +53,7 @@ struct CorrectionLearningConfiguration: Codable, Equatable {
 }
 
 /// Every user setting, stored as `settings.json`. Missing keys take their defaults, so the file can be edited by hand
-/// and keeps working across versions that add settings.
+/// and keeps working across versions that add settings. The one exception is `acceptsAdditionalTrigger`.
 struct DictationConfiguration: Codable, Equatable {
     var trigger: TriggerKey = .function
     var triggerMode: TriggerMode = .toggle
@@ -76,7 +76,9 @@ struct DictationConfiguration: Codable, Equatable {
         }
     }
     var stopAndSubmitOnCommandReturn = false
-    /// F18 also starts and stops dictation, for a mouse button mapped to it in the mouse's own software.
+    /// F18 also starts and stops dictation, for a mouse button mapped to it in the mouse's own software. On for a new
+    /// installation only: a settings file without the key predates the option, and upgrading must not take a key away
+    /// from every other application.
     var acceptsAdditionalTrigger = true
     /// Recording stops and transcribes after this long, in case a key-up was missed.
     var maximumRecordingMinutes = 20
@@ -158,7 +160,8 @@ struct DictationConfiguration: Codable, Equatable {
         stopAndSubmitOnCommandReturn = value(.stopAndSubmitOnCommandReturn, defaults.stopAndSubmitOnCommandReturn)
         editChord = optional(.editChord, defaults.editChord)
         editModifierChord = optional(.editModifierChord, defaults.editModifierChord)
-        acceptsAdditionalTrigger = value(.acceptsAdditionalTrigger, defaults.acceptsAdditionalTrigger)
+        acceptsAdditionalTrigger = container.contains(.acceptsAdditionalTrigger)
+            ? value(.acceptsAdditionalTrigger, defaults.acceptsAdditionalTrigger) : false
         maximumRecordingMinutes = min(1_440, max(1, value(.maximumRecordingMinutes, defaults.maximumRecordingMinutes)))
         inputDeviceIdentifier = optional(.inputDeviceIdentifier, defaults.inputDeviceIdentifier)
         stopsAfterSilence = value(.stopsAfterSilence, defaults.stopsAfterSilence)
