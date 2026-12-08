@@ -715,15 +715,18 @@ listening moon retains its existing voice-level ripples.
 
 The moon uses binary 4 × 4 Bayer ordered dithering. At 2× backing scale, one dot is one device pixel, or half a point.
 Lit dots are RGB `(0.96,0.96,0.95)`. The normalized radius starts at 0.42 and grows by `0.2 × level^0.7`, with the
-approved angular ripples. The microphone's -50 to -20 dBFS range maps to levels 0 to 1. Rise and fall time constants
-are 25 and 40 ms. The drawing has no text.
+approved angular ripples. The microphone's -50 to -20 dBFS range maps to levels 0 to 1, measured after a second-order
+200 Hz high-pass so that mains hum does not move the moon. Only the meter is filtered: transcription and the
+dead-microphone check below use the audio as captured. Rise and fall time constants are 25 and 40 ms. The drawing has no
+text.
 
 At or below -100 dBFS for 3 s, or with no arriving audio, the same shader reshapes the moon into a struck microphone.
 The warning approaches its target with a 75 ms time constant. Recording continues, and live sound restores the moon.
 An unavailable microphone at the start shows the warning for 1.5 s without starting capture.
 
 Stopping captures the currently lit dots. Each dot rises and curls along the approved deterministic smoke path.
-The coin starts fading at 279 ms and is gone at 450 ms. Successful delivery cannot shorten, prolong or restart that animation. A miss freezes the last displayed appearance and opacity, then starts the Park shader morph without further stop motion.
+The coin starts fading at 279 ms and is gone at 450 ms. Successful delivery cannot shorten, prolong or restart that
+animation, and neither can a miss: Park waits for it to end, then fades in from the moon as it stopped.
 A new recording interrupts the smoke immediately. Stopping under the silent-microphone warning uses a 120 ms fade
 instead. A recording too short to transcribe still gets the normal stop animation.
 
@@ -821,7 +824,9 @@ Park uses a 550 ms entry with Reduce Motion enabled or disabled, and release sen
 
 ### Park
 
-Every insertion miss freezes the current shader phase, voice level, radius and coin opacity. When text was copied,
+A miss that finds the coin on screen after its stop, such as under the transcribing orbit, freezes the current shader
+phase, voice level, radius and coin opacity. A miss that arrives during the recording or its smoke waits for the coin to
+leave and starts from the stopped moon at zero opacity. When text was copied,
 `copyMark` folds the moon's signed distance into the original document geometry inside `Moon.metal`, alongside the
 struck-microphone warning. Park's progress runs linearly over 550 ms and `foldStages` eases three overlapping stages
 from it: the moon settles into the front page (0 to 55%), the back page slides out from behind it (32 to 86%), then

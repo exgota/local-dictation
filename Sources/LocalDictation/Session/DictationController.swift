@@ -117,8 +117,8 @@ import os
         eventTap.onEvent = { [weak self] event in self?.handle(event) }
         eventTap.sharedState.publish(configuration: settings.configuration.hotkeyConfiguration)
         recorder.onLevel = { [weak self] level in
-            self?.headsUpDisplay.setLevel(level)
-            self?.microphoneSilence?.receive(decibels: level, at: monotonicSeconds())
+            self?.headsUpDisplay.setLevel(level.voice)
+            self?.microphoneSilence?.receive(decibels: level.input, at: monotonicSeconds())
         }
         recorder.onMaximumDurationReached = { [weak self] in self?.maximumDurationReached() }
         recorder.onCaptureInterrupted = { [weak self] error in self?.finishRecording(interruption: error) }

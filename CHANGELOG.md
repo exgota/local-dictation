@@ -57,6 +57,9 @@
 
 ### Reliability
 
+- Mains hum no longer holds the listening moon larger than it should be while you’re quiet.
+- A paste that fails as you stop no longer turns the moon into a sliver. The copy icon appears once the stop animation
+  ends.
 - History… stays in the menu after you turn history off, until you clear the dictations you saved.
 - A shortcut recorder refuses keys another shortcut already uses.
 - If a settings change can’t be saved, an alert says so and offers Try Again, instead of losing the change silently.

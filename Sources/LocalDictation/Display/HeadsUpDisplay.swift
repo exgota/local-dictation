@@ -142,7 +142,7 @@ import MoonRendering
             .announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue,
         ])
         let pending = PendingPark(reason: reason, announcement: announcement, appearance: appearance, clipboardChangeCount: clipboardChangeCount)
-        if animation.state == .listening || animation.state == .silentMicrophone {
+        if animation.holdsPark {
             pendingPark = pending
             return
         }
@@ -174,17 +174,19 @@ import MoonRendering
         canvas.redraw()
     }
 
-    private func presentPark(_ pending: PendingPark, at time: TimeInterval) {
+    private func presentPark(_ pending: PendingPark, at time: TimeInterval, coinHasLeft: Bool = false) {
         do {
             let renderer = try MoonRenderer.shared.get()
             let pixels = pending.appearance?.bitmap.width ?? max(1, Int(56 * (panel.backingScaleFactor).rounded()))
             var frame = MoonFrame()
             frame.time = 1.7
-            let displayed = panel.isVisible ? canvas.currentBitmap : nil
+            // A coin that has finished leaving is not what the fold starts from, though its window is up for this draw.
+            let onScreen = panel.isVisible && !coinHasLeft
+            let displayed = onScreen ? canvas.currentBitmap : nil
             let stopped = try pending.appearance?.bitmap ?? displayed ?? renderer.render(frame, pixels: pixels)
             let motion = try Self.parkMotion(displayed: displayed, opacity: Double(coin.alphaValue),
-                                         visible: panel.isVisible, stopped: stopped,
-                                         shader: panel.isVisible ? (parkedShader ?? canvas.currentShader ?? frame)
+                                         visible: onScreen, stopped: stopped,
+                                         shader: onScreen ? (parkedShader ?? canvas.currentShader ?? frame)
                                              : (pending.appearance?.shader ?? frame))
             smoke = nil
             beginPark(motion: motion, reason: pending.reason, clipboardChangeCount: pending.clipboardChangeCount)
@@ -276,7 +278,7 @@ import MoonRendering
         if animation.state == .hidden {
             if let pending = pendingPark {
                 pendingPark = nil
-                presentPark(pending, at: time)
+                presentPark(pending, at: time, coinHasLeft: true)
                 if parked != nil { return drawing(at: time) }
             }
             canvas.setActive(false)
