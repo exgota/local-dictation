@@ -177,8 +177,12 @@ final class MoonSetupMotionTests: XCTestCase {
             frame.transition = 1
             frame.time = time
             let bitmap = try renderer.render(frame, pixels: pixels)
-            return stride(from: 0, to: bitmap.bytes.count, by: 4).map {
-                Int(bitmap.bytes[$0]) | Int(bitmap.bytes[$0 + 1]) << 8 | Int(bitmap.bytes[$0 + 2]) << 16
+            // One typed statement per channel: Swift 6.3 cannot type-check the combined expression in reasonable time.
+            return stride(from: 0, to: bitmap.bytes.count, by: 4).map { (offset: Int) -> Int in
+                let lowByte = Int(bitmap.bytes[offset])
+                let middleByte = Int(bitmap.bytes[offset + 1])
+                let highByte = Int(bitmap.bytes[offset + 2])
+                return lowByte | middleByte << 8 | highByte << 16
             }
         }
         let times = (0..<24).map { Float($0) * 0.5 }
