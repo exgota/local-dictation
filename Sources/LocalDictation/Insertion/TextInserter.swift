@@ -531,15 +531,23 @@ enum Accessibility {
 
     static func postKey(_ keyCode: UInt16, flags: CGEventFlags) {
         let source = CGEventSource(stateID: .privateState)
+        #if MOON_DIAGNOSTICS
+        // The live check sends keys to its own fixture only. Look the fixture up before the first event: a lookup between
+        // key down and key up can wait on a target that is already waiting for the pasted text from this process.
+        var fixtureProcessIdentifier: pid_t?
+        if Bundle.main.bundleIdentifier == LiveGUIVerification.bundleIdentifier {
+            guard let fixture = LiveGUIVerification.keyboardFixture, fixture.kind != .terminal,
+                  (try? fixture.field()) != nil else { return }
+            fixtureProcessIdentifier = fixture.pid
+        }
+        #endif
         for keyDown in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: keyDown)
             event?.flags = flags
             event?.setIntegerValueField(.eventSourceUserData, value: HotkeyEventTap.syntheticEventMarker)
             #if MOON_DIAGNOSTICS
-            if Bundle.main.bundleIdentifier == LiveGUIVerification.bundleIdentifier {
-                guard let fixture = LiveGUIVerification.keyboardFixture, fixture.kind != .terminal,
-                      (try? fixture.field()) != nil else { return }
-                event?.postToPid(fixture.pid)
+            if let fixtureProcessIdentifier {
+                event?.postToPid(fixtureProcessIdentifier)
                 continue
             }
             #endif
