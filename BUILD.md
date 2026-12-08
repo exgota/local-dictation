@@ -55,6 +55,9 @@ The same debug and diagnostics builds also accept:
 .build/debug/LocalDictation --render-download "/tmp/Local Dictation/download"
 .build/debug/LocalDictation --render-move-alert "/tmp/Local Dictation/move-to-applications"
 .build/debug/LocalDictation --render-menu "/tmp/Local Dictation/menu"
+.build/debug/LocalDictation --render-release-notes "/tmp/Local Dictation/release-notes"
+.build/debug/LocalDictation --render-tab-icons "/tmp/Local Dictation/tab-icons"
+.build/debug/LocalDictation --render-setup-objects "/tmp/Local Dictation/setup-objects"
 ```
 
 The download command writes 120 frames at 30 fps over four seconds. Byte fractions progress from 0 to 100% through

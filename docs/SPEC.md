@@ -18,12 +18,12 @@ Underdog Bark 3.0 Pro. They predate Parakeet Ultra and the current streaming win
 | Model load at launch | 6.2 s; 38.8 s on the first load ever, while macOS compiles the model for the Neural Engine (the Mac's machine-learning accelerator) | [measurements/model-benchmark-run2.txt](measurements/model-benchmark-run2.txt), [measurements/model-benchmark-run1.txt](measurements/model-benchmark-run1.txt) |
 | Transcription speed | 324 s of audio in 1.4 to 2.4 s on the Neural Engine. The real-time factor (RTF, processing time divided by audio duration) is 0.004 to 0.007 | [measurements/model-benchmark-run1.txt](measurements/model-benchmark-run1.txt), [measurements/model-benchmark-run2.txt](measurements/model-benchmark-run2.txt) |
 | Encoder on the GPU instead | The first prediction takes 34 to 60 s, so the Neural Engine is the default | [measurements/model-benchmark-run1.txt](measurements/model-benchmark-run1.txt), [measurements/model-benchmark-gpu-resources.txt](measurements/model-benchmark-gpu-resources.txt) |
-| Stop to text, live | 0.14 to 0.25 s from the stop press to the finished transcript, after idle gaps of 0, 30 and 90 s, because recording start warms the encoder (one prediction on silence). Without the warm-up: 0.9 s after 90 s idle | [measurements/live-scenarios.txt](measurements/live-scenarios.txt) |
+| Stop to text, live | 0.11 to 0.80 s from the stop press to the finished transcript across the live scenarios that produced one, with one outlier of 2.5 s | [measurements/live-scenarios.txt](measurements/live-scenarios.txt) |
 | Transcript to text in the field | 0.03 s in TextEdit, 0.05 s in Chrome. The first dictation in a Chromium-based browser or Electron app after launch takes 0.6 s more, once | [measurements/insertion-timing.txt](measurements/insertion-timing.txt) |
-| Word error rate (word-level edit distance divided by the number of reference words) | 0.58 % on a 5.5 min live recording played through a speaker into the microphone; 0.81 to 2.11 % on recordings fed to the streaming pipeline | [measurements/streaming-benchmark.txt](measurements/streaming-benchmark.txt) |
+| Word error rate (word-level edit distance divided by the number of reference words) | 0.81 to 2.11 % on recordings fed to the streaming pipeline | [measurements/streaming-benchmark.txt](measurements/streaming-benchmark.txt) |
 | Memory (physical footprint, the figure Activity Monitor shows) | 96 MB idle with the model loaded; 49 to 53 MB peak in the streaming benchmark for 3 and 16 minute inputs | [measurements/streaming-benchmark.txt](measurements/streaming-benchmark.txt) |
 | Idle CPU | 0.0 % | [measurements/streaming-benchmark.txt](measurements/streaming-benchmark.txt) |
-| Tests | 165 unit tests pass; self-test 11 of 12 synthetic fixtures | [measurements/selftest.txt](measurements/selftest.txt) |
+| Self-test | 11 of 12 synthetic fixtures pass | [measurements/selftest.txt](measurements/selftest.txt) |
 
 ## Architecture
 
@@ -107,11 +107,11 @@ the completed recording waits, with the transcribing moon visible, and then uses
 text processing, insertion and Park paths as any other dictation.
 
 A model load failure or 120-second wait from recording start ends the active wait and plays the existing failure
-sound. Capture already in progress continues within its original limit. A stopped recording waits at most 120 seconds
-for transcription; the watchdog then cancels it and shows Park with a logged timeout, without copying text it does
-not have. No transcript can be recovered until a model is available. If the model recovers before that deadline,
-these recordings retain their delivery order and use Park instead of automatic insertion. Recovery respects
-suppressed profiles and secure fields. It copies only if the clipboard has not changed since stop; otherwise Paste
+sound. Capture already in progress continues within its original limit. A recording still waiting for the speech model
+has no deadline: it stays in memory until the model arrives, the user cancels it or the app quits. Once transcription
+can start, a stopped recording has 120 seconds; the watchdog then cancels it and shows Park with a logged timeout,
+without copying text it does not have. When the model recovers after the wait ended, these recordings retain their
+delivery order and use Park instead of automatic insertion. Recovery respects suppressed profiles and secure fields. It copies only if the clipboard has not changed since stop; otherwise Paste
 last text retains the result. Escape cancels retained recordings under the same rule as pending transcriptions.
 Sleep ends capture, microphone interruption preserves the partial recording for Park, and another trigger press while
 waiting starts a new recording without replacing the earlier one. Silence auto-stop starts evaluating speech once the
@@ -164,8 +164,10 @@ and downloaded with it.
   empty). A key with an exact set of modifiers is a chord.
 - F18 with no modifiers is an additional trigger that acts exactly like the configured one. No Apple keyboard has
   F18, so a mouse button mapped to F18 in the mouse's own software, starts and stops dictation
-  without a remapping tool running in the background. A mouse cannot send Fn itself. It is on by default and stored as
-  `acceptsAdditionalTrigger`. F18 also starts dictation, under the dictation key in General, turns it off.
+  without a remapping tool running in the background. A mouse cannot send Fn itself. It is stored as
+  `acceptsAdditionalTrigger`, on for a new installation. A settings file without the key, as an upgrade from 1.x has,
+  leaves it off, so upgrading takes no key away from other apps. F18 also starts dictation, under the dictation key in
+  General, turns it on and off.
 - A press counts only when it is clean: no other modifier is held when the trigger goes down, and no other key goes down
   before the trigger comes up. Shortcuts that combine the trigger with another key, such as Fn with an arrow key,
   therefore keep working.
@@ -180,8 +182,15 @@ and downloaded with it.
   recording. The app runs the normal transcription, repair, snippet and insertion steps. Once insertion succeeds,
   it waits 100 ms, checks the original app, window and field, and verifies the inserted text at the caret. An editor that exposes only its value can confirm an exact append. Only then
   does it post one marked Command-Return key pair to the original process. The receiving app decides what the shortcut
-  does. If the editor cannot confirm insertion or focus has moved, the app withholds the shortcut. Escape cancels
-  pending submission. Idle, paused and Select-to-Edit sessions keep the host app’s usual Command-Return behavior.
+  does. If the editor cannot confirm insertion or focus has moved, the app withholds the shortcut, plays the failure
+  sound and says so in the menu. Escape cancels pending submission.
+- ⌘↩ also works after the recording has stopped and before the text is in. The app keeps it from the target app and
+  sends it after the text, once, however often it is pressed. This applies to the latest ordinary dictation while its
+  app is in front. Pressed in another app, it passes through. It also passes through while that dictation cannot be
+  sent: an edit, an interrupted recording, a password field, an app that takes no dictation, or a recording waiting for
+  an unavailable model. A Right Option held to talk is not counted as part of the shortcut. Paused and Select-to-Edit
+  sessions, and an idle app with nothing pending, keep the host app’s usual Command-Return behavior. A panel that takes
+  keys without becoming the frontmost app, such as Spotlight, does not count as another app.
 - **Edit selection** in General starts Select-to-Edit. Assign a regular shortcut such as ⌥⇧E or press and
   release two or more modifiers together, such as Fn + Control. A key pressed while a modifier-only chord is
   down cancels that Edit shortcut. Select text and press the shortcut to record a spoken instruction. Press it
@@ -263,10 +272,12 @@ still cause conservative fallback. Replacement during an unconfirmed Accessibili
 from the stale object's unchanged value, so it stops as uncertain without a paste retry. The parked moon offers recovery without displaying transcript text.
 
 Before inserting, `TextInserter` reads up to two characters on each side of the selection (`AXStringForRange`, 50 ms
-timeout) and `CursorInsertionFormatter` fits the text to them: a space after a word or closing punctuation, no space
-after an opening bracket, slash or `@`, no doubled spaces, a trailing space before a following word, and no dictated
-period before a period or comma already in the field. Profiles that capitalize lowercase an ordinary first word in the
-middle of a sentence and capitalize one after a sentence end; names, acronyms and "I" keep their capitals. The
+timeout) and `CursorInsertionFormatter` fits the text to them: a space after a word, closing punctuation, an
+ellipsis, a closing straight quote or backtick, or an emoji, no space after an opening bracket, quote or backtick, a
+slash or `@`, no doubled spaces, a trailing space before a following word, and no dictated period before a period or
+comma already in the field. Profiles that capitalize lowercase an ordinary first word in the middle of a sentence and
+capitalize one after a sentence end; names, acronyms and "I" keep their capitals, and text that opens with a voice
+snippet keeps the case it was saved with. The
 `.terminal` profile is never changed, and neither is a field whose selection lies outside its reported length, as a
 stale Chromium caret does.
 
@@ -297,7 +308,7 @@ identifier. Per-app overrides in the settings take precedence over this table.
 | Profile | Apps | Steps |
 |---|---|---|
 | Verbatim (default) | everything not listed | vocabulary corrections only, and only when turned on |
-| Chat | Claude, ChatGPT, Slack, Discord, Messages, Telegram, WhatsApp | all steps (vocabulary corrections only when turned on) |
+| Chat | Slack, Discord, Messages, Telegram, WhatsApp | all steps (vocabulary corrections only when turned on) |
 | Code | VS Code, Cursor, Zed, Xcode, T3 Code | as Verbatim; never presses Return |
 | Terminal | Terminal, iTerm2, Warp, Ghostty | as Code; kept separate so features that edit text already in the field can skip terminals |
 | Suppressed | 1Password, Bitwarden, Passwords, Dashlane, LastPass, KeePassXC | nothing is inserted |
@@ -428,7 +439,8 @@ wrote, is never overwritten: nothing is learned or applied until it reads again.
 - `LearnedCorrections.boostingTerms(preferringApplication:)` lists the applied spellings, those learned in the target
   application first, then most observed first. The context vocabulary uses it as part of Tier 3.
 - An edit that removes a word the acoustic booster inserted records a `(term, original)` pair in `blockedBoosts` in the
-  same file. The booster rejects any later window whose rescoring would make that replacement again.
+  same file. The booster rejects any later window whose rescoring would make that replacement again, until the user
+  allows it again in Learned Corrections.
 
 ### Context vocabulary
 
@@ -458,12 +470,21 @@ With the booster enabled, each recording ranks up to 25 terms from three sources
    `sysctl` and `proc_pidinfo` in process, skips symlinked and protected paths, and launches no helper.
 3. When corrections are enabled, learned spellings and manual vocabulary supply personal terms.
 
+The screen and the repository never offer a compound of ordinary words, such as `StatusMenu` or
+`text_inserter.swift`, unless the user's own vocabulary holds it, because boosting one writes an identifier into
+ordinary speech. A name is split at spaces, hyphens, underscores, slashes, dots and camel-case boundaries. It is dropped
+when it has two or more words and each is ordinary: in the system word list or, for a word of three letters or more
+that the list lacks, accepted by the spell checker. A word the checker has no time to judge counts as ordinary.
+
 Terms in multiple sources rank first. The initial allocation gives 12 places to the screen, six to the repository
 and five to personal vocabulary. Remaining places go to other qualifying terms. Accessibility requests use a
 50 ms timeout and harvesting has a 400 ms work budget. Stopping a recording gives a pending vocabulary provider
 at most another 150 ms. Chromium and Electron accessibility enablement is cached by process identifier.
 Secure Event Input, password fields, password managers, suppressed profiles and repair exclusions disable all tiers.
-The harvested vocabulary stays in memory for the recording and never enters an application log or a repair request.
+The harvested list stays in memory for the recording, never enters an application log and is not part of a repair
+request. A term that boosting put into the transcript is part of the text, so it reaches cloud repair, history and text
+files when those are on. A replacement keeps the recognizer's start and end times for the words it covers, so
+overlapping windows still merge by when each word was spoken.
 
 Learned corrections are applied in the deterministic vocabulary step only. They are not added to the repair glossary,
 so cloud repair never receives the list.
@@ -534,7 +555,8 @@ as its fallback permission. A legacy provider/model mismatch retains the old ref
 settings, including a null exclusion list, suspend repair. A Mac without Apple Intelligence treats that choice as Off
 and preserves the stored preference.
 
-Developer ID builds save separate provider credentials in the login Keychain. Ad-hoc builds save them in a
+Builds signed with an identity, releases among them, save separate provider credentials in the login Keychain. Ad-hoc
+builds save them in a
 `0700` directory in Application Support, with owner-only `0600` files excluded from backups. If an old Keychain
 item has become inaccessible, saving a replacement key can use the same device-local store. Settings verifies
 readability before showing the storage location. An inaccessible old credential may require entering the key again.
@@ -560,8 +582,9 @@ that grow with the person's data scroll inside their own sections instead, so ev
 animates the resize in a fixed 0.15 s ease-out through Core Animation unless Reduce Motion is on; a change within a pane
 resizes at once. AppKit's own animated `setFrame` takes 0.2 s per 150 pt of change and holds the main thread until it
 ends. App rows read their location, name and icon from Launch Services once, prepared in the background at launch, and
-General shares one microphone list for the life of the app. The tab icons share the moon’s
-1-bit ordered dither. The four panes are:
+General shares one microphone list for the life of the app. At 2× the tab icons share the moon’s
+1-bit ordered dither. At 1×, where the pattern erased their strokes, they are drawn solid with smooth edges. The four
+panes are:
 
 - **General** shows the Parakeet Ultra download state, an Update row while a new version waits, Open at login (through
   `SMAppService.mainApp`, its status read off the main thread), the dictation key, F18 also starts dictation (its help
@@ -570,7 +593,8 @@ General shares one microphone list for the life of the app. The tab icons share 
   limit. An empty shortcut field reads Click to Record, and the fn key is written in lowercase after any modifier
   symbols, as in “⌃ fn”. Shortcut capture temporarily passes keys through the global event tap to the recorder. A recorder refuses,
   with a beep, a chord that the dictation key, Paste last dictation or Pause all shortcuts already uses, and keeps
-  listening. A speech model that downloaded but failed to load reads “Couldn’t load”, not “Download failed”.
+  listening. A speech model that downloaded but failed to load reads “Couldn’t load”, not “Download failed”. A What’s
+  New in 2.0… link sits below the form.
 - **Text** has Default style (Formatted or Unformatted, the text style of apps without a rule), Apply my corrections
   and Learn from my fixes, each with Edit…, Names on screen (the context vocabulary booster, with its download button
   until it is installed), Voice snippets, and App rules.
@@ -587,7 +611,7 @@ General shares one microphone list for the life of the app. The tab icons share 
   for a custom server), can check it with the draft key before anything is saved, and loads the models on Add. Chosen
   from a task's menu, it also points that task at the new provider. Its footnote reads “Stored on this Mac and sent only
   to its provider.”, which holds for Keychain and for the private key file ad-hoc signed builds use. Never send text
-  from, the excluded apps, follows, with the footnote “Password managers are always excluded.” An unavailable Apple
+  from, the excluded apps, follows, with the footnote “Known password managers are always excluded.” An unavailable Apple
   Intelligence item is dimmed and explained under the menus. Unsupported Macs omit it and the fallback.
 - **History** has two sections: Save dictation history with Show…, and Also save as text files with its Folder.
 
@@ -628,11 +652,13 @@ Both columns show the full cell text in a native hover tooltip, so clipped corre
 Untouched forms round-trip without normalization, including when only their replacement is edited. Done writes
 atomically. Unreadable files and concurrent external edits are reported without overwriting them.
 
-Learn from my fixes is a switch below Apply my corrections in Text, with Edit… beside it and a subtitle under it; both
-are disabled while Apply my corrections is off. Edit… opens Learned Corrections, a
+Learn from my fixes is a switch below Apply my corrections in Text, with Edit… beside it and a subtitle under it. The
+switch is disabled while Apply my corrections is off; Edit… is not. Edit… opens Learned Corrections, a
 table of every learned pair: Replace, With, Seen and In. Seen reads “Applied, 3×” for a correction in use and “1 of 2”
 for one that awaits confirmation. In names the application of the latest observation. Remove deletes the selected
 rows at once, Remove All asks first, and neither touches `vocabulary.json`. Apply after sets `confirmationsRequired`.
+When the user has undone a swap made by Names on screen, a Blocked Swaps table below lists each one with the date, and
+Allow Again removes the block.
 
 App rules lists installed built-in applications and saved overrides alphabetically. Built-in entries can be overridden.
 The list ends in an Add App… row (Exclude App… for Never send text from). Up to four app rules show at their full
@@ -763,8 +789,9 @@ The setup objects float through 3% of their height over a three-second cosine cy
 As the object rises, the shadow radius shrinks from 0.56 to 0.47 world units and its peak tone falls from 0.16 to
 0.104, with cubic radial falloff. Reduce Motion removes the float and holds the full-size shadow.
 
-The objects rotate at 1.15 radians per second. A shape change takes 950 ms with cubic ease-in/ease-out. The shader
-adds one complete rotation during that change. The moon's surface develops in quantized grains, with bright highlands
+The moon turns at 1.15 radians per second. The microphone and the Function key rock 0.5 radians either side of facing
+front at the same rate, so neither is seen edge on. A shape change takes 950 ms with cubic ease-in/ease-out, and the
+shader adds one complete rotation during it. The moon's surface develops in quantized grains, with bright highlands
 arriving before the dark seas. Incoming specks follow thirty angular streams. A scan line crosses the moon near the
 end of progress. Real downloaded-byte progress feeds the drawing, capped at 99% until the model is ready. At readiness,
 the completion ring expands over 800 ms; after 1.8 s the tile changes back to the Function key.
@@ -829,12 +856,20 @@ If Metal rejects the packaged library, the renderer logs the failure and compile
 package builds use the same source fallback, and tone diagnostics compile it with their diagnostic flag.
 The startup timing flag `--measure-moon-startup` is available only under `DEBUG` or `MOON_DIAGNOSTICS`.
 
+### Release notes
+
+The first launch after an upgrade from 1.x opens What’s New in 2.0 once. It lists what already works and what stays off
+until set up, with where to turn each on. A fresh install never opens it: the app tells the two apart by whether
+`settings.json` existed before this launch. A launch that opens setup leaves the notes for a later one.
+
 ### Menu and icon
 
 The menu is an `NSMenu` in Title Case, in four groups divided by separators, and every row carries an SF Symbol, so no
 row reserves a checkmark column. The first group is Start Dictation (`mic`; Stop Dictation with a red
-`stop.circle.fill` while recording), Paste Last Text (`doc.on.clipboard`), and History… (`clock`) when history is
-enabled or still holds dictations. The second is Pause Shortcuts (`pause.circle`) or Resume Shortcuts (`play.circle`).
+`stop.circle.fill` while recording), Edit Selection (`pencil.line`) when some model can do the edit under the current
+settings, Paste Last Text (`doc.on.clipboard`), and History… (`clock`) when history is enabled or still holds
+dictations. Edit Selection works while shortcuts are paused, is disabled during a recording and shows the edit shortcut
+when one is set. The second is Pause Shortcuts (`pause.circle`) or Resume Shortcuts (`play.circle`).
 The third is Install Update… (`arrow.down.circle`) only while a scheduled update awaits attention, then Settings…
 (`gearshape`). Quit Local Dictation (`power`) stands alone at the bottom. Install Update… calls Sparkle's
 `checkForUpdates` to bring the standard alert into focus.
@@ -847,6 +882,11 @@ Paste stays visible but disabled when no usable transcript is available. While a
 opens with a disabled row, an amber `lock.fill` and “Shortcuts Blocked by <App>” (“Shortcuts Blocked by Secure Input”
 for an unknown holder or `loginwindow`), with the subtitle “Resumes when secure input ends.” and a separator below it.
 The menu rebuilds if secure input changes while it is open. Open at login is in General.
+
+When something the user asked for does not happen, such as a send that was held back or an edit that was not applied,
+the failure sound plays and `DictationController.lastMessage` keeps the reason. Until the next recording starts or the
+user cancels, the menu opens with a disabled row, an amber warning triangle and “Last Action Not Completed”, with the
+reason below it. A miss that the parked moon already shows adds no row.
 
 ![The status menu in Dark appearance](screenshots/menu-dark.png)
 
@@ -873,6 +913,9 @@ at 1.37% process CPU. The 95th percentile from frame request to GPU submission w
 canvas submitted zero frames in 10 seconds.
 These entry points also exist in an optimized measurement build with `-DMOON_DIAGNOSTICS`; they do not connect to a
 running instance, record audio, or access transcription settings.
+
+Debug builds also accept `--render-release-notes DIRECTORY`, `--render-tab-icons DIRECTORY` and
+`--render-setup-objects DIRECTORY` for the What’s New window, the tab icons at 1× and 2×, and the setup objects' motion.
 
 Debug builds also accept `--render-interface DIRECTORY` and `--render-park-parity STATES.json DIRECTORY`. The former
 uses the production SwiftUI views with temporary settings and synthetic entries, without constructing application
@@ -942,7 +985,8 @@ The pill does not change.
 `SUPublicEDKey` in `Packaging/Info.plist` holds the release public key. Source builds without a valid key skip
 updater startup silently; a configured updater startup error is logged and leaves dictation available. The private key
 stays in the release Mac's login keychain, with an offline copy kept by the maintainer. `build_application.sh` embeds Sparkle, its XPC services and helper applications, signing
-inside out with the existing identity lookup and ad hoc fallback. `Tools/generate_appcast.py` prepares signed appcasts
+inside out with the Local Dictation Development identity. It stops when that identity is missing, unless `--ad-hoc` asks
+for a local ad hoc build. `Tools/generate_appcast.py` prepares signed appcasts
 and changelog release notes in a local archive folder without publishing anything. Release notes remain in the
 appcast even though the alert does not display them. [BUILD.md](../BUILD.md) covers release preparation and the
 required desktop update test.

@@ -2,8 +2,8 @@ Local Dictation 2.0 benchmark summaries
 Measured 2026-12-05 and 2026-12-06 on Apple Silicon Macs, offline, zero network egress.
 Speech model: Parakeet Ultra, Core ML, pinned at FluidInference/parakeet-ultra-coreml 95eaa59a.
 FluidAudio pinned at 5be40c5efd544dfa8dcc6feea22c8068e5a10763.
-This file backs every 2.0 figure in README.md, section "Accuracy and speed". Audio, transcripts
-and per-clip output stay outside the repository; the counts below are copied from the scored
+This file and v2-names-on-screen.txt back the 2.0 figures in README.md, section "Accuracy and speed".
+Audio, transcripts and per-clip output stay outside the repository; the counts below are copied from the scored
 reports without rounding beyond the precision the scorer printed.
 
 Word error rate is (substitutions + deletions + insertions) / reference words.
@@ -34,39 +34,15 @@ hey-lemon nonspeech, 10 clips: both runs returned empty text on all 10 (0.00 wor
 Whole-run latency, end of speech to text: before 72.0 ms median, 108.6 ms p95;
 after 76.5 ms median, 269.5 ms p95. Peak footprint: before 53.6 MB, after 51.2 MB.
 
+The 16 hey-lemon whispered clips are one speaker. The 45 EARS clips are 15 speakers.
+
 Caveat: number flips on hey-lemon whispered rose from 3 to 6 after the change. Recovered
 audio carries more spoken numbers, and some of them were transcribed wrong.
 
 
-2. Names on screen, earnings22 held-out test split
+2. Names on screen
 
-Dataset: contextual-earnings22, test split, 772 clips, 1,309 target terms, 17,701 distractors.
-Run once on the untouched split with the configuration locked on the dev split
-(context terms capped at 25, boost weight 0.50, minimum similarity 0.65, number and negation
-guard on). No tuning on test. CTC vocabulary model: parakeet-ctc-110m, 102,803,869 bytes.
-
-Hard-term recall: T1 counts a term heard in any casing; T2 requires the exact written form.
-
-                         WER      T1 recall           T2 recall           neg flips  num flips
-  raw Parakeet Ultra     16.97%   51.18% (670/1309)   46.91% (614/1309)   -          -
-  names on screen, cap   15.88%   69.37% (908/1309)   67.00% (877/1309)   0          0
-  25 (shipped)
-  README: 51.2% -> 69.4% T1, 46.9% -> 67.0% T2, no negation or number flips
-
-Flips are counted against the raw transcript of the same clip.
-Shipped configuration, other counts:
-  clips that ran the CTC pass         224 of 772
-  replacements made                   304, of which 18 were false
-  clips with an added false term      16 of 742 eligible (2.16%)
-  false distractor rate               0.28%
-Final-window latency, candidate-gated:  39.0 ms median, 71.3 ms p95   (README: 39.0 ms, 71.3 ms)
-Final-window latency, CTC always on:    55.1 ms median, 87.2 ms p95
-Raw Parakeet Ultra final window:        37.4 ms median, 69.7 ms p95
-Peak footprint of the benchmark process was 928 MB because it cached every window's CTC
-log probabilities for the offline sweep; it is not the app's footprint.
-
-Negative control, target terms withheld from the context list (cap 40): T1 50.65%,
-6.20% of clips gained a false term, 0 negation and 0 number flips.
+Measured on 2026-12-07, with the commands that produce each figure, in v2-names-on-screen.txt.
 
 
 3. Learn from my fixes, held-out replay
@@ -89,7 +65,10 @@ A harmed word is a word that was correct before the learned rules and wrong afte
   unguarded first replacement   19019      27204      271     14756    1071      0
   unguarded terms only          19019      19373      90      444      618       0
   unguarded thorough            19019      28687      342     16923    1164      0
-  README: 2,217 held-out dictations, 163,340 words, no correct word changed
+  README: 2,217 transcripts of 217 clips, 163,340 words, no correct word changed
+
+Each of the 2,217 dictations is one clip transcribed by one recognizer; they cover 217 clips. The same set was used to refine the
+guards, so it is not an unseen test. Scoring ignores capitals.
 
 The guarded learner harmed 0 words in every style. It fixed few words because it waits for a
 correction to repeat before it applies a rule. The unguarded rows show what the guard prevents.
