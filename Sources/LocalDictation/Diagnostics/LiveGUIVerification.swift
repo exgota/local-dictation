@@ -211,6 +211,8 @@ import os
     private func editSelection(_ editor: LiveGUIFixture) async throws -> String {
         try await editor.activate()
         try await editor.setText("The original words remain.", selection: NSRange(location: 4, length: 14))
+        // TextEdit undoes this write together with a paste made right after it. A person selects, then speaks.
+        try await Task.sleep(for: .seconds(1))
         let target = try editor.target()
         try requireGUIObservation(NSPasteboard.general.string(forType: .string) == sentinel, "Starting clipboard sentinel is missing.")
         let observed = try await SelectionCapture.capture(target, configuration: .init()).get()
