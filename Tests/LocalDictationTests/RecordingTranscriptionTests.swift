@@ -202,21 +202,4 @@ final class RecordingTranscriptionTests: XCTestCase {
         _ = try await recording.finish()
         XCTAssertEqual(recording.state, .finished)
     }
-
-    func testTranscribingMoonRemainsUntilDeliveryAndRestartsListening() {
-        var animation = MoonAnimation()
-        animation.listen(at: 0)
-        animation.waitForTranscription(at: 1)
-        animation.advance(to: 110)
-        XCTAssertEqual(animation.state, .transcribing)
-        animation.waitForTranscription(at: 111)
-        XCTAssertEqual(animation.beganAt, 1)
-        XCTAssertEqual(MoonAnimation.shaderTime(elapsed: 110, reduceMotion: true), 2)
-        animation.listen(at: 112)
-        XCTAssertEqual(animation.state, .listening)
-        animation.waitForTranscription(at: 113)
-        animation.dismiss(at: 114)
-        animation.advance(to: 115)
-        XCTAssertEqual(animation.state, .hidden)
-    }
 }

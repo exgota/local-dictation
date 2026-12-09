@@ -1,8 +1,6 @@
 import AppKit
 import CoreGraphics
-import CryptoKit
 import Darwin
-import DictationCore
 import Foundation
 import ImageIO
 import Metal
@@ -98,7 +96,6 @@ import Metal
         let name: String
         let pixels: Int
         let parameters: [String: Float]
-        let smokeMilliseconds: Double?
 
         var frame: MoonFrame {
             var frame = MoonFrame()
@@ -106,7 +103,6 @@ import Metal
             frame.level = parameters["level"] ?? 0
             frame.shake = parameters["shake"] ?? 0
             frame.warning = parameters["warn"] ?? 0
-            frame.park = parameters["park"] ?? 0
             frame.formation = parameters["form"] ?? 1
             frame.transition = parameters["mix"] ?? 0
             frame.ditherRate = parameters["rate"] ?? 0
@@ -125,71 +121,13 @@ import Metal
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let renderer = try capturesTone ? MoonRenderer(capturesTone: true) : MoonRenderer.shared.get()
         for capture in captures {
-            var bitmap = try renderer.render(capture.frame, pixels: capture.pixels)
-            if !capturesTone, let milliseconds = capture.smokeMilliseconds, milliseconds > 0 {
-                bitmap = MoonSmoke(bitmap: bitmap).render(fraction: milliseconds / 450)
-            }
+            let bitmap = try renderer.render(capture.frame, pixels: capture.pixels)
             try bitmap.write(to: directory.appendingPathComponent(capture.name + ".png"))
         }
         if !capturesTone { try generateIcon(directory: directory) }
         print("Rendered \(captures.count) states on \(renderer.device.name)")
         print("Resources: \(try MoonRenderer.resource("Moon", extension: "metal").path)")
     }
-
-    #if DEBUG || MOON_DIAGNOSTICS
-    private struct ParkCapture: Decodable {
-        let name: String
-        let pixels: Int
-        let sourceTime: Float
-        let sourceLevel: Float
-        let smokeFraction: Double
-        let age: Double
-        let reason: DictationMiss
-        let departureAge: Double?
-        let reduceMotion: Bool?
-        let stopAge: Double?
-    }
-
-    public static func renderPark(states: URL, directory: URL,
-                                  composite: ((MoonBitmap, Double) throws -> MoonBitmap)? = nil) throws {
-        let captures = try JSONDecoder().decode([ParkCapture].self, from: Data(contentsOf: states))
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let renderer = try MoonRenderer.shared.get()
-        var opacities: [String: Double] = [:]
-        var checksums: [String: String] = [:]
-        for capture in captures {
-            var sourceFrame = MoonFrame()
-            sourceFrame.time = capture.sourceTime
-            sourceFrame.level = capture.sourceLevel
-            let source = try renderer.render(sourceFrame, pixels: capture.pixels)
-            let stopped = capture.smokeFraction > 0 ? MoonSmoke(bitmap: source).render(fraction: capture.smokeFraction) : source
-            let motion = try MoonPark(source: stopped, shader: sourceFrame,
-                                  opacity: MoonAnimation.smokeOpacity(after: capture.smokeFraction * MoonAnimation.smokeDuration))
-            let result = try motion.render(age: capture.age, reason: capture.reason,
-                departureAge: capture.departureAge,
-                reduceMotion: capture.reduceMotion ?? false)
-            let bitmap: MoonBitmap
-            let opacity: Double
-            if let stopAge = capture.stopAge {
-                bitmap = MoonSmoke(bitmap: source).render(fraction: stopAge / MoonAnimation.smokeDuration)
-                opacity = MoonAnimation.smokeOpacity(after: stopAge)
-            } else {
-                bitmap = result.bitmap
-                opacity = result.opacity
-            }
-            let captured = try composite?(bitmap, opacity) ?? bitmap
-            try captured.write(to: directory.appendingPathComponent(capture.name + ".png"))
-            opacities[capture.name] = opacity
-            checksums[capture.name] = SHA256.hash(data: Data(bitmap.bytes)).map { String(format: "%02x", $0) }.joined()
-        }
-        let data = try JSONSerialization.data(withJSONObject: opacities, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: directory.appendingPathComponent("opacities.json"))
-        try JSONSerialization.data(withJSONObject: checksums, options: [.prettyPrinted, .sortedKeys])
-            .write(to: directory.appendingPathComponent("checksums.json"))
-        print("Rendered \(captures.count) Park frames on \(renderer.device.name)")
-    }
-
-    #endif
 
     /// Writes the moon layer of the Icon Composer icon: a 64 × 64 dithered moon from the application renderer, each dot
     /// enlarged to 14 px without smoothing, centered on a transparent 1024 px canvas. The icon's fill is in its icon.json.

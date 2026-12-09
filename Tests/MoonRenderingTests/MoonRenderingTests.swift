@@ -73,33 +73,14 @@ final class MoonRenderingTests: XCTestCase {
         XCTAssertFalse(view.timerIsRunning)
     }
 
-    @MainActor func testParkReleaseCapturesTheFoldOnce() throws {
-        let renderer = try MoonRenderer.shared.get()
-        let frame = MoonFrame()
-        let park = try MoonPark(source: renderer.render(frame, pixels: 112), shader: frame)
-        let beforeDeparture = renderer.submittedFrames
-        for interval in 0...26 {
-            let elapsed = Double(interval) / 60
-            let presentation = try park.presentation(age: 0.25 + elapsed, reason: .focusMoved, departureAge: elapsed)
-            guard case .smoke = presentation.drawing else { return XCTFail("Expected the frozen fold to disperse") }
-        }
-        XCTAssertEqual(renderer.submittedFrames, beforeDeparture + 1)
-    }
-
-    @MainActor func testDisplayPipelineMatchesRGBAIncludingSmokeAndInterruptedPark() throws {
+    @MainActor func testDisplayPipelineMatchesRGBA() throws {
         let renderer = try MoonRenderer.shared.get()
         var frame = MoonFrame()
         frame.time = 1.7
         frame.level = 0.68
         let moon = try renderer.render(frame, pixels: 112)
-        let smoke = MoonSmoke(bitmap: moon)
-        let interrupted = smoke.render(fraction: 0.53)
-        let source = MoonParkSource(bitmap: interrupted)
-        frame.park = 0.35
-        frame.parkSourceWeight = 0.65
         let queue = try XCTUnwrap(renderer.device.makeCommandQueue())
-        for drawing in [MoonCanvasView.Drawing.shader(frame), .bitmap(interrupted),
-                        .park(frame, source, pixels: 112), .smoke(smoke, fraction: 0.53), .smoke(smoke, fraction: 1)] {
+        for drawing in [MoonCanvasView.Drawing.shader(frame), .bitmap(moon)] {
             let expected = try drawing.capture(at: 112)
             for pixels in [112, 56] {
                 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
@@ -121,7 +102,7 @@ final class MoonRenderingTests: XCTestCase {
                 } else if case .shader(let shader) = drawing {
                     XCTAssertTrue(bytes == (try renderer.render(shader, pixels: pixels)).bytes)
                 } else {
-                    // A 1x drawable samples the centers of the pixels of a frozen 2x source.
+                    // A 1x drawable samples the centers of the pixels of a 2x bitmap.
                     var scaled: [UInt8] = []
                     for row in 0..<pixels {
                         for column in 0..<pixels {
@@ -133,18 +114,6 @@ final class MoonRenderingTests: XCTestCase {
                 }
             }
         }
-    }
-
-    func testSmokeKeepsStartingCoordinatesAndExpires() {
-        var bytes = [UInt8](repeating: 0, count: 112 * 112 * 4)
-        for column in 45..<65 { bytes[(56 * 112 + column) * 4 + 3] = 255 }
-        let source = MoonBitmap(width: 112, height: 112, bytes: bytes)
-        let smoke = MoonSmoke(bitmap: source)
-        let initial = smoke.render(fraction: 0)
-        for offset in stride(from: 3, to: bytes.count, by: 4) {
-            XCTAssertEqual(initial.bytes[offset], bytes[offset])
-        }
-        XCTAssertTrue(smoke.render(fraction: 1).bytes.allSatisfy { $0 == 0 })
     }
 }
 

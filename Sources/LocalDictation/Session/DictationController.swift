@@ -68,19 +68,18 @@ import os
     /// A dictation that stopped recording and has not finished transcribing and inserting.
     private struct Delivery {
         let stoppedAt = monotonicSeconds()
-        let appearance: HeadsUpDisplayController.StoppedAppearance?
         let task: Task<Void, Never>
         let streaming: RecordingTranscription
         let lifecycle: DeliveryLifecycle
         let target: InsertionTarget?
         let clipboardChangeCount: Int
-        var isPolishing = false
+        /// A text model will polish the transcript, so the indicator ripples from the stop until the text is typed.
+        var polishes = false
         var result: StreamingTranscriptionResult?
         let hadFocusedFieldAtStart: Bool
         var escapeGeneration: UInt64
         var submissionChord: KeyChord?
         var isEdit = false
-        var isEditing = false
         /// A Command-Return can follow this dictation's text into its application.
         var acceptsSubmission = false
     }
@@ -113,11 +112,16 @@ import os
         self.model = model
         hotkeys = HotkeyStateMachine(configuration: settings.configuration.hotkeyConfiguration)
 
-        headsUpDisplay.onParkVisibilityChanged = { [weak self] in self?.publishTapState() }
+        headsUpDisplay.onParkVisibilityChanged = { [weak self] in
+            guard let self else { return }
+            publishTapState()
+            // A dictation still being worked on takes the indicator back once the miss has left.
+            if !headsUpDisplay.isParked, phase == .transcribing { updateHeadsUpDisplay() }
+        }
         eventTap.onEvent = { [weak self] event in self?.handle(event) }
         eventTap.sharedState.publish(configuration: settings.configuration.hotkeyConfiguration)
         recorder.onLevel = { [weak self] level in
-            self?.headsUpDisplay.setLevel(level.voice)
+            self?.headsUpDisplay.receive(level)
             self?.microphoneSilence?.receive(decibels: level.input, at: monotonicSeconds())
         }
         recorder.onMaximumDurationReached = { [weak self] in self?.maximumDurationReached() }
@@ -347,7 +351,7 @@ import os
             guard let self, self.briefDisplayIdentifier == identifier else { return }
             self.briefDisplayIdentifier = nil
             if self.phase == .idle { self.headsUpDisplay.hide() }
-            if self.phase == .transcribing { self.headsUpDisplay.showTranscribing() }
+            if self.phase == .transcribing { self.updateHeadsUpDisplay() }
         }
     }
 
@@ -500,7 +504,7 @@ import os
         if let target, target.focusedElement == nil, target.setupTextTarget == nil { completeTarget(target, recording: identifier) }
         lastMessage = nil
         updatePhase()
-        headsUpDisplay.showListening(on: NSScreen.screenWithMouse())
+        headsUpDisplay.showListening(on: NSScreen.screenWithMouse(), instruction: edit != nil)
         watchForSilentMicrophone()
     }
 
@@ -552,7 +556,6 @@ import os
         let audioSeconds = recorder.finish()
         let stopTime = Date()
         recording.streaming.stop()
-        headsUpDisplay.showTranscribing(waitingForResult: recording.streaming.beganDuringLoading)
         endRecording()
         dictationLog.notice("recording stopped: \(String(format: "%.2f", audioSeconds)) s of audio")
         cues.playStop(volume: settings.configuration.cueVolume)
@@ -564,6 +567,8 @@ import os
             // A microphone that failed right away is reported as itself. A stray tap of the trigger reports nothing.
             dictationLog.notice("completed: \(interruption?.localizedDescription ?? "The recording was too short.")")
             if let interruption { reportFailure(interruption.localizedDescription) }
+            // Discarded, not kept.
+            headsUpDisplay.showCancelled()
             updateHeadsUpDisplay()
             return
         }
@@ -620,8 +625,9 @@ import os
                                target: target, delivery: identifier, recovery: recovery,
                                clipboardChangeCount: clipboardChangeCount, boostedReplacements: result.boostedReplacements)
         }
-        deliveries[identifier] = Delivery(appearance: headsUpDisplay.stoppedAppearance, task: task, streaming: streaming,
+        deliveries[identifier] = Delivery(task: task, streaming: streaming,
                                           lifecycle: lifecycle, target: target, clipboardChangeCount: clipboardChangeCount,
+                                          polishes: edit == nil && interruption == nil && target != nil && modelPermission != .init(),
                                           hadFocusedFieldAtStart: recording.hadFocusedFieldAtStart,
                                           escapeGeneration: eventTap.sharedState.escapeGeneration, submissionChord: submissionChord,
                                           isEdit: edit != nil,
@@ -713,20 +719,6 @@ import os
                         identifier: UUID, recovery: DictationMiss?, recognizedAt: ContinuousClock.Instant) async -> String {
         guard recovery == nil, permission != .init(), let target, prepared.profile.producesText, !prepared.finalText.isEmpty,
               deliveries[identifier] != nil, !Task.isCancelled else { return prepared.finalText }
-        // Avoid flashing the status for dictations that need no edits.
-        let indicator = Task { @MainActor in
-            try await Task.sleep(for: .milliseconds(180))
-            guard deliveries[identifier] != nil else { return }
-            deliveries[identifier]?.isPolishing = true
-            updateHeadsUpDisplay()
-        }
-        defer {
-            indicator.cancel()
-            if deliveries[identifier]?.isPolishing == true {
-                deliveries[identifier]?.isPolishing = false
-                updateHeadsUpDisplay()
-            }
-        }
         return await pipeline.repair(prepared, target: target, permission: permission, recognizedAt: recognizedAt)
     }
 
@@ -855,12 +847,9 @@ import os
             finishDelivery(delivery, outcome: .refused("No edit instruction was recognized."))
             return
         }
-        deliveries[delivery]?.isEditing = true
-        updateHeadsUpDisplay()
         let outcome = await selectionEditing.edit(.init(selection: selection.text, instruction: instruction),
                                                   target: selection.target, permission: permission)
         guard deliveries[delivery] != nil, !Task.isCancelled else { return }
-        deliveries[delivery]?.isEditing = false
         let edited: String
         switch outcome {
         case .failed(let message):
@@ -916,8 +905,8 @@ import os
         guard let pending = deliveries[delivery] else { return }
         let recovery = DictationClipboardRecovery.prepare(text, reason: reason, clipboard: clipboard,
                                                           stoppedChangeCount: pending.clipboardChangeCount)
-        // Freeze the visible frame before finishing delivery can redraw the ordinary stop animation.
-        headsUpDisplay.showPark(reason: recovery.reason, appearance: pending.appearance, clipboardChangeCount: recovery.changeCount,
+        // Show the miss before finishing delivery can hide the indicator.
+        headsUpDisplay.showPark(reason: recovery.reason, clipboardChangeCount: recovery.changeCount,
                                 pasteShortcut: settings.configuration.repasteChord?.displayName)
         finishDelivery(delivery, outcome: .parked(recovery.reason))
     }
@@ -963,13 +952,15 @@ import os
         guard briefDisplayIdentifier == nil || phase == .recording else { return }
         switch phase {
         case .idle: headsUpDisplay.hide()
-        case .recording: headsUpDisplay.showListening(on: NSScreen.screenWithMouse())
+        case .recording: headsUpDisplay.showListening(on: NSScreen.screenWithMouse(), instruction: recording?.edit != nil)
         case .transcribing:
             let active = deliveries.values.filter { $0.streaming.state != .retained }
-            if active.contains(where: \.isEditing) { headsUpDisplay.showTranscribing(waitingForResult: true, editing: true) }
-            else if active.contains(where: \.isPolishing) { headsUpDisplay.showTranscribing(waitingForResult: true, polishing: true) }
+            if active.contains(where: { $0.streaming.beganDuringLoading && $0.result == nil }) { headsUpDisplay.showWorking(.waitingForModel) }
+            else if active.contains(where: \.isEdit) { headsUpDisplay.showWorking(.editing) }
+            else if active.contains(where: \.polishes) { headsUpDisplay.showWorking(.polishing) }
             else if active.isEmpty { headsUpDisplay.hide() }
-            else { headsUpDisplay.showTranscribing(waitingForResult: active.contains { $0.streaming.beganDuringLoading }) }
+            // A plain transcription finishes within moments of the stop: the bars settle and the capsule leaves.
+            else { headsUpDisplay.showStopped() }
         }
     }
 
@@ -1008,7 +999,7 @@ import os
         }
         if playCue { cues.playStop(volume: settings.configuration.cueVolume) }
         lastMessage = nil
-        updateHeadsUpDisplay()
+        if phase == .idle { headsUpDisplay.showCancelled() } else { updateHeadsUpDisplay() }
     }
 
     private func cancelDeliveries() {

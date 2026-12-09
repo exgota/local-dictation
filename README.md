@@ -6,7 +6,7 @@ Free, open-source dictation for macOS, built for people who prompt AI tools by v
 and your words are typed where the cursor is. Speech is recognized on your Mac, with no account, and audio never leaves
 it. The app's text cleanup rules are written for English.
 
-![The moon indicator while recording](docs/screenshots/hud-listening.png)
+![The recording indicator while you talk](docs/screenshots/hud-listening.png)
 
 ## Install
 

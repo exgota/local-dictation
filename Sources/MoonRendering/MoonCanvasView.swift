@@ -19,31 +19,19 @@ private struct MoonDrawableSource: @unchecked Sendable {
 @MainActor public final class MoonCanvasView: NSView {
     public enum Drawing: Sendable {
         case shader(MoonFrame)
-        case park(MoonFrame, MoonParkSource?, pixels: Int)
         case bitmap(MoonBitmap)
-        case smoke(MoonSmoke, fraction: Double)
-
-        var fixedRenderPixels: Int? {
-            switch self {
-            case .shader, .bitmap: nil
-            case let .park(_, _, pixels): pixels
-            case let .smoke(smoke, _): smoke.pixels
-            }
-        }
 
         @MainActor func capture(at pixels: Int) throws -> MoonBitmap {
             switch self {
             case .shader(let frame): try MoonRenderer.shared.get().render(frame, pixels: pixels)
-            case let .park(frame, source, size): try MoonRenderer.shared.get().render(frame, pixels: size, parkSource: source)
             case .bitmap(let bitmap): bitmap
-            case let .smoke(smoke, fraction): smoke.render(fraction: fraction)
             }
         }
     }
 
     public var drawing: ((TimeInterval) -> Drawing?)?
     public private(set) var isPreparingFrame = false
-    /// Stop and Park request the last submitted frame once. The display timer never reads it back.
+    /// The last submitted frame, read back once on request. The display timer never reads it back.
     public var currentBitmap: MoonBitmap? {
         if let capturedBitmap { return capturedBitmap }
         guard let displayed else { return nil }
@@ -163,7 +151,7 @@ private struct MoonDrawableSource: @unchecked Sendable {
     }
 
     /// nextDrawable can wait up to a second. Keep at most one acquisition in flight per canvas, off the UI thread.
-    /// Sample the animation after acquisition so a slow drawable cannot consume the first visible Park frame.
+    /// Sample the animation after acquisition so a slow drawable cannot consume the first visible frame.
     func requestFrame(didSubmit: (@MainActor () -> Void)? = nil, _ draw: @escaping @MainActor () -> Drawing?) {
         guard !acquiringDrawable else { return }
         guard let renderer = try? MoonRenderer.shared.get() else { stopAfterError(); return }
@@ -210,7 +198,7 @@ private struct MoonDrawableSource: @unchecked Sendable {
         displayed = (drawing, pixels)
         capturedBitmap = bitmap
         switch drawing {
-        case .shader(let frame), .park(let frame, _, _): currentShader = frame
+        case .shader(let frame): currentShader = frame
         default: break
         }
         renderedFrames += 1

@@ -10,7 +10,8 @@ and Xcode with Swift 6.2 or later. Packaging the app also requires the Metal Too
 ```
 
 The script builds the release product, assembles `dist/Local Dictation.app`, signs it, verifies the signature and
-installs it to `~/Applications/Local Dictation.app`. The build compiles the moon shader into `Moon.metallib` with fast math disabled.
+installs it to `~/Applications/Local Dictation.app`. The build compiles the moon shader into `Moon.metallib` and the indicator's icon shader into `IndicatorIcons.metallib`,
+both with fast math disabled.
 If Xcode reports that the Metal Toolchain is missing, install it with `xcodebuild -downloadComponent MetalToolchain`.
 
 The app bundle requires macOS 27.0 through `LSMinimumSystemVersion`. The package uses `.macOS(.v26)`, the newest
@@ -99,7 +100,8 @@ Debug and `MOON_DIAGNOSTICS` builds also accept:
 
 ```sh
 .build/debug/LocalDictation --render-setup-shadow "/tmp/Local Dictation/shadow"
-.build/debug/LocalDictation --render-pill-entrance "/tmp/Local Dictation/entrance"
+.build/debug/LocalDictation --render-indicator "/tmp/Local Dictation/indicator"
+.build/debug/LocalDictation --demonstrate-indicator copied --scale-1 --reduce-motion
 ```
 
 The shadow command writes `microphone`, `function_key` and `downloading_moon` folders. Each has 90 dark PNG frames
@@ -107,57 +109,22 @@ at 480 × 480 pixels, the 240 pt tile at 2×, sampled at 30 fps over three secon
 The production shadow is centered and soft. A three-second float lifts the shape through 3% of its height while
 shrinking and fading the shadow. Reduce Motion removes the float and holds the full-size shadow.
 
-The entrance command writes 72 dark PNG frames at 192 × 192 pixels, the 96 pt coin container at 2×, sampled at
-60 fps over 1.2 seconds. It uses the production level smoothing, coin layer tree and Metal renderer. The coin fades
-for 150 ms while formation rises from 0.72 to 1. The scattered dots pull inward without rotating. The shared synthetic
-voice curve is saved in `voice-levels.json`.
+The indicator command steps the production indicator model, drawing and icon renderer offscreen at 1/120 s through
+fifteen sequences, at 1× and 2× with Reduce Motion off and on. It writes PNGs on mid grey at the acceptance moments
+after each sequence's transition, and `timing.json` with every step's state, width and presence. Live sequences use a
+synthetic voice level. It also writes `listening.png`, the settled listening pill at 2× on a transparent background,
+which is `docs/screenshots/hud-listening.png`. The demonstrate command plays one sequence (`appear`, `stopped`, `cancelled`, `polishing`,
+`waiting`, `editing`, `microphone_silent`, `copied`, `clipboard_newer`, `password_refused`, `delivery_timed_out`,
+`transcription_timed_out`, `pasted`, `copied_to_recording` or `pasted_to_recording`) in the real panel over a grey
+backdrop window, prints each action's time on the media clock, and exits. A 20 pt square in the backdrop's top-left
+corner turns white and later black at logged times, so a recording can map its clock to the app's without relying on
+when the panel first reached the screen. Record it with
+`screencapture -v -R` from a Terminal window, which holds the screen recording permission. `--scale-1` draws at 1× and
+shows it magnified on a Retina screen; `--reduce-motion` overrides the system setting for that run.
 
-Both commands start before relocation, permission, model and recording services. Their `render.txt` files record
-sampling details. The frames establish appearance and synthetic timing, not live microphone response or desktop
+These commands start before relocation, permission, model and recording services. The shadow command's `render.txt`
+records sampling details. The frames establish appearance and synthetic timing, not live microphone response or desktop
 window behavior.
-
-## Park renders
-
-The `--render-park-parity STATES.json DIRECTORY` path renders the shipped Park, including its satellite copy cue.
-`--render-park-sequence STATES.json DIRECTORY` uses the same samples, composited through the production coin layers
-on a dark 192 × 192 pixel canvas (96 pt at 2×). An optional `stopAge` samples the stopped moon's smoke before Park
-arrives. Otherwise `age`, `departure`, `departureAge` and `reduceMotion` retain their normal Park meanings.
-The optional `copyPlacement` is `satellite` (the shipped default) or `mainCoin` (the original pitch placement for
-comparison). Both use the original document artwork; the main-coin comparison keeps the small moon and fades the
-big moon under the icon.
-
-The optional `smallElement` selects a diagnostics-only comparison with no settled moons: `checkmark` (Q1),
-`textCursor` (Q2), or `command` (Q3). It takes precedence over `copyPlacement` for copied-text reasons. The upper smoke
-forms the chosen symbol at the satellite position; after the 500 ms arrival, the main moon's particles re-form into
-the original main-coin artwork over 300 ms. The cursor fades out and back twice, 700 ms per cycle, then stays
-visible. Both blinks finish before the existing focus-moved timeout. Reduce Motion uses fixed-position opacity fades. No-copy reasons, including secure fields, keep the shipped
-rendering. The HUD leaves `smallElement` unset, so the shipped default, announcements, and dismissal paths are unchanged.
-
-These diagnostics start no recording or clipboard services. Output also includes raw-bitmap
-`checksums.json`, `opacities.json`, and the isolated artwork at 56 and 112 pixels.
-
-Each state supplies `name`, `pixels` (112 for 2×), `sourceTime`, `sourceLevel`, `smokeFraction`, `age` and `reason`.
-For example, a held focus-moved sample after arrival is:
-
-```json
-[{"name":"frame_060","pixels":112,"sourceTime":1.25,"sourceLevel":0.65,
-  "smokeFraction":0.5185185185,"age":0.7666666667,"reason":"focusMoved"}]
-```
-
-The review sequence is sampled at 60 fps from stop, uses a synthetic miss at 14/60 s, allows 0.5 s for arrival,
-and then holds for 2.5 s, as when hover pauses the timeout. This does not extend the production timeout. Separate
-paste, timeout, secure-field and Reduce Motion captures exercise leave and accessibility behavior. The copy cue
-is shared by the live HUD and diagnostics in every build configuration.
-
-`MoonParkFrameParityTests` checks 664 frozen frames in `Tests/MoonRenderingTests/Fixtures/ParkFrameBaseline.json`.
-The baseline uses the original pitch artwork at the satellite position. Against the preceding squares baseline,
-555 frames are unchanged and 109 copy-cue frames change; all opacities, pre-cue frames and no-copy reasons are unchanged.
-Each entry records the rendering inputs, SHA-256 of the raw RGBA bytes, and presentation opacity. It includes
-1×/2× arrival and cue formation at 60 fps, hold, paste and timeout exits before and during cue formation,
-secure fields, reasons without established copied text, and Reduce Motion. Tests render the production path
-with the default satellite placement and compare it with those saved outputs. `OriginalCopyArtworkReference.json`
-holds independent masks from the supplied Canvas drawing at 56 and 112 pixels. CoreGraphics rasterization differs
-at a few antialiased edges before Bayer thresholding; the reference comparison permits at most 0.3% differing pixels.
 
 ## Cue sounds
 
