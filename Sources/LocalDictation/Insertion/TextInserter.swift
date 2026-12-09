@@ -388,9 +388,13 @@ enum Accessibility {
             return target.focusedElement == nil ? .noEditableFocus : .targetChanged
         }
         let description = Accessibility.describe(element, processIdentifier: target.processIdentifier)
-        let decision = InjectionPlanner.decide(
+        var decision = InjectionPlanner.decide(
             for: description,
             applicationIgnoresAccessibilityInsertion: applicationsIgnoringAccessibilityInsertion.contains(target.applicationKey))
+        if decision == .accessibilityThenPaste, NSPasteboard.general.changeCount == clipboardChangeCount,
+           target.isChromiumWebTextArea(element) {
+            decision = .paste
+        }
         let inserter = TextInserter(target: target, element: element, clipboardChangeCount: clipboardChangeCount, onLanded: onLanded)
         let profile = profile ?? ProfileResolver().profile(forBundleIdentifier: target.bundleIdentifier)
         let formatted = formattedText(text, profile: profile, snippets: snippets,
