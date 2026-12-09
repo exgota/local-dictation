@@ -1,10 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// What 2.0 adds, in two groups: what already works, and what stays off until it is set up. Every statement comes from
-/// the changelog and the code behind it.
+/// User-facing changes in the current release, also available from Settings.
 enum ReleaseNotes {
-    static let title = "What’s New in 2.0"
+    static let title = "What’s New in 2.1"
 
     struct Item: Identifiable {
         let name: String
@@ -15,28 +14,14 @@ enum ReleaseNotes {
     }
 
     static let workingNow = [
-        Item(name: "Quiet speech", detail: "Whispered and quiet words are no longer dropped."),
-        Item(name: "Fits around the cursor", detail: "Spacing and capitals follow the text around it, except in terminals."),
-        Item(name: "Reorganized Settings",
-             detail: "General, Text, AI and History. Apps that no model may read are in AI, under Never send text from."),
+        Item(name: "Faster first paste", detail: "Dictation goes straight to paste in web text areas in Chrome and Electron apps."),
+        Item(name: "On-device cleanup", detail: "With local Repair selected, a bundled model removes fillers and repeated starts in Default and Chat. It works even when Apple Intelligence is unavailable."),
     ]
 
     static let offUntilSetUp = [
         Item(name: "Names on screen",
-             detail: "Spells names from the active window. A name it puts in your text goes where the text goes, including cloud Repair and history.",
+             detail: "Switching to a supported Electron app prepares its window so dictation can pick up names visible on the page.",
              location: "Settings → Text, 103 MB download"),
-        Item(name: "Learn from my fixes",
-             detail: "Needs Apply my corrections on. Remembers words you fix, and blocks a Names on screen swap that you undo.",
-             location: "Settings → Text"),
-        Item(name: "Edit selection",
-             detail: "Say how to change selected text. It uses your Repair model or Apple Intelligence unless you pick another in Settings → AI. A cloud model receives the selected text and your instruction.",
-             location: "Settings → General for a shortcut, or the menu"),
-        Item(name: "Stop and send with ⌘↩", detail: "Presses ⌘↩ once the text is in.", location: "Settings → General"),
-        // On for a new installation, off after an upgrade, and idle in both until a button sends F18.
-        Item(name: "Mouse button",
-             detail: "Turn on F18 also starts dictation if it is off, then map a button to F18 in the mouse’s own software.",
-             location: "Settings → General"),
-        Item(name: "Voice snippets", detail: "Say a phrase to insert text you saved.", location: "Settings → Text"),
     ]
 }
 

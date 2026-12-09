@@ -34,8 +34,7 @@ final class ReleaseNotesTests: XCTestCase {
 
     func testWhatTheNotesCallOffIsOffAfterAnUpgrade() throws {
         XCTAssertEqual(ReleaseNotes.offUntilSetUp.map(\.name),
-                       ["Names on screen", "Learn from my fixes", "Edit selection", "Stop and send with ⌘↩", "Mouse button",
-                        "Voice snippets"])
+                       ["Names on screen"])
         XCTAssertTrue(ReleaseNotes.offUntilSetUp.allSatisfy { $0.location?.hasPrefix("Settings → ") == true })
         XCTAssertTrue(ReleaseNotes.workingNow.allSatisfy { $0.location == nil })
         // A settings file from 1.x has none of the keys 2.0 added.
@@ -55,7 +54,7 @@ final class ReleaseNotesTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
         let size = window.contentView?.fittingSize ?? .zero
         XCTAssertEqual(size.width, 500)
-        XCTAssertGreaterThan(size.height, 300)
+        XCTAssertGreaterThan(size.height, 200)
         // With its title bar it clears the menu bar and Dock of an 800 pt tall screen.
         XCTAssertLessThan(size.height, 660)
     }

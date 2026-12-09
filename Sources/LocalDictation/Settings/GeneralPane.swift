@@ -117,7 +117,7 @@ struct GeneralPane: View {
         // The link sits in the form's bottom margin: a row or a section footer pushes General past a small screen.
         .contentMargins(.bottom, 12, for: .scrollContent)
         .overlay(alignment: .bottomTrailing) {
-            Button("What’s New in 2.0…", action: showReleaseNotes)
+            Button(ReleaseNotes.title + "…", action: showReleaseNotes)
                 .buttonStyle(.link)
                 .font(.footnote)
                 .padding(.trailing, 20)
