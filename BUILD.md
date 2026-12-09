@@ -112,10 +112,13 @@ shrinking and fading the shadow. Reduce Motion removes the float and holds the f
 The indicator command steps the production indicator model, drawing and icon renderer offscreen at 1/120 s through
 fifteen sequences, at 1× and 2× with Reduce Motion off and on. It writes PNGs on mid grey at the acceptance moments
 after each sequence's transition, and `timing.json` with every step's state, width and presence. Live sequences use a
-synthetic voice level. The demonstrate command plays one sequence (`appear`, `stopped`, `cancelled`, `polishing`,
+synthetic voice level. It also writes `listening.png`, the settled listening pill at 2× on a transparent background,
+which is `docs/screenshots/hud-listening.png`. The demonstrate command plays one sequence (`appear`, `stopped`, `cancelled`, `polishing`,
 `waiting`, `editing`, `microphone_silent`, `copied`, `clipboard_newer`, `password_refused`, `delivery_timed_out`,
 `transcription_timed_out`, `pasted`, `copied_to_recording` or `pasted_to_recording`) in the real panel over a grey
-backdrop window, prints the panel origin and each action's time on the media clock, and exits. Record it with
+backdrop window, prints each action's time on the media clock, and exits. A 20 pt square in the backdrop's top-left
+corner turns white and later black at logged times, so a recording can map its clock to the app's without relying on
+when the panel first reached the screen. Record it with
 `screencapture -v -R` from a Terminal window, which holds the screen recording permission. `--scale-1` draws at 1× and
 shows it magnified on a Retina screen; `--reduce-motion` overrides the system setting for that run.
 

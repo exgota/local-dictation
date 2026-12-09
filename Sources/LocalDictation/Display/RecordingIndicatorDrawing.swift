@@ -127,20 +127,20 @@ import MoonRendering
                 g.addPath(CGPath(roundedRect: CGRect(x: snap(cursor) + 0.5 / s, y: snap(cy - 9.5) + 0.5 / s, width: snap(width) - 1 / s,
                                                      height: 19 - 1 / s), cornerWidth: 4.5, cornerHeight: 4.5, transform: nil))
                 g.strokePath()
-                drawText(g, part.text, font: keyFont, x: snap(cursor + 5), middle: snap(cy) + 0.5, alpha: alpha)
+                drawText(g, part.text, font: keyFont, x: snap(cursor + 5), middle: snap(cy) + 0.5, s: s, alpha: alpha)
                 cursor += width
             case .text:
-                drawText(g, part.text, font: wordFont, x: snap(cursor), middle: snap(cy) + 0.5, alpha: alpha)
+                drawText(g, part.text, font: wordFont, x: snap(cursor), middle: snap(cy) + 0.5, s: s, alpha: alpha)
                 cursor += part.textWidth
             }
         }
     }
 
-    /// Text placed as a canvas places it with a middle baseline: the baseline sits half the font's height below the
-    /// given line, less its descent, in whole points as WebKit's font metrics give them.
-    private static func drawText(_ g: CGContext, _ text: String, font: CTFont, x: Double, middle: Double, alpha: Double) {
-        let ascent = CTFontGetAscent(font).rounded(), descent = CTFontGetDescent(font).rounded()
-        let baseline = middle + ((ascent + descent) / 2).rounded(.down) - descent
+    /// Text placed as a canvas places it with a middle baseline: the middle of the em square, which takes the font's
+    /// ascent and descent in proportion. The baseline then snaps to a device pixel, as the playground's text lands.
+    private static func drawText(_ g: CGContext, _ text: String, font: CTFont, x: Double, middle: Double, s: Double, alpha: Double) {
+        let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font), size = CTFontGetSize(font)
+        let baseline = ((middle + size * (ascent - descent) / (2 * (ascent + descent))) * s).rounded() / s
         g.saveGState()
         g.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         g.textPosition = CGPoint(x: x, y: baseline)

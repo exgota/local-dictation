@@ -965,8 +965,9 @@ pasted, and a miss or pasted followed by a new recording. Each runs at 1× and 2
 writes PNGs on mid grey at 0, 33, 67, 100, 150, 200, 267, 333, 450, 600 and 800 ms after the transition under test,
 with a `timing.json` of every step's state, width and presence. Live sequences use a synthetic voice level.
 `--demonstrate-indicator NAME [--scale-1] [--reduce-motion]` plays one sequence in the real panel over a grey backdrop
-window, prints the panel origin and each action's time on the media clock, and exits; it is for screen recordings
-compared against the approved playground. `--scale-1` draws at 1× and shows it magnified on a Retina screen. Both
+window, prints each action's time on the media clock, and exits. A corner mark on the backdrop changes at logged
+times so a recording's clock can be mapped to the app's. It is for screen recordings compared against the approved
+playground. `--scale-1` draws at 1× and shows it magnified on a Retina screen. Both
 start no recording, clipboard or transcription services.
 
 Model tests step every verified transition at 120 Hz, with Reduce Motion off and on, and assert that no frame shows a

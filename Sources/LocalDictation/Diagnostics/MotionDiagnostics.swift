@@ -92,7 +92,11 @@ import UniformTypeIdentifiers
                         if let moment = moments.first, sinceTrigger >= Double(moment) - 1e-6 {
                             moments.removeFirst()
                             let image = frame.flatMap { RecordingIndicatorDrawing.image($0, scale: scale) }
-                            try writeOnGrey(image, scale: scale, to: folder.appendingPathComponent(String(format: "moment_%03d.png", moment)))
+                            try writeImage(image, scale: scale, to: folder.appendingPathComponent(String(format: "moment_%03d.png", moment)))
+                            // The settled listening pill on a transparent background, as the README shows it.
+                            if sequence.name == "appear", scale == 2, !reduceMotion, moment == indicatorMoments.last, let image {
+                                try writeImage(image, scale: scale, background: nil, to: directory.appendingPathComponent("listening.png"))
+                            }
                         }
                         tick += 1
                     }
@@ -121,6 +125,12 @@ import UniformTypeIdentifiers
         backdrop.backgroundColor = NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1)
         backdrop.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
         backdrop.ignoresMouseEvents = true
+        // A timing mark in the backdrop's top-left corner: it turns white, then black, at logged times, so a recording
+        // can map its own clock to the display clock without relying on when the panel first reached the screen.
+        let mark = NSView(frame: NSRect(x: 0, y: 120, width: 20, height: 20))
+        mark.wantsLayer = true
+        mark.layer?.backgroundColor = backdrop.backgroundColor.cgColor
+        backdrop.contentView?.addSubview(mark)
         backdrop.orderFrontRegardless()
         let display = HeadsUpDisplayController(observesPasteEvents: false)
         display.reduceMotionOverride = reduceMotion
@@ -136,6 +146,13 @@ import UniformTypeIdentifiers
                 fflush(stdout)
             }
         }
+        for (delay, color, name) in [(0.6, NSColor.white, "white"), (1 + end - 0.5, NSColor.black, "black")] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                mark.layer?.backgroundColor = color.cgColor
+                print(String(format: "mark %@ at %.4f s", name, CACurrentMediaTime() - origin))
+                fflush(stdout)
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1 + end) {
             backdrop.orderOut(nil)
             exit(0)
@@ -145,13 +162,16 @@ import UniformTypeIdentifiers
         NSApp.run()
     }
 
-    private static func writeOnGrey(_ image: CGImage?, scale: Double, to url: URL) throws {
+    private static func writeImage(_ image: CGImage?, scale: Double, background: CGColor? = CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1),
+                                    to url: URL) throws {
         let width = Int(RecordingIndicatorDrawing.canvasSize.width * scale), height = Int(RecordingIndicatorDrawing.canvasSize.height * scale)
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw MoonRenderingError.imageCreation }
-        context.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if let background {
+            context.setFillColor(background)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
         if let image { context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height)) }
         guard let composed = context.makeImage(),
               let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
