@@ -875,7 +875,7 @@ The startup timing flag `--measure-moon-startup` is available only under `DEBUG`
 
 ### Release notes
 
-Settings → General opens What’s New in 2.1. It covers first paste, on-device cleanup, and Names on screen in Electron.
+Settings → General opens What’s New in 2.2. It covers the new recording indicator and its notices.
 The one-time upgrade announcement uses the existing preference: a user who already saw the window can reopen it
 from Settings. A fresh install skips the announcement. A launch that opens setup leaves a pending announcement
 for a later launch.

@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2 (December 8, 2026)
+
+- A new recording indicator replaces the moon: a grey capsule at the bottom of the screen with 20 bars that follow
+  your voice. The first bar shows within 100 ms of starting.
+- After you stop, the bars ripple while the text is polished or an edit is applied. The ripple starts on the first
+  frame after the stop, without the earlier 180 ms delay. If the speech model is still loading, the capsule closes
+  around a turning ring after 1.2 s.
+- Every notice has an icon, and a notice that needs something from you says what to do. When the text was copied
+  instead of typed, the capsule shows the ⌘V key with a 5-second countdown that pauses while the pointer is over it,
+  and pressing ⌘V turns it into a check. A newer clipboard shows your Paste Last Text shortcut, and the two timeouts
+  say “Check what got typed” or “Say it again”. VoiceOver still reads the full sentence for each.
+- With Reduce Motion on, the capsule appears without scaling or turning icons, and the working bars hold still.
+  The live bars still follow your voice.
+
 ## 2.1 (December 8, 2026)
 
 - The first dictation into a web text area in Chrome or an Electron app now goes straight to paste. On an
