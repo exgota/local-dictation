@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1 (December 9, 2026)
+
+- The recording indicator's bars now rest when you pause. In 2.2 they stayed up for the whole recording, even on a
+  quiet microphone, because the capsule measured the room before the first audio arrived.
+
 ## 2.2 (December 8, 2026)
 
 - A new recording indicator replaces the moon: a grey capsule at the bottom of the screen with 20 bars that follow
