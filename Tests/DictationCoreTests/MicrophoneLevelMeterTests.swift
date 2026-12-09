@@ -65,6 +65,17 @@ final class IndicatorLevelAnalyzerTests: XCTestCase {
         }
     }
 
+    func testFramesBeforeTheFirstBufferDoNotSeedTheFloor() {
+        var analyzer = IndicatorLevelAnalyzer()
+        // About 70 ms of display frames run before the microphone delivers its first buffer.
+        for _ in 0..<5 { analyzer.process(meanSquare: nil, dt: step) }
+        for index in 0..<600 {
+            analyzer.process(meanSquare: power(-48 + sin(Double(index) * 0.3)), dt: step)
+            XCTAssertFalse(analyzer.isOpen, "Hum must not open the gate at step \(index)")
+            XCTAssertEqual(analyzer.level, 0)
+        }
+    }
+
     func testVoiceOpensTheGateAndTheLevelSnapsToZeroAfterIt() {
         var analyzer = IndicatorLevelAnalyzer()
         for _ in 0..<120 { analyzer.process(meanSquare: power(-60), dt: step) }
