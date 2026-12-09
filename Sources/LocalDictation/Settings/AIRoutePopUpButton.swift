@@ -78,7 +78,9 @@ struct AIRoutePopUpButton: NSViewRepresentable {
             } else {
                 menu.addItem(item("Off", symbol: "circle.slash", .route(.off)))
             }
-            if contents.availability != .unsupported || contents.route == .appleIntelligence {
+            if contents.purpose == .repair && (contents.availability == .unsupported || contents.availability == .disabledInSystemSettings) {
+                menu.addItem(item("On-device cleanup", symbol: "text.badge.checkmark", .route(.appleIntelligence)))
+            } else if contents.availability != .unsupported || contents.route == .appleIntelligence {
                 let intelligence = item("Apple Intelligence", symbol: "apple.intelligence", .route(.appleIntelligence))
                 intelligence.isEnabled = contents.availability != .disabledInSystemSettings
                 menu.addItem(intelligence)
