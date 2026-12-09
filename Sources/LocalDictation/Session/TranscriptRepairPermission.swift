@@ -5,6 +5,7 @@ import TextProcessing
 /// Consent and target protection apply both when speech is captured and when a repair is attempted.
 struct TranscriptRepairPermission: Equatable {
     var local = false
+    var cleanupTagger = false
     struct Destination: Equatable, Sendable {
         let endpoint: RepairEndpoint
         let modelPreference: String
@@ -12,7 +13,8 @@ struct TranscriptRepairPermission: Equatable {
     var cloud: Destination?
 
     func intersection(with other: Self) -> Self {
-        .init(local: local && other.local, cloud: cloud == other.cloud ? cloud : nil)
+        .init(local: local && other.local, cleanupTagger: cleanupTagger && other.cleanupTagger,
+              cloud: cloud == other.cloud ? cloud : nil)
     }
 
     @MainActor static func context(for target: InsertionTarget, configuration: DictationConfiguration) -> TranscriptRepairContext {
@@ -40,9 +42,11 @@ struct TranscriptRepairPermission: Equatable {
             case .cloud: settings = configuration.selectionEdit.cloudConfiguration
             }
         }
+        let profile = configuration.profiles.profile(forBundleIdentifier: target.bundleIdentifier)
+        let cleanupTagger = purpose == .repair && (profile == .verbatim || profile == .chat)
         switch settings.mode {
         case .off: return .init()
-        case .appleIntelligence: return .init(local: availability != .unsupported)
+        case .appleIntelligence: return .init(local: availability != .unsupported, cleanupTagger: cleanupTagger)
         case .cloud:
             let mayUseLocal = purpose == .selectionEdit ? availability == .available : availability != .unsupported
             return .init(local: settings.offlineFallback && mayUseLocal, cloud: destination(for: settings))

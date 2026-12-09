@@ -95,8 +95,8 @@ before 1.1 cannot check, so install the latest version by hand once.
   Selection too. In Settings → AI it uses
   Repair's model by default, or Apple Intelligence or a cloud model of its own. Undo in the editor restores the
   original.
-- **Repair** can fix misheard technical terms after formatting. By default it uses Apple Intelligence on your Mac when
-  available. In Settings → AI, add a key for Anthropic, OpenAI, OpenRouter or a custom OpenAI-compatible server under
+- **Repair** uses a bundled on-device model to remove fillers and repeated starts in the Default and Chat profiles.
+  With the default Repair setting, Apple Intelligence can also fix misheard technical terms when available. In Settings → AI, add a key for Anthropic, OpenAI, OpenRouter or a custom OpenAI-compatible server under
   Provider keys, then pick one of its models for Repair or Edit selection. Adding a key loads the provider’s models. A
   local server can work without a key. A line under the menus says what leaves your Mac. Hosted providers may charge for
   requests. To skip all repair in an app, add it to Never send text from in AI.

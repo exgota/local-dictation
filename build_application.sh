@@ -39,6 +39,7 @@ xcrun actool Packaging/AppIcon.icon --compile "$application/Contents/Resources" 
   { cat "$icon_information/actool.log"; exit 1; }
 rm -rf "$icon_information"
 cp Packaging/Cues/Start.wav Packaging/Cues/Stop.wav "$application/Contents/Resources/Cues/"
+python3 Tools/package_hex_cleanup.py "$application/Contents" --sign-identity "${identity:--}"
 # Sparkle includes its installer, updater application, and XPC services inside the framework.
 framework="$application/Contents/Frameworks/Sparkle.framework"
 for service in "$framework"/Versions/B/XPCServices/*.xpc; do

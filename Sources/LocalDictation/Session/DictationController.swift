@@ -123,6 +123,15 @@ import os
         recorder.onMaximumDurationReached = { [weak self] in self?.maximumDurationReached() }
         recorder.onCaptureInterrupted = { [weak self] error in self?.finishRecording(interruption: error) }
 
+        model.$state.combineLatest(settings.$configuration)
+            .map { state, configuration in
+                state == .ready && !configuration.modelProcessingRestricted && configuration.textRepair.mode == .appleIntelligence
+            }
+            .removeDuplicates()
+            .filter { $0 }
+            .sink { _ in Task(priority: .utility) { await HexCleanupRuntime.shared.warmup() } }
+            .store(in: &subscriptions)
+
         settings.$configuration
             .map(\.hotkeyConfiguration)
             .removeDuplicates()

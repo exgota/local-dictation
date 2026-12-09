@@ -313,8 +313,8 @@ final class TextRepairSettingsTests: XCTestCase {
         func consent(_ availability: AppleIntelligenceAvailability = .available) -> TranscriptRepairPermission {
             .consent(for: target, configuration: configuration, availability: availability)
         }
-        XCTAssertEqual(consent(.unsupported), .init())
-        XCTAssertEqual(consent(), .init(local: true))
+        XCTAssertEqual(consent(.unsupported), .init(cleanupTagger: true))
+        XCTAssertEqual(consent(), .init(local: true, cleanupTagger: true))
         configuration.textRepair.mode = .off
         XCTAssertEqual(consent(), .init())
         configuration.textRepair.mode = .cloud
@@ -338,6 +338,31 @@ final class TextRepairSettingsTests: XCTestCase {
         XCTAssertEqual(original.intersection(with: cloud), original)
         XCTAssertEqual(cloud.intersection(with: original), original)
         XCTAssertEqual(cloud.intersection(with: switched), .init())
+    }
+
+    @MainActor func testTaggerUsesOnlyEligibleDictationTargetsAndRequiresContinuousConsent() {
+        let target = InsertionTarget(processIdentifier: 1, applicationName: "Editor", bundleIdentifier: "example.editor",
+                                     focusedElement: nil)
+        var configuration = DictationConfiguration()
+        func permission() -> TranscriptRepairPermission {
+            .consent(for: target, configuration: configuration, availability: .unsupported)
+        }
+        let original = permission()
+        XCTAssertTrue(original.cleanupTagger)
+        for profile in [TranscriptProfile.code, .terminal, .suppressed] {
+            configuration.profiles.overrides["example.editor"] = profile
+            XCTAssertFalse(original.intersection(with: permission()).cleanupTagger)
+        }
+        configuration.profiles.overrides["example.editor"] = .chat
+        XCTAssertTrue(permission().cleanupTagger)
+        configuration.textRepair.mode = .cloud
+        XCTAssertFalse(permission().cleanupTagger)
+        configuration.textRepair.mode = .appleIntelligence
+        configuration.textRepair.excludedApplications = ["example.editor"]
+        XCTAssertFalse(permission().cleanupTagger)
+        configuration.textRepair.excludedApplications = []
+        configuration.textRepair.mode = .off
+        XCTAssertFalse(permission().intersection(with: original).cleanupTagger)
     }
 }
 

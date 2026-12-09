@@ -43,3 +43,11 @@ Provider marks in Settings → AI
 Sparkle 2.10.1, MIT License
   https://github.com/sparkle-project/Sparkle
   The bundled Sparkle-LICENSE includes its third-party notices.
+
+Hex CleanupTagger v3.1
+  Anomaly's model-cleanup-tagger-3 uses jhu-clsp/ettin-encoder-32m and is licensed under Apache-2.0.
+  https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3
+  The model package, tokenizer and decoder configuration are unmodified.
+  The standalone helper comes from the Hex 3.6.0 arm64 release and is re-signed for Local Dictation.
+  https://github.com/anomalyco/hex/tree/01d69bb2285f55de673f7b75136abfb66748c7f9
+  HexCleanup/Licenses contains the model license, application license and third-party notices.
