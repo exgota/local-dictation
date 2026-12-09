@@ -3,7 +3,7 @@ import SwiftUI
 
 /// User-facing changes in the current release, also available from Settings.
 enum ReleaseNotes {
-    static let title = "What’s New in 2.1"
+    static let title = "What’s New in 2.2"
 
     struct Item: Identifiable {
         let name: String
@@ -14,15 +14,14 @@ enum ReleaseNotes {
     }
 
     static let workingNow = [
-        Item(name: "Faster first paste", detail: "Dictation goes straight to paste in web text areas in Chrome and Electron apps."),
-        Item(name: "On-device cleanup", detail: "With local Repair selected, a bundled model removes fillers and repeated starts in Default and Chat. It works even when Apple Intelligence is unavailable."),
+        Item(name: "New recording indicator",
+             detail: "A grey capsule with bars that follow your voice replaces the moon. The bars ripple while your text is polished."),
+        Item(name: "Notices that say what to do",
+             detail: "Every notice has an icon. When your text was copied instead of typed, the capsule shows ⌘V until you paste."),
     ]
 
-    static let offUntilSetUp = [
-        Item(name: "Names on screen",
-             detail: "Switching to a supported Electron app prepares its window so dictation can pick up names visible on the page.",
-             location: "Settings → Text, 103 MB download"),
-    ]
+    /// Nothing in 2.2 needs setting up, so the window leaves this group out.
+    static let offUntilSetUp: [Item] = []
 }
 
 /// The release notes open by themselves once, for someone upgrading from 1.x, and never on a fresh install.
@@ -51,7 +50,7 @@ struct ReleaseNotesView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(ReleaseNotes.title).font(.title2.weight(.semibold))
             group("Working Now", ReleaseNotes.workingNow)
-            group("Off Until You Set Them Up", ReleaseNotes.offUntilSetUp)
+            if !ReleaseNotes.offUntilSetUp.isEmpty { group("Off Until You Set Them Up", ReleaseNotes.offUntilSetUp) }
             HStack {
                 Spacer()
                 Button("Open Settings…", action: openSettings)

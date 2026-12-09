@@ -33,8 +33,7 @@ final class ReleaseNotesTests: XCTestCase {
     }
 
     func testWhatTheNotesCallOffIsOffAfterAnUpgrade() throws {
-        XCTAssertEqual(ReleaseNotes.offUntilSetUp.map(\.name),
-                       ["Names on screen"])
+        XCTAssertEqual(ReleaseNotes.offUntilSetUp.map(\.name), [])
         XCTAssertTrue(ReleaseNotes.offUntilSetUp.allSatisfy { $0.location?.hasPrefix("Settings → ") == true })
         XCTAssertTrue(ReleaseNotes.workingNow.allSatisfy { $0.location == nil })
         // A settings file from 1.x has none of the keys 2.0 added.
