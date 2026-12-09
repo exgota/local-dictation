@@ -86,6 +86,9 @@ public struct IndicatorLevelAnalyzer: Sendable {
     /// One step of the pipeline. `meanSquare` is the high-passed power of the samples since the last step, nil when
     /// none arrived; the last level then holds while the gate and smoothing run on.
     public mutating func process(meanSquare: Double?, dt: Double) {
+        // The display runs frames before the microphone's first buffer arrives. Seeding the floor from the -120 dB
+        // placeholder held the gate open for the whole recording and lit the bars on hum alone.
+        if meanSquare == nil && floor == nil { return }
         if let meanSquare { decibels = 10 * log10(meanSquare + 1e-12) }
         let level = decibels
         let floor: Double
