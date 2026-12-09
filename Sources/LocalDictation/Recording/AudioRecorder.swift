@@ -62,14 +62,19 @@ struct AudioInputDevice: Identifiable, Hashable {
 }
 
 /// The current input devices. The list refreshes whenever Core Audio reports that a device was added or removed.
+///
+/// Settings shares one catalog for the life of the app. Enumerating devices queries the Core Audio server on the main
+/// thread, about 75 ms when it is cold, and each catalog registers a listener that is never removed, so a catalog per
+/// General pane would enumerate again and leak a listener on every tab switch.
 @MainActor final class AudioInputDeviceCatalog: ObservableObject {
+    static let shared = AudioInputDeviceCatalog()
     @Published private(set) var devices = AudioInputDevice.all()
     private var address = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain)
     private var listener: AudioObjectPropertyListenerBlock?
 
-    init() {
+    private init() {
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor in self?.devices = AudioInputDevice.all() }
         }
@@ -89,8 +94,8 @@ struct AudioInputDevice: Identifiable, Hashable {
 /// The microphone is open only while recording. The recorder passes audio straight to the consumer and writes nothing
 /// to disk.
 @MainActor final class AudioRecorder {
-    /// Microphone RMS level in dBFS (-140...0), delivered on the main thread about every 20 ms while recording.
-    var onLevel: (Float) -> Void = { _ in }
+    /// Microphone levels, delivered on the main thread about every 20 ms while recording.
+    var onLevel: (MicrophoneLevel) -> Void = { _ in }
     /// Called when the maximum duration passed to `start` is reached; a watchdog for missed key-ups.
     var onMaximumDurationReached: () -> Void = {}
     /// Called when capture ends on its own: the session did not start running, the selected microphone disappeared, or
@@ -270,6 +275,8 @@ struct AudioInputDevice: Identifiable, Hashable {
 /// Receives 16 kHz mono Float32 sample buffers on the capture queue.
 private final class SampleBufferReceiver: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let router: SampleRouter
+    // Touched only on the capture queue.
+    private var levelMeter = MicrophoneLevelMeter()
 
     init(router: SampleRouter) {
         self.router = router
@@ -285,15 +292,7 @@ private final class SampleBufferReceiver: NSObject, AVCaptureAudioDataOutputSamp
         let samples = pointer.withMemoryRebound(to: Float.self, capacity: length / MemoryLayout<Float>.size) {
             Array(UnsafeBufferPointer(start: $0, count: length / MemoryLayout<Float>.size))
         }
-        router.receive(samples, level: Self.decibels(of: samples))
-    }
-
-    /// RMS level in dBFS, from -140 for silence to 0 at full scale.
-    private static func decibels(of samples: [Float]) -> Float {
-        guard !samples.isEmpty else { return -140 }
-        let sum = samples.reduce(Float(0)) { $0 + $1 * $1 }
-        let rms = (sum / Float(samples.count)).squareRoot()
-        return min(20 * log10(max(rms, 1e-7)), 0)
+        router.receive(samples, level: levelMeter.measure(samples))
     }
 }
 
@@ -302,7 +301,7 @@ private final class SampleBufferReceiver: NSObject, AVCaptureAudioDataOutputSamp
 private final class SampleRouter: @unchecked Sendable {
     private struct State {
         var consumer: (@Sendable ([Float]) -> Void)?
-        var level: (@Sendable (Float) -> Void)?
+        var level: (@Sendable (MicrophoneLevel) -> Void)?
         var recordedSamples = 0
         var beginTime: TimeInterval = 0
         var firstAudio: (@Sendable (TimeInterval) -> Void)?
@@ -312,7 +311,7 @@ private final class SampleRouter: @unchecked Sendable {
 
     /// `firstAudio` runs once, with the delay from this call to the first delivered samples.
     func beginRecording(
-        consumer: @escaping @Sendable ([Float]) -> Void, level: @escaping @Sendable (Float) -> Void,
+        consumer: @escaping @Sendable ([Float]) -> Void, level: @escaping @Sendable (MicrophoneLevel) -> Void,
         firstAudio: @escaping @Sendable (TimeInterval) -> Void
     ) {
         state.withLock { state in
@@ -333,7 +332,7 @@ private final class SampleRouter: @unchecked Sendable {
         }
     }
 
-    func receive(_ samples: [Float], level: Float) {
+    func receive(_ samples: [Float], level: MicrophoneLevel) {
         let levelCallback = state.withLock { state in
             if let consumer = state.consumer {
                 state.recordedSamples += samples.count

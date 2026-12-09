@@ -17,6 +17,18 @@ final class MoonAnimationTests: XCTestCase {
         XCTAssertEqual(animation.state, .hidden)
     }
 
+    func testMissWaitsWhileTheCoinIsListeningOrLeavingAsSmoke() {
+        var animation = MoonAnimation()
+        XCTAssertFalse(animation.holdsPark)
+        animation.listen(at: 0)
+        XCTAssertTrue(animation.holdsPark)
+        animation.stop(at: 1)
+        animation.advance(to: 1.2)
+        XCTAssertTrue(animation.holdsPark)
+        animation.advance(to: 1 + MoonAnimation.smokeDuration)
+        XCTAssertFalse(animation.holdsPark)
+    }
+
     func testNextRecordingInterruptsSmokeImmediately() {
         var animation = MoonAnimation()
         animation.listen(at: 0)

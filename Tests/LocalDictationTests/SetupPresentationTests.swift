@@ -101,7 +101,7 @@ final class SetupPresentationTests: XCTestCase {
         XCTAssertFalse(presentation.shouldStartDownload)
         presentation.accessibilityGranted = true
         XCTAssertTrue(presentation.shouldStartDownload)
-        for state: ModelController.State in [.installing(.downloading, fraction: 0.5), .loading, .ready, .failed("Offline")] {
+        for state: ModelController.State in [.installing(.downloading, fraction: 0.5), .loading, .ready, .failed(.download, message: "Offline")] {
             presentation.model = state
             XCTAssertFalse(presentation.shouldStartDownload)
         }
@@ -126,7 +126,7 @@ final class GuidedSetupCopyTests: XCTestCase {
         presentation.waitingForAccessibility = true
         XCTAssertEqual(presentation.detail, "Switch on Local Dictation, then come back.")
         presentation.accessibilityGranted = true
-        for state: ModelController.State in [.installing(.downloading, fraction: 0.25), .loading, .failed("Offline")] {
+        for state: ModelController.State in [.installing(.downloading, fraction: 0.25), .loading, .failed(.download, message: "Offline")] {
             presentation.model = state
             XCTAssertEqual(presentation.headline, "Last, the speech model.")
         }
@@ -172,7 +172,7 @@ final class GuidedSetupCopyTests: XCTestCase {
         var presentation = SetupPresentation(microphoneGranted: true, accessibilityGranted: true)
         presentation.model = .installing(.downloading, fraction: 0.5)
         presentation.retainedProgress = presentation.overallProgress
-        presentation.model = .failed("Offline")
+        presentation.model = .failed(.download, message: "Offline")
         XCTAssertEqual(presentation.overallProgress, 0.4, accuracy: 0.0001)
         XCTAssertEqual(presentation.progress, 0.4, accuracy: 0.0001)
         // Try Again starts the transfer at zero before the resumed bytes are counted.

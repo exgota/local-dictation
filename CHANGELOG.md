@@ -1,5 +1,80 @@
 # Changelog
 
+## 2.0 (December 8, 2026)
+
+### Recognition and vocabulary
+
+- Whispered and quiet speech is no longer dropped. Voice activity detection now only decides when to stop after
+  silence, and every window of audio reaches the speech model.
+- Names on screen is an optional 103 MB download in Settings → Text. During each dictation it boosts up to 25 names
+  and terms read from the active window, the developer project open in it and your own vocabulary. It skips a screen
+  or project name made only of ordinary words, such as StatusMenu, unless your own vocabulary has it. It runs on your
+  Mac and keeps the list of terms in memory for that dictation only. A name it puts into your text goes wherever the
+  text goes, including a cloud Repair model if you chose one. If Learn from my fixes is on and you change a swapped word
+  back, it stops making that swap.
+- Learn from my fixes, in Settings → Text, is optional and off by default. When you fix a dictated word where it was
+  typed, the app remembers the fix and applies it next time. A fix of a real word, such as “codec” to “codex”, needs
+  to happen twice. It uses no model and no network, skips password fields and apps in Never send text from, and
+  ignores rewrites, numbers and changes of meaning such as “can” to “can’t”. Edit… lists every pair and removes any.
+
+### Editing and workflow
+
+- Edit selection rewrites selected text from a spoken instruction, such as “make this shorter”. Assign a shortcut in
+  Settings → General: a regular one such as ⌥⇧E, or two modifiers pressed together such as ⌃ fn. The menu also has
+  Edit Selection. Undo in the editor restores the original. If focus moves before the edit lands, Paste Last Text recovers it.
+- Stop and send with ⌘↩, in General, finishes dictating and presses ⌘↩ in the same field once the text is in.
+  Pressed while the text is still being transcribed, it waits for the text. Escape cancels a pending send.
+- Voice snippets: say a phrase such as “my calendly” and the app inserts the text you saved for it. Edit them in
+  Settings → Text. A snippet’s saved text is never sent to a repair model.
+- Dictated text fits the text around the cursor: one space between words, no stray capital mid-sentence, and no
+  doubled period before existing punctuation. Terminals are not fitted.
+- A mouse button can start and stop dictation. Map it to F18 in the mouse’s own software. F18 is on for new installs.
+  After an upgrade, turn on F18 also starts dictation in General.
+
+### Settings and menu bar
+
+- Settings has four toolbar tabs: General, Text, AI and History. Each is a set of grouped sections, and the window
+  fits the tab you choose. The speech model and Open at login are in General.
+- Labels are shorter. Recording mode reads Toggle, Push to talk, or Push to talk, double-press to lock. Default style
+  is Formatted or Unformatted. Apply my corrections replaces Apply corrections. Empty shortcut fields read Click to
+  Record, and the fn key is written in lowercase, as in “⌃ fn”.
+- The AI tab replaces Models & repair. Repair and Edit selection each pick a model from one menu: Off (or Same as
+  Repair for Edit selection), Apple Intelligence, or a model listed under its provider, three per provider with the
+  rest under More Models. Provider keys lists each saved key with the provider’s mark, the tasks that use it and
+  whether it works. A line under the menus says what leaves your Mac. One switch falls back to Apple Intelligence when
+  a provider can’t be reached. Keys saved by 1.2 carry over.
+- Never send text from, in the AI tab, lists apps whose text never reaches Repair, Edit selection or Names on screen.
+  Known password managers are always excluded.
+- A problem shows under the setting it affects, as one line that ends in a link to the fix. A warning triangle on a
+  tab’s icon shows which tabs have one, and VoiceOver announces it.
+- An available update is a row in General with an Install Update… button.
+- Long lists scroll inside their own section, and each app or key has its own remove button. A built-in app rule you
+  changed shows a reset button.
+- The menu bar menu uses Title Case with a symbol on every row: Start Dictation, Paste Last Text, History…, Pause
+  Shortcuts, Settings… and Quit Local Dictation. Start Dictation shows the dictation key, such as fn.
+- What’s New in 2.0 opens once after an upgrade, and from a link in General.
+- Learned Corrections lists the swaps by Names on screen that you undid, with Allow Again.
+
+### Reliability
+
+- Mains hum no longer holds the listening moon larger than it should be while you’re quiet.
+- A paste that fails as you stop no longer turns the moon into a sliver. The copy icon appears once the stop animation
+  ends.
+- History… stays in the menu after you turn history off, until you clear the dictations you saved.
+- A shortcut recorder refuses keys another shortcut already uses.
+- If a settings change can’t be saved, an alert says so and offers Try Again, instead of losing the change silently.
+- A cloud repair error stays until you change the repair settings.
+- When something you asked for doesn’t happen, such as a send that was held back or an edit that couldn’t be applied,
+  a sound plays and the menu says why.
+- A recording that is waiting for the speech model is no longer discarded two minutes after you stop. It stays until
+  the model loads, you cancel it or you quit.
+- A speech model that downloaded but failed to load says “Couldn’t load” instead of “Download failed”.
+- A copy made on an iPhone or another Mac no longer stops a dictation from pasting, and the app no longer fetches it
+  first. Because it is never read, it can’t be put back: after the paste this Mac’s clipboard is empty, and the other
+  device still has the copy.
+- A dictation the app puts on the clipboard stays on this Mac, so Universal Clipboard no longer offers it to your other
+  devices. A copy you make from History still goes to them.
+
 ## 1.2 (December 3, 2026)
 
 - Parakeet Ultra now recognizes speech on your Mac. On the first launch after upgrading from Bark, setup downloads

@@ -153,6 +153,8 @@ final class InjectionPlannerTests: XCTestCase {
     final class FakePasteboard: PasteboardAccessing {
         var changeCount = 0
         var contents: [String] = ["original", "original-rich"]
+        var holdsContentsFromAnotherDevice = false
+        var snapshotsOfAnotherDevice = 0
         var failsWrite = false
         var afterFailedWrite: (() -> Void)?
         var duringSnapshot: (() -> Void)?
@@ -160,15 +162,23 @@ final class InjectionPlannerTests: XCTestCase {
         private var onRead: (@MainActor () -> Void)?
 
         func takeSnapshot() -> [String] {
+            if holdsContentsFromAnotherDevice {
+                snapshotsOfAnotherDevice += 1
+                return []
+            }
             let snapshot = contents
-            duringSnapshot?()
+            let during = duringSnapshot
+            duringSnapshot = nil
+            during?()
             return snapshot
         }
         func restore(_ snapshot: [String]) {
             changeCount += 1
             contents = snapshot
+            holdsContentsFromAnotherDevice = false
         }
         func writeOnDemand(_ text: String, onRead: @escaping @MainActor () -> Void) -> (succeeded: Bool, changeCount: Int) {
+            holdsContentsFromAnotherDevice = false
             changeCount += 1
             let ownChangeCount = changeCount
             contents = []
@@ -182,6 +192,7 @@ final class InjectionPlannerTests: XCTestCase {
             return (true, ownChangeCount)
         }
         func writePlainText(_ text: String) {
+            holdsContentsFromAnotherDevice = false
             changeCount += 1
             contents = [text]
             onDemandText = nil
@@ -195,9 +206,15 @@ final class InjectionPlannerTests: XCTestCase {
         }
         /// Another application writing to the clipboard.
         func externalWrite(_ text: String) {
+            holdsContentsFromAnotherDevice = false
             changeCount += 1
             contents = [text]
             onDemandText = nil
+        }
+        /// Universal Clipboard delivering what another device copied.
+        func arrivalFromAnotherDevice(_ text: String) {
+            externalWrite(text)
+            holdsContentsFromAnotherDevice = true
         }
     }
 
@@ -230,6 +247,46 @@ final class InjectionPlannerTests: XCTestCase {
         XCTAssertEqual(outcome, .clipboardChanged)
         XCTAssertEqual(pasteboard.contents, ["copied while promised data loads"])
         XCTAssertEqual(pasteboard.changeCount, stoppedChangeCount + 1)
+    }
+
+    func testContentsFromAnotherDeviceSinceStopDoNotPreventPaste() async {
+        let pasteboard = FakePasteboard()
+        let stoppedChangeCount = pasteboard.changeCount
+        pasteboard.arrivalFromAnotherDevice("copied on a phone")
+        var pasted: String?
+        let outcome = await transaction(pasteboard).paste("transcript", expectedChangeCount: stoppedChangeCount,
+            postPasteShortcut: { pasted = pasteboard.read() }, showsText: { true })
+        XCTAssertEqual(outcome, .landed)
+        XCTAssertEqual(pasted, "transcript")
+        XCTAssertEqual(pasteboard.contents, [], "Contents that were never read cannot be restored")
+    }
+
+    func testContentsFromAnotherDeviceArrivingDuringTheSnapshotLeaveNothingStaleToRestore() async {
+        let pasteboard = FakePasteboard()
+        pasteboard.duringSnapshot = { pasteboard.arrivalFromAnotherDevice("copied on a phone") }
+        var pasted: String?
+        let outcome = await transaction(pasteboard).paste("transcript", expectedChangeCount: pasteboard.changeCount,
+            postPasteShortcut: { pasted = pasteboard.read() }, showsText: { true })
+        XCTAssertEqual(outcome, .landed)
+        XCTAssertEqual(pasted, "transcript")
+        XCTAssertEqual(pasteboard.snapshotsOfAnotherDevice, 1)
+        XCTAssertEqual(pasteboard.contents, [])
+    }
+
+    func testContentsFromAnotherDeviceArrivingAfterTheReadAreLeftAlone() async {
+        let pasteboard = FakePasteboard()
+        let outcome = await transaction(pasteboard).paste("transcript",
+            postPasteShortcut: { _ = pasteboard.read() },
+            showsText: { pasteboard.arrivalFromAnotherDevice("copied on a phone"); return true })
+        XCTAssertEqual(outcome, .landed)
+        XCTAssertEqual(pasteboard.contents, ["copied on a phone"])
+    }
+
+    func testTranscriptReplacesContentsFromAnotherDeviceWhenNothingReads() async {
+        let pasteboard = FakePasteboard()
+        let outcome = await transaction(pasteboard).paste("transcript") { pasteboard.arrivalFromAnotherDevice("copied on a phone") }
+        XCTAssertEqual(outcome, .notRead)
+        XCTAssertEqual(pasteboard.contents, ["transcript"])
     }
 
     func testFailedWriteRestoresClipboardWithoutPostingPaste() async {

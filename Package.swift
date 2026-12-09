@@ -7,6 +7,8 @@ let package = Package(
     products: [
         .executable(name: "LocalDictation", targets: ["LocalDictation"]),
         .executable(name: "TranscriptionBenchmark", targets: ["TranscriptionBenchmark"]),
+        .executable(name: "CorrectionLearningBenchmark", targets: ["CorrectionLearningBenchmark"]),
+        .executable(name: "VocabularyBoostingBenchmark", targets: ["VocabularyBoostingBenchmark"]),
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1"),
@@ -26,6 +28,10 @@ let package = Package(
         .target(name: "MoonRendering", dependencies: ["DictationCore"], resources: [.copy("Resources")]),
         // Deterministic transcript post-processing: corrections, spoken punctuation, profiles.
         .target(name: "TextProcessing"),
+        // Replays recognizer output and human references through correction learning and counts fixes and harm.
+        .executableTarget(name: "CorrectionLearningBenchmark", dependencies: ["TextProcessing"]),
+        // Runs a term-annotated speech set through dictation with names on screen and writes one JSON line per clip.
+        .executableTarget(name: "VocabularyBoostingBenchmark", dependencies: ["DictationEngine", "DictationCore", "TextProcessing"]),
         // Opt-in transcript history in SQLite.
         .target(name: "TranscriptHistory", linkerSettings: [.linkedLibrary("sqlite3")]),
         .executableTarget(
@@ -36,6 +42,7 @@ let package = Package(
         .testTarget(name: "LocalDictationTests", dependencies: ["LocalDictation"]),
         .testTarget(name: "MoonRenderingTests", dependencies: ["MoonRendering", "DictationCore"], resources: [.copy("Fixtures")]),
         .testTarget(name: "DictationCoreTests", dependencies: ["DictationCore"]),
+        .testTarget(name: "DictationEngineTests", dependencies: ["DictationEngine", "DictationCore"]),
         .testTarget(name: "TextProcessingTests", dependencies: ["TextProcessing"]),
         .testTarget(name: "TranscriptHistoryTests", dependencies: ["TranscriptHistory"]),
     ],

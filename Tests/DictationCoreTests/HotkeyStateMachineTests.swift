@@ -243,6 +243,33 @@ final class HotkeyStateMachineTests: XCTestCase {
     }
 }
 
+extension HotkeyStateMachineTests {
+    private func machineWithMouseButton(_ mode: TriggerMode) -> HotkeyStateMachine {
+        HotkeyStateMachine(
+            configuration: HotkeyConfiguration(
+                trigger: .function, mode: mode, repasteChord: .defaultRepaste, pauseChord: nil,
+                additionalTrigger: .mouseButtonTrigger))
+    }
+
+    func testAdditionalTriggerHoldsLikeTheConfiguredTrigger() {
+        var machine = machineWithMouseButton(.hold)
+        let f18 = KeyChord.mouseButtonTrigger.keyCode
+        XCTAssertEqual(machine.handle(.keyDown(keyCode: f18, flags: 0, isRepeat: false, time: 0)), [.holdBegan])
+        XCTAssertEqual(machine.handle(.keyDown(keyCode: f18, flags: 0, isRepeat: true, time: 0.5)), [])
+        XCTAssertEqual(machine.handle(.keyUp(keyCode: f18, flags: 0, time: 1)), [.holdEnded])
+        // The configured Fn trigger still works alongside it.
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: EventFlagBits.secondaryFunction, time: 2)), [.holdBegan])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.function, flags: 0, time: 3)), [.holdEnded])
+    }
+
+    func testAdditionalTriggerTogglesOnRelease() {
+        var machine = machineWithMouseButton(.toggle)
+        let f18 = KeyChord.mouseButtonTrigger.keyCode
+        XCTAssertEqual(machine.handle(.keyDown(keyCode: f18, flags: 0, isRepeat: false, time: 0)), [])
+        XCTAssertEqual(machine.handle(.keyUp(keyCode: f18, flags: 0, time: 0.1)), [.toggle])
+    }
+}
+
 final class EventTapSharedStateTests: XCTestCase {
     private func event(_ kind: TappedKeyEvent.Kind, _ keyCode: UInt16, flags: UInt64 = 0, isRepeat: Bool = false) -> TappedKeyEvent {
         TappedKeyEvent(kind: kind, keyCode: keyCode, flags: flags, isRepeat: isRepeat, time: 0)
@@ -254,16 +281,135 @@ final class EventTapSharedStateTests: XCTestCase {
         return state
     }
 
+    func testCommandReturnCapturesOnePressOnlyDuringNormalRecording() {
+        let state = state()
+        var configuration = HotkeyConfiguration(trigger: .function, mode: .toggle, repasteChord: nil, pauseChord: nil)
+        var machine = HotkeyStateMachine(configuration: configuration)
+        let key = VirtualKey.carriageReturn
+        let flags = EventFlagBits.command
+        func down() -> TappedKeyEvent { event(.keyDown, key, flags: flags) }
+
+        state.publish(dictationActive: true, paused: false, normalRecording: true)
+        XCTAssertFalse(state.shouldSwallow(down())) // setting off
+        configuration.stopAndSubmitOnCommandReturn = true
+        state.publish(configuration: configuration)
+        for (active, recording, paused, suspended) in [(false, false, false, false), (true, false, false, false),
+                                                       (true, true, true, false), (true, true, false, true)] {
+            state.publish(dictationActive: active, paused: paused, suspended: suspended, normalRecording: recording)
+            var passed = down()
+            XCTAssertFalse(state.classify(&passed))
+            XCTAssertFalse(passed.capturedSubmission)
+            XCTAssertFalse(state.shouldSwallow(event(.keyUp, key)))
+        }
+        state.publish(dictationActive: true, paused: false, normalRecording: true)
+        for modifier in [EventFlagBits.option, EventFlagBits.control, EventFlagBits.shift] {
+            XCTAssertFalse(state.shouldSwallow(event(.keyDown, key, flags: flags | modifier)))
+        }
+        XCTAssertFalse(state.shouldSwallow(event(.keyDown, VirtualKey.keypadEnter, flags: flags)))
+        var first = down()
+        XCTAssertTrue(state.classify(&first))
+        XCTAssertEqual(machine.handle(first.hotkeyInput!), [.stopAndSubmit(chord: .commandReturn)])
+        state.publish(dictationActive: false, paused: false)
+        var repeated = event(.keyDown, key, flags: flags, isRepeat: true)
+        XCTAssertTrue(state.classify(&repeated))
+        XCTAssertFalse(repeated.capturedSubmission)
+        XCTAssertTrue(state.shouldSwallow(event(.keyUp, key)))
+        XCTAssertFalse(state.shouldSwallow(down()))
+    }
+
+    func testCommandWhileHoldingCanSubmitButOtherChordsStillInterrupt() {
+        let trigger = KeyChord.mouseButtonTrigger
+        let configuration = HotkeyConfiguration(trigger: .key(trigger), mode: .hold, repasteChord: nil,
+                                                 pauseChord: nil, stopAndSubmitOnCommandReturn: true)
+        var machine = HotkeyStateMachine(configuration: configuration)
+        let press = HotkeyInput.keyDown(keyCode: trigger.keyCode, flags: 0, isRepeat: false, time: 0)
+        let command = HotkeyInput.flagsChanged(keyCode: VirtualKey.command, flags: EventFlagBits.command | 8, time: 1)
+        XCTAssertEqual(machine.handle(press), [.holdBegan])
+        XCTAssertEqual(machine.handle(command), [])
+        var interrupted = machine
+        XCTAssertEqual(interrupted.handle(.keyDown(keyCode: 8, flags: EventFlagBits.command, isRepeat: false, time: 2)), [.holdInterrupted])
+        XCTAssertEqual(machine.handle(.stopAndSubmit), [.stopAndSubmit(chord: .commandReturn)])
+        XCTAssertEqual(machine.handle(.keyUp(keyCode: trigger.keyCode, flags: 0, time: 3)), [])
+    }
+
+    func testCommandReturnIsHeldWhileADictationIsOnItsWay() {
+        let state = EventTapSharedState()
+        var configuration = HotkeyConfiguration(trigger: .function, mode: .toggle, repasteChord: nil, pauseChord: nil)
+        let down = event(.keyDown, VirtualKey.carriageReturn, flags: EventFlagBits.command)
+        let up = event(.keyUp, VirtualKey.carriageReturn)
+        state.publish(configuration: configuration)
+        state.publish(dictationActive: true, paused: false, holdsSubmission: true)
+        XCTAssertFalse(state.shouldSwallow(down), "Stop and send is off")
+        configuration.stopAndSubmitOnCommandReturn = true
+        state.publish(configuration: configuration)
+        // Every press is kept from the application; the controller attaches one send.
+        for _ in 0..<2 {
+            var held = down
+            XCTAssertTrue(state.classify(&held))
+            XCTAssertTrue(held.capturedSubmission)
+            XCTAssertTrue(state.shouldSwallow(up))
+        }
+        for (paused, suspended, holds) in [(true, false, true), (false, true, true), (false, false, false)] {
+            state.publish(dictationActive: true, paused: paused, suspended: suspended, holdsSubmission: holds)
+            XCTAssertFalse(state.shouldSwallow(down))
+            XCTAssertFalse(state.shouldSwallow(up))
+        }
+    }
+
+    func testHoldingRightOptionToTalkIsNotPartOfCommandReturn() {
+        let rightOption: UInt64 = EventFlagBits.option | 0x40
+        let leftOption: UInt64 = EventFlagBits.option | 0x20
+        let command: UInt64 = EventFlagBits.command | 0x08
+        func captures(_ flags: UInt64, mode: TriggerMode, trigger: TriggerKey = .rightOption) -> Bool {
+            let state = EventTapSharedState()
+            state.publish(configuration: HotkeyConfiguration(trigger: trigger, mode: mode, repasteChord: nil, pauseChord: nil,
+                                                             stopAndSubmitOnCommandReturn: true))
+            state.publish(dictationActive: true, paused: false, normalRecording: true)
+            return state.shouldSwallow(event(.keyDown, VirtualKey.carriageReturn, flags: flags))
+        }
+        for mode in [TriggerMode.hold, .doubleTapLock] {
+            XCTAssertTrue(captures(command | rightOption, mode: mode))
+            XCTAssertTrue(captures(command, mode: mode))
+            XCTAssertFalse(captures(command | leftOption, mode: mode))
+            XCTAssertFalse(captures(command | rightOption | leftOption, mode: mode))
+            XCTAssertFalse(captures(command | rightOption | EventFlagBits.shift, mode: mode))
+            XCTAssertFalse(captures(rightOption, mode: mode))
+        }
+        XCTAssertFalse(captures(command | rightOption, mode: .toggle), "Nothing is held to talk in toggle mode")
+        XCTAssertFalse(captures(command | rightOption, mode: .hold, trigger: .function))
+
+        var machine = HotkeyStateMachine(configuration: HotkeyConfiguration(
+            trigger: .rightOption, mode: .hold, repasteChord: nil, pauseChord: nil, stopAndSubmitOnCommandReturn: true))
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.rightOption, flags: rightOption, time: 0)), [.holdBegan])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.command, flags: rightOption | command, time: 1)), [])
+        XCTAssertEqual(machine.handle(.stopAndSubmit), [.stopAndSubmit(chord: .commandReturn)])
+        XCTAssertEqual(machine.handle(.flagsChanged(keyCode: VirtualKey.rightOption, flags: command, time: 2)), [])
+    }
+
     func testEscapeSwallowedOnlyWhileActive() {
         let state = state()
         XCTAssertFalse(state.shouldSwallow(event(.keyDown, VirtualKey.escape)))
         XCTAssertFalse(state.shouldSwallow(event(.keyUp, VirtualKey.escape)))
         state.publish(dictationActive: true, paused: false)
+        let previousEscape = state.escapeGeneration
         XCTAssertTrue(state.shouldSwallow(event(.keyDown, VirtualKey.escape)))
+        XCTAssertNotEqual(state.escapeGeneration, previousEscape)
         state.publish(dictationActive: false, paused: false)
         // The key-up of a swallowed key-down is swallowed even after the dictation ended.
         XCTAssertTrue(state.shouldSwallow(event(.keyUp, VirtualKey.escape)))
         XCTAssertFalse(state.shouldSwallow(event(.keyUp, VirtualKey.escape)))
+    }
+
+    func testAdditionalTriggerSwallowedWithKeyUp() {
+        let state = EventTapSharedState()
+        state.publish(configuration: HotkeyConfiguration(
+            trigger: .function, mode: .toggle, repasteChord: .defaultRepaste, pauseChord: nil,
+            additionalTrigger: .mouseButtonTrigger))
+        let f18 = KeyChord.mouseButtonTrigger.keyCode
+        XCTAssertTrue(state.shouldSwallow(event(.keyDown, f18)))
+        XCTAssertTrue(state.shouldSwallow(event(.keyUp, f18)))
+        state.publish(dictationActive: false, paused: true)
+        XCTAssertFalse(state.shouldSwallow(event(.keyDown, f18)))
     }
 
     func testKeyTriggerSwallowedWithRepeatsAndKeyUp() {

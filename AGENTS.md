@@ -29,7 +29,7 @@ https://github.com/FluidInference/FluidAudio/tree/5be40c5efd544dfa8dcc6feea22c80
 
 ```sh
 swift test                                  # unit tests, no model needed
-./build_application.sh                      # builds and installs to ~/Applications (Apple Silicon, macOS 15+)
+./build_application.sh --ad-hoc             # builds and installs to ~/Applications (Apple Silicon, macOS 27+)
 "$HOME/Applications/Local Dictation.app/Contents/MacOS/LocalDictation" --selftest Tests/fixtures/synthetic
 ```
 

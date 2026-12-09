@@ -17,6 +17,10 @@ public struct MoonAnimation: Sendable {
     private var energy: Double = 0
     private var previousFrame: Double?
 
+    /// A miss waits while the recording coin is on screen or leaving as smoke. A fold begun from the scattered smoke
+    /// collapses into a sliver before the copy icon appears.
+    public var holdsPark: Bool { state == .listening || state == .silentMicrophone || state == .smoke }
+
     public init() {}
 
     public mutating func receive(decibels: Double) {

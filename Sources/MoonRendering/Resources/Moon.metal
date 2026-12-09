@@ -10,6 +10,10 @@ constant float DownloadStreamSeeds[31] = {0.0830078125f, 0.421875f, 0.89453125f,
 #define ALBEDO_LOW .22
 #define ALBEDO_HIGH .7
 #define SUN normalize(float3(-.5,.75,.55))
+// Setup's microphone and key rock this many radians either side of facing front, where both stay recognizable and the
+// key's legend stays readable. The moon turns all the way round. Both move at TURN_RATE.
+#define ROCKING_AMPLITUDE .5
+#define TURN_RATE 1.15
 float mod(float value, float divisor) { return value - divisor * floor(value / divisor); }
 float2 mod(float2 value, float divisor) { return value - divisor * floor(value / divisor); }
 float smoothing(float lower, float upper, float value) {
@@ -92,6 +96,9 @@ float solid(int id,float3 p){
   if(id==0)return length(p)-.62;
   float2 q=float2(shape(id,p.xy)+.04,abs(p.z)-(id==2?.05:.16));return min(max(q.x,q.y),0.)+length(max(q,0.))-.04;}
 float3x3 M;
+float3x3 attitude(float yaw,float pitch){
+  float cy=referenceCosine(yaw),sy=referenceSine(yaw),cp=referenceCosine(pitch),sp=referenceSine(pitch);
+  return float3x3(float3(cy,0.,sy),float3(0.,1.,0.),float3(-sy,0.,cy))*float3x3(float3(1.,0.,0.),float3(0.,cp,-sp),float3(0.,sp,cp));}
 float verticalOffset;
 float scene(float3 w){float3 p=M*(w-float3(0.,verticalOffset,0.));return uMix<=.001?solid(uA,p):uMix>=.999?solid(uB,p):mix(solid(uA,p),solid(uB,p),uMix);}
 float3 normal(float3 p){const float2 k=float2(1,-1);float e=.004;return normalize(k.xyy*scene(p+k.xyy*e)+k.yyx*scene(p+k.yyx*e)+k.yxy*scene(p+k.yxy*e)+k.xxx*scene(p+k.xxx*e));}
@@ -113,9 +120,11 @@ float solidTone(float2 uv){
   verticalOffset=.0372*rise;
   float keyWeight=uB==2?uMix:uA==2?1.-uMix:0.,moonWeight=uB==0?uMix:uA==0?1.-uMix:0.;
   float flip=uMix*uMix*(3.-2.*uMix);
-  float yaw=uTime*1.15+6.28318*flip,pitch=mix(.3,.1,moonWeight)+.08*referenceSine(uTime*.7);
-  float cy=referenceCosine(yaw),sy=referenceSine(yaw),cp=referenceCosine(pitch),sp=referenceSine(pitch);
-  M=float3x3(float3(cy,0.,sy),float3(0.,1.,0.),float3(-sy,0.,cy))*float3x3(float3(1.,0.,0.),float3(0.,cp,-sp),float3(0.,sp,cp));
+  // A change of shape still carries one full turn.
+  float turn=6.28318*flip,pitch=mix(.3,.1,moonWeight)+.08*referenceSine(uTime*.7);
+  M=attitude(ROCKING_AMPLITUDE*referenceSine(uTime*TURN_RATE)+turn,pitch);
+  // A sphere looks the same from every side, so the moon's continuous turn only has to move its surface.
+  float3x3 lunarAttitude=attitude(uTime*TURN_RATE+turn,pitch);
   float3 ro=float3(0.,.05,3.3),rd=normalize(float3(uv*.92,-2.6)),L=normalize(float3(-.55,.85,.5));
   float b=dot(ro,rd),c=dot(ro,ro)-1.69,h=b*b-c;
   if(h>0.){float t=max(-b-sqrt(h),0.),tm=-b+sqrt(h);
@@ -129,7 +138,7 @@ float solidTone(float2 uv){
           tone=mix(tone,legend>.42&&keyWeight>.8&&face>.5?1.:key,smoothing(.2,.8,keyWeight));}
         if(moonWeight>.01){
           float settled=smoothing(1.,1.5,uPhase);
-          float3 o=normalize(M*n);float icon=lunar(o,M*normalize(float3(-.42,.42,.8)),M*(-rd));
+          float3 o=normalize(lunarAttitude*n);float icon=lunar(o,lunarAttitude*normalize(float3(-.42,.42,.8)),lunarAttitude*(-rd));
           /* the download assembles the moon: each grain of its surface locks in as its share of the bytes arrives */
           float prog=min(uPhase,1.);float3 oc=floor(o*44.);float3 cc=normalize(oc+.5);float bright=sampleMoon(float2(atan2(cc.x,cc.z)/6.28318+.5,asin(clamp(cc.y,-1.,1.))/3.14159+.5),4.).r;
           float due=clamp(.42*hash(oc.xy+oc.z*7.13)+.58*(1.-clamp((bright-.25)/.4,0.,1.)),0.,.97); /* bright highlands arrive first, the dark seas last, like a print developing */

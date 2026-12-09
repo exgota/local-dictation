@@ -58,18 +58,29 @@ public struct ModelStore: Sendable {
     }
     var voiceActivityRecordURL: URL { voiceActivityDirectory.appendingPathComponent("installation.json") }
 
-    public var isInstalled: Bool {
-        func installed(_ files: [ModelFile], in directory: URL, record: URL, repository: String, revision: String) -> Bool {
-            guard let data = try? Data(contentsOf: record),
-                let receipt = try? JSONDecoder().decode(InstallationRecord.self, from: data),
-                receipt.repository == repository, receipt.revision == revision
-            else { return false }
-            // The installer already hashed each file. Check cheaply for missing or truncated files at launch.
-            return files.allSatisfy { file in
-                let values = try? directory.appendingPathComponent(file.path).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                return values?.isRegularFile == true && values?.fileSize == Int(file.size)
-            }
+    public var vocabularyModelDirectory: URL {
+        rootDirectory.appendingPathComponent("parakeet-ctc-110m/\(VocabularyModelManifest.revision)", isDirectory: true)
+    }
+    var vocabularyModelRecordURL: URL { vocabularyModelDirectory.appendingPathComponent("installation.json") }
+
+    public var isVocabularyModelInstalled: Bool {
+        installed(VocabularyModelManifest.files, in: vocabularyModelDirectory, record: vocabularyModelRecordURL,
+                  repository: VocabularyModelManifest.repository, revision: VocabularyModelManifest.revision)
+    }
+
+    private func installed(_ files: [ModelFile], in directory: URL, record: URL, repository: String, revision: String) -> Bool {
+        guard let data = try? Data(contentsOf: record),
+            let receipt = try? JSONDecoder().decode(InstallationRecord.self, from: data),
+            receipt.repository == repository, receipt.revision == revision
+        else { return false }
+        // The installer already hashed each file. Check cheaply for missing or truncated files at launch.
+        return files.allSatisfy { file in
+            let values = try? directory.appendingPathComponent(file.path).resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            return values?.isRegularFile == true && values?.fileSize == Int(file.size)
         }
+    }
+
+    public var isInstalled: Bool {
         return installed(ModelManifest.files, in: revisionDirectory, record: installationRecordURL,
                          repository: ModelManifest.repository, revision: ModelManifest.revision)
             && installed(VoiceActivityModelManifest.files, in: voiceActivityDirectory, record: voiceActivityRecordURL,
@@ -78,52 +89,10 @@ public struct ModelStore: Sendable {
 
     /// Reuses only byte-for-byte valid files, including VAD assets left by an earlier speech model.
     public func install(progress: @escaping @Sendable (InstallationProgress) -> Void) async throws {
-        let manager = FileManager.default
-        let total = ModelManifest.totalSize + VoiceActivityModelManifest.totalSize
-        var completed: Int64 = 0
-        var hasSpeechReceipt = manager.fileExists(atPath: installationRecordURL.path)
-
-        let configuration = URLSessionConfiguration.ephemeral
-        // An idle timeout: a slow download that keeps moving is unaffected, and a lost connection is reported in
-        // about 15 seconds instead of minutes.
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 60 * 60
-        configuration.waitsForConnectivity = false
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-
-        let artifacts: [(files: [ModelFile], directory: URL, remoteURL: (ModelFile) -> URL)] = [
+        try await installFiles([
             (ModelManifest.files, revisionDirectory, ModelManifest.remoteURL(for:)),
             (VoiceActivityModelManifest.files, voiceActivityDirectory, VoiceActivityModelManifest.remoteURL(for:)),
-        ]
-        for artifact in artifacts {
-            for file in artifact.files {
-                try Task.checkCancellation()
-                let destination = artifact.directory.appendingPathComponent(file.path)
-                if manager.fileExists(atPath: destination.path) {
-                    progress(InstallationProgress(phase: .validating, completedBytes: completed, totalBytes: total, currentFile: file.path))
-                    if (try? Self.validate(fileAt: destination, against: file)) != nil {
-                        completed += file.size
-                        continue
-                    }
-                }
-                // A failed repair must not leave a receipt vouching for missing or corrupt bytes.
-                if hasSpeechReceipt {
-                    try manager.removeItem(at: installationRecordURL)
-                    hasSpeechReceipt = false
-                }
-                let base = completed
-                try await Self.retrying(attempts: 3) {
-                    try await Self.download(from: artifact.remoteURL(file), file: file, to: destination, session: session,
-                        validating: {
-                            progress(InstallationProgress(phase: .validating, completedBytes: base + file.size, totalBytes: total, currentFile: file.path))
-                        }, received: { received in
-                            progress(InstallationProgress(phase: .downloading, completedBytes: base + received, totalBytes: total, currentFile: file.path))
-                        })
-                }
-                completed += file.size
-            }
-        }
+        ], invalidating: installationRecordURL, progress: progress)
         let voiceActivityRecord = try JSONSerialization.data(
             withJSONObject: ["repository": VoiceActivityModelManifest.repository, "revision": VoiceActivityModelManifest.revision],
             options: [.sortedKeys])
@@ -138,6 +107,70 @@ public struct ModelStore: Sendable {
         ]
         let data = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: installationRecordURL, options: .atomic)
+    }
+
+    /// Verify again before the first load of an installed revision, including same-size damage since installation.
+    @concurrent public func verifyVocabularyModel() async throws {
+        for file in VocabularyModelManifest.files {
+            try Task.checkCancellation()
+            try Self.validate(fileAt: vocabularyModelDirectory.appendingPathComponent(file.path), against: file)
+        }
+    }
+
+    public func installVocabularyModel(progress: @escaping @Sendable (InstallationProgress) -> Void) async throws {
+        try await installFiles([(VocabularyModelManifest.files, vocabularyModelDirectory, VocabularyModelManifest.remoteURL(for:))],
+                               invalidating: vocabularyModelRecordURL, progress: progress)
+        try Task.checkCancellation()
+        let receipt = ["repository": VocabularyModelManifest.repository, "revision": VocabularyModelManifest.revision]
+        try JSONEncoder().encode(receipt).write(to: vocabularyModelRecordURL, options: .atomic)
+    }
+
+    private func installFiles(
+        _ artifacts: [(files: [ModelFile], directory: URL, remoteURL: (ModelFile) -> URL)],
+        invalidating recordURL: URL, progress: @escaping @Sendable (InstallationProgress) -> Void
+    ) async throws {
+        let manager = FileManager.default
+        let total = artifacts.flatMap(\.files).reduce(Int64(0)) { $0 + $1.size }
+        var completed: Int64 = 0
+        var hasReceipt = manager.fileExists(atPath: recordURL.path)
+
+        let configuration = URLSessionConfiguration.ephemeral
+        // An idle timeout: a slow download that keeps moving is unaffected, and a lost connection is reported in
+        // about 15 seconds instead of minutes.
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 60 * 60
+        configuration.waitsForConnectivity = false
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        for artifact in artifacts {
+            for file in artifact.files {
+                try Task.checkCancellation()
+                let destination = artifact.directory.appendingPathComponent(file.path)
+                if manager.fileExists(atPath: destination.path) {
+                    progress(InstallationProgress(phase: .validating, completedBytes: completed, totalBytes: total, currentFile: file.path))
+                    if (try? Self.validate(fileAt: destination, against: file)) != nil {
+                        completed += file.size
+                        continue
+                    }
+                }
+                // A failed repair must not leave a receipt vouching for missing or corrupt bytes.
+                if hasReceipt {
+                    try manager.removeItem(at: recordURL)
+                    hasReceipt = false
+                }
+                let base = completed
+                try await Self.retrying(attempts: 3) {
+                    try await Self.download(from: artifact.remoteURL(file), file: file, to: destination, session: session,
+                        validating: {
+                            progress(InstallationProgress(phase: .validating, completedBytes: base + file.size, totalBytes: total, currentFile: file.path))
+                        }, received: { received in
+                            progress(InstallationProgress(phase: .downloading, completedBytes: base + received, totalBytes: total, currentFile: file.path))
+                        })
+                }
+                completed += file.size
+            }
+        }
     }
 
     /// Called after both replacement models load. Retain unrelated directories under Models.

@@ -11,7 +11,7 @@ final class RepairRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
 struct CloudRepairClient: TranscriptRepairing {
     private struct Options {
         var reasoning: String? = "none"
-        var thinking = true
+        var thinking: String? = "disabled"
         var effort = true
         var tokenLimit = true
     }
@@ -45,16 +45,32 @@ struct CloudRepairClient: TranscriptRepairing {
         }
     }
 
-    private func send(_ request: TranscriptRepairRequest) async throws -> String {
+    private func send(_ request: TranscriptRepairRequest, purpose: TextModelPurpose = .repair) async throws -> String {
+        let maximumTokens = min(2048, max(256, request.text.split(whereSeparator: \.isWhitespace).count * 3))
+        return try await complete(request.text, instructions: { try Self.instructions(glossary: request.glossary) },
+                                  maximumTokens: maximumTokens, timeout: 3.5, purpose: purpose)
+    }
+
+    /// Sends `text` with `instructions` to the configured provider and returns its reply, retrying once per
+    /// unsupported option. Consent is checked before the key is read, before each request and after the reply.
+    func complete(_ text: String, instructions makeInstructions: () throws -> String, maximumTokens: Int,
+                  timeout: TimeInterval, purpose: TextModelPurpose = .repair) async throws -> String {
         try Task.checkCancellation()
         guard await maySend() else { throw CancellationError() }
         let key = try secrets.key(for: endpoint.account)
         guard !modelID.isEmpty else { throw TranscriptRepairFailure.invalidResponse }
         guard provider == .custom || key?.isEmpty == false else { throw TranscriptRepairFailure.missingKey }
-        let instructions = try Self.instructions(glossary: request.glossary)
+        let instructions = try makeInstructions()
         var options = Options()
+        if provider == .openrouter && purpose == .repair { options.reasoning = nil }
+        if provider == .anthropic && purpose == .selectionEdit
+            && (modelID == "claude-sonnet-5-5" || modelID.hasPrefix("claude-sonnet-5-5-")) {
+            // Sonnet 5.5 rejects "disabled". With no tools, "between_tools" skips up-front thinking.
+            options.thinking = "between_tools"
+        }
         while true {
-            let outgoing = try makeRequest(text: request.text, instructions: instructions, key: key, options: options)
+            let outgoing = try makeRequest(text: text, instructions: instructions, key: key, options: options,
+                                           maximumTokens: maximumTokens, timeout: timeout)
             // Keychain access and a compatibility retry can outlive the original consent or focus.
             guard await maySend() else { throw CancellationError() }
             try Task.checkCancellation()
@@ -66,12 +82,15 @@ struct CloudRepairClient: TranscriptRepairing {
                 do { return try transcript(from: data) }
                 catch is DecodingError { throw TranscriptRepairFailure.invalidResponse }
             case 400, 422:
-                if provider == .openai, options.reasoning != nil, Self.rejects("reasoning", in: data) {
-                    options.reasoning = options.reasoning == "none" ? "low" : nil
+                if (provider == .openai || provider == .openrouter), let effort = options.reasoning,
+                   Self.rejects("reasoning", in: data) {
+                    if effort == "none" { options.reasoning = "low" }
+                    else if purpose == .repair || Self.rejectsReasoningParameter(in: data) { options.reasoning = nil }
+                    else { throw TranscriptRepairFailure.http(http.statusCode) }
                 } else if provider == .anthropic, http.statusCode == 400, options.effort, Self.rejects("output_config", in: data) {
                     options.effort = false
-                } else if provider == .anthropic, http.statusCode == 400, options.thinking, Self.rejects("thinking", in: data) {
-                    options.thinking = false
+                } else if provider == .anthropic, http.statusCode == 400, options.thinking != nil, Self.rejects("thinking", in: data) {
+                    options.thinking = nil
                 } else if (provider == .openrouter || provider == .custom), options.tokenLimit, Self.rejects("max_tokens", in: data) {
                     options.tokenLimit = false
                 } else { throw TranscriptRepairFailure.http(http.statusCode) }
@@ -80,10 +99,10 @@ struct CloudRepairClient: TranscriptRepairing {
         }
     }
 
-    func testConnection() async throws {
+    func testConnection(purpose: TextModelPurpose = .repair) async throws {
         let sample = "The weather is pleasant today."
         let text = try await TranscriptRepairCoordinator.withDeadline(.milliseconds(3500)) {
-            try await repair(.init(text: sample, vocabulary: .init()))
+            try await send(.init(text: sample, vocabulary: .init()), purpose: purpose)
         }
         guard text == sample else { throw TranscriptRepairFailure.invalidResponse }
     }
@@ -108,8 +127,8 @@ struct CloudRepairClient: TranscriptRepairing {
             """
     }
 
-    private func makeRequest(text: String, instructions: String, key: String?, options: Options) throws -> URLRequest {
-        let maximumTokens = min(2048, max(256, text.split(whereSeparator: \.isWhitespace).count * 3))
+    private func makeRequest(text: String, instructions: String, key: String?, options: Options, maximumTokens: Int,
+                             timeout: TimeInterval) throws -> URLRequest {
         let path: String
         var body: [String: Any]
         switch provider {
@@ -121,29 +140,40 @@ struct CloudRepairClient: TranscriptRepairing {
             path = "messages"
             body = ["model": modelID, "system": instructions, "messages": [["role": "user", "content": text]],
                     "max_tokens": maximumTokens]
-            if options.thinking { body["thinking"] = ["type": "disabled"] }
+            if let thinking = options.thinking { body["thinking"] = ["type": thinking] }
             if options.effort { body["output_config"] = ["effort": "low"] }
         case .openrouter, .custom:
             path = "chat/completions"
             body = ["model": modelID, "messages": [["role": "system", "content": instructions], ["role": "user", "content": text]]]
+            if provider == .openrouter, let reasoning = options.reasoning { body["reasoning"] = ["effort": reasoning] }
             if options.tokenLimit { body["max_tokens"] = maximumTokens }
         }
-        var request = endpoint.request(path: path, key: key, timeout: 3.5)
+        var request = endpoint.request(path: path, key: key, timeout: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
 
+    private struct Rejection: Decodable {
+        struct Detail: Decodable { let param: String?; let message: String? }
+        let error: Detail
+    }
+
     private static func rejects(_ field: String, in data: Data) -> Bool {
-        struct Rejection: Decodable {
-            struct Detail: Decodable { let param: String?; let message: String? }
-            let error: Detail
-        }
         guard let detail = (try? JSONDecoder().decode(Rejection.self, from: data))?.error else { return false }
         if let param = detail.param, param == field || param.hasPrefix(field + ".") { return true }
         let message = detail.message?.lowercased() ?? ""
         return message.contains(field) && ["unsupported", "not supported", "does not support", "unknown", "not permitted", "extra inputs", "invalid"].contains(where: message.contains)
+    }
+
+    private static func rejectsReasoningParameter(in data: Data) -> Bool {
+        // Older non-reasoning models reject the entire parameter. If only the effort is rejected,
+        // omitting it could switch Edit selection to a provider's higher default.
+        guard let detail = (try? JSONDecoder().decode(Rejection.self, from: data))?.error,
+              let message = detail.message?.lowercased(), message.contains("reasoning") else { return false }
+        return message.contains("unsupported parameter") || message.contains("unknown parameter")
+            || message.contains("does not support reasoning") || message.contains("reasoning is not supported")
     }
 
     private func transcript(from data: Data) throws -> String {

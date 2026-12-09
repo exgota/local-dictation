@@ -145,34 +145,152 @@ final class TextRepairSettingsTests: XCTestCase {
         XCTAssertEqual(TranscriptRepairPermission.current(for: nil, configuration: settings), .init())
     }
 
-    @MainActor func testExpandedSettingsFitNarrowDisplaysAndRespondToRepairMode() throws {
+    @MainActor func testAIPaneKeepsKeysInSheetsAndStaysWithinTheWindowLimits() throws {
         let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
         let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
-        let hosting = NSHostingController(rootView: SettingsView(settings: settings, availability: .available, initialPane: .modelsAndRepair))
-        hosting.sizingOptions = []
-        let window = SettingsWindowController.makeWindow(hosting)
+        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .ai)
+        let window = SettingsWindowController.makeWindow(tabs)
         defer { window.close() }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         func settle() {
             window.layoutIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            tabs.fitWindow()
             window.layoutIfNeeded()
         }
-        settings.configuration.textRepair.mode = .off
+        func routeMenus() -> [String: NSPopUpButton] {
+            Dictionary(descendants(tabs.view).compactMap { view -> (String, NSPopUpButton)? in
+                guard let button = view as? NSPopUpButton, let label = button.accessibilityLabel(),
+                      ["Repair", "Edit selection"].contains(label) else { return nil }
+                return (label, button)
+            }, uniquingKeysWith: { first, _ in first })
+        }
         settle()
-        XCTAssertEqual(window.frame.size, NSSize(width: 680, height: 500))
-        XCTAssertFalse(descendants(hosting.view).contains { $0 is NSSecureTextField })
-        settings.configuration.textRepair.mode = .cloud
+        XCTAssertEqual(window.title, "AI")
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).width, SettingsPaneRoot.width)
+        XCTAssertEqual(routeMenus()["Repair"]?.titleOfSelectedItem, "Apple Intelligence")
+        XCTAssertEqual(routeMenus()["Edit selection"]?.titleOfSelectedItem, "Same as Repair")
+        let firstRunHeight = window.frame.height
+        // A cloud route, a custom server and a long exclusion list still keep every key field inside a sheet.
+        settings.configuration.setRoute(.model(CloudRepairProvider.anthropic.endpoint()!, ""), for: .repair)
+        settings.configuration.addCustomServer("http://localhost:11434/v1")
+        settings.configuration.textRepair.excludedApplications = [
+            "com.apple.TextEdit", "com.apple.Safari", "com.apple.Notes", "com.apple.calculator", "com.apple.Preview", "com.apple.mail",
+        ]
         settle()
-        XCTAssertTrue(descendants(hosting.view).contains { $0 is NSSecureTextField })
-        let presetFieldCount = descendants(hosting.view).compactMap { $0 as? NSTextField }.filter(\.isEditable).count
-        settings.configuration.textRepair.provider = .custom
+        XCTAssertFalse(descendants(tabs.view).contains { $0 is NSSecureTextField })
+        // Without a catalog the recommended model is named by its ID.
+        XCTAssertEqual(routeMenus()["Repair"]?.titleOfSelectedItem, "claude-haiku-5-5")
+        XCTAssertGreaterThanOrEqual(window.frame.height, firstRunHeight)
+        XCTAssertLessThanOrEqual(window.contentRect(forFrameRect: window.frame).height, SettingsPaneRoot.maximumHeight + 0.5)
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).width, SettingsPaneRoot.width)
+        settings.configuration.setRoute(.appleIntelligence, for: .repair)
         settle()
-        let fields = descendants(hosting.view).compactMap { $0 as? NSTextField }
-        XCTAssertGreaterThan(fields.filter(\.isEditable).count, presetFieldCount)
-        settings.configuration.textRepair.mode = .off
+        XCTAssertEqual(settings.configuration.customServers, ["http://localhost:11434/v1"])
+    }
+
+    @MainActor func testEachTabFitsTheWindowToItselfWithTheTopEdgeInPlace() throws {
+        let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
+        let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
+        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .general)
+        let window = SettingsWindowController.makeWindow(tabs)
+        defer { window.close() }
+        func settle() {
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            tabs.fitWindow()
+            window.layoutIfNeeded()
+        }
         settle()
-        XCTAssertFalse(descendants(hosting.view).contains { $0 is NSSecureTextField })
+        let top = window.frame.maxY, left = window.frame.minX
+        var heights: [SettingsPane: CGFloat] = [:]
+        for pane in SettingsPane.allCases.reversed() + [.general] {
+            tabs.select(pane)
+            settle()
+            XCTAssertEqual(window.title, pane.title)
+            XCTAssertEqual(window.toolbar?.selectedItemIdentifier?.rawValue, pane.rawValue)
+            // A Retina window frame rounds to half points, so the content can differ from the preferred size by 0.5.
+            let content = window.contentRect(forFrameRect: window.frame).size
+            XCTAssertEqual(content.width, SettingsPaneRoot.width)
+            XCTAssertEqual(content.height, tabs.preferredContentSize.height, accuracy: 1)
+            XCTAssertLessThanOrEqual(content.height, SettingsPaneRoot.maximumHeight + 0.5)
+            XCTAssertEqual(window.frame.maxY, top, accuracy: 0.5, "The top edge stays in place")
+            XCTAssertEqual(window.frame.minX, left, accuracy: 0.5)
+            // Grouped rows keep every control inside the content, with the form's margin on each side.
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            let popUps = descendants(tabs.view).compactMap { $0 as? NSPopUpButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+            for popUp in popUps {
+                let frame = popUp.convert(popUp.bounds, to: tabs.view)
+                XCTAssertGreaterThanOrEqual(frame.minX, 0, "\(pane)")
+                XCTAssertLessThanOrEqual(frame.maxX, SettingsPaneRoot.width - 16, "\(pane)")
+            }
+            if pane == .general, let first = popUps.first {
+                let trailing = first.convert(first.bounds, to: tabs.view).maxX
+                for popUp in popUps { XCTAssertEqual(popUp.convert(popUp.bounds, to: tabs.view).maxX, trailing, accuracy: 1, "Menus share a trailing edge") }
+            }
+            if let earlier = heights[pane] { XCTAssertEqual(content.height, earlier, accuracy: 1, "A pane keeps its height") }
+            heights[pane] = content.height
+        }
+        let general = try XCTUnwrap(heights[.general]), history = try XCTUnwrap(heights[.history])
+        XCTAssertLessThan(general, 600, "General fits without scrolling on a small screen")
+        XCTAssertLessThan(history, general / 2, "History shrinks to its two sections")
+        XCTAssertEqual(window.toolbar?.items.map(\.label), SettingsPane.allCases.map(\.title))
+    }
+
+    @MainActor func testLongListsScrollInsideTheirSectionsAndTheWindowNeverOverflows() throws {
+        let store = CloudModelCatalogStore(fileURL: nil, secrets: EmptyCredentials())
+        let settings = DictationSettings(fileURL: try settingsFile(), modelCatalogs: store)
+        for index in 0..<12 { settings.configuration.profiles.overrides["com.example.rule\(index)"] = .chat }
+        settings.configuration.textRepair.excludedApplications = Set((0..<8).map { "com.example.excluded\($0)" })
+        // Six providers: two built-in providers in use and four custom servers.
+        settings.configuration.setRoute(.model(CloudRepairProvider.anthropic.endpoint()!, ""), for: .repair)
+        settings.configuration.setRoute(.model(CloudRepairProvider.openai.endpoint()!, ""), for: .selectionEdit)
+        for port in [8080, 8081, 8082, 8083] { settings.configuration.addCustomServer("http://localhost:\(port)/v1") }
+        let tabs = SettingsTabViewController(presentation: SettingsPresentation(settings: settings, availability: .available), initialPane: .text)
+        let window = SettingsWindowController.makeWindow(tabs)
+        defer { window.close() }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        func settle() {
+            window.layoutIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            tabs.fitWindow()
+            window.layoutIfNeeded()
+        }
+        for pane in SettingsPane.allCases {
+            tabs.select(pane)
+            settle()
+            let content = window.contentRect(forFrameRect: window.frame).size
+            XCTAssertLessThan(content.height, SettingsPaneRoot.maximumHeight, "\(pane) fits below the maximum height")
+            let scrollViews = descendants(tabs.view).compactMap { $0 as? NSScrollView }
+            // The first scroll view in the tree is the form's own.
+            let form = try XCTUnwrap(scrollViews.first, "\(pane)")
+            let document = try XCTUnwrap(form.documentView, "\(pane)")
+            XCTAssertLessThanOrEqual(document.frame.height, form.contentView.bounds.height + 1, "\(pane) never scrolls as a whole")
+            XCTAssertTrue(form.verticalScroller == nil || form.verticalScroller!.isHidden || !form.hasVerticalScroller,
+                          "\(pane) shows no scroll bar")
+            if pane == .text || pane == .ai {
+                let lists = scrollViews.dropFirst().filter { !$0.isHiddenOrHasHiddenAncestor }
+                XCTAssertEqual(lists.count, pane == .text ? 1 : 2, "\(pane) scrolls each long list inside its section")
+                for list in lists { XCTAssertTrue(list.verticalScroller == nil || list.verticalScroller!.isHidden || !list.hasVerticalScroller) }
+            }
+        }
+    }
+
+    func testBoundedListsFitShortListsAndShowHalfARowPastTheLimit() {
+        let row: CGFloat = 40, separator = SettingsListMetrics.separatorHeight
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 0, rowHeight: row), 0)
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 1, rowHeight: row), row)
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 4, rowHeight: row), 4 * row + 3 * separator, "Four rows show whole")
+        let capped = 4 * row + 4 * separator + row / 2
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 5, rowHeight: row), capped)
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 12, rowHeight: row), capped, "A longer list keeps its height")
+        XCTAssertEqual(SettingsListMetrics.listHeight(rowCount: 4, rowHeight: row, visibleRowLimit: 3), 3 * row + 3 * separator + row / 2)
+    }
+
+    @MainActor func testFittedHeightClampsToTheMaximum() {
+        XCTAssertEqual(SettingsPaneRoot.fittedHeight(0), 1)
+        XCTAssertEqual(SettingsPaneRoot.fittedHeight(240.2), 241)
+        XCTAssertEqual(SettingsPaneRoot.fittedHeight(5000), SettingsPaneRoot.maximumHeight)
     }
 
     func testLegacyModeMigrationPreservesEachConsentCombination() throws {

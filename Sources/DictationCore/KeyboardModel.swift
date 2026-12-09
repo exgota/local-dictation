@@ -13,7 +13,10 @@ public enum VirtualKey {
     public static let rightShift: UInt16 = 60
     public static let capsLock: UInt16 = 57
     public static let escape: UInt16 = 53
+    public static let carriageReturn: UInt16 = 36
+    public static let keypadEnter: UInt16 = 76
     public static let letterV: UInt16 = 9
+    public static let letterC: UInt16 = 8
     public static let functionKeys: [UInt16: String] = [
         122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10",
         103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19",
@@ -41,6 +44,12 @@ public enum EventFlagBits {
     static let deviceRightOption: UInt64 = 0x0000_0040
     static let deviceRightControl: UInt64 = 0x0000_2000
 
+    /// `flags` read as if Right Option were up, unless Left Option is down too, which is then a modifier of its own.
+    static func ignoringRightOption(_ flags: UInt64) -> UInt64 {
+        guard flags & deviceRightOption != 0, flags & deviceLeftOption == 0 else { return flags }
+        return flags & ~option
+    }
+
     /// Whether the modifier key `keyCode` is down according to `flags`. Returns nil when `keyCode` is not one of the
     /// nine modifier keys it reads: Fn, and the left and right Option, Control, Shift and Command keys. Caps Lock
     /// returns nil.
@@ -60,7 +69,8 @@ public enum EventFlagBits {
     }
 }
 
-/// The modifiers that distinguish keyboard shortcuts. Fn is excluded: macOS sets it on function-row and arrow keys.
+/// The modifiers that distinguish keyboard shortcuts. Ordinary key events ignore Fn, which macOS sets on
+/// function-row and arrow keys even when it isn't physically held.
 public struct ModifierSet: OptionSet, Codable, Hashable, Sendable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue }
@@ -69,6 +79,7 @@ public struct ModifierSet: OptionSet, Codable, Hashable, Sendable {
     public static let option = ModifierSet(rawValue: 1 << 1)
     public static let shift = ModifierSet(rawValue: 1 << 2)
     public static let command = ModifierSet(rawValue: 1 << 3)
+    public static let function = ModifierSet(rawValue: 1 << 4)
 
     public init(eventFlags flags: UInt64) {
         var set: ModifierSet = []
@@ -86,6 +97,37 @@ public struct ModifierSet: OptionSet, Codable, Hashable, Sendable {
     }
 }
 
+/// A shortcut made of at least two distinct modifier types. Fn is read only from flags-changed events:
+/// macOS also sets the Fn bit on ordinary arrow and function-row key events.
+public struct ModifierChord: Hashable, Sendable, Codable {
+    public let modifiers: ModifierSet
+
+    public init?(_ modifiers: ModifierSet) {
+        let supported: ModifierSet = [.function, .control, .option, .shift, .command]
+        guard modifiers.isSubset(of: supported), modifiers.rawValue.nonzeroBitCount >= 2 else { return nil }
+        self.modifiers = modifiers
+    }
+
+    public static func modifiers(flagsChanged flags: UInt64) -> ModifierSet {
+        var modifiers = ModifierSet(eventFlags: flags)
+        if flags & EventFlagBits.secondaryFunction != 0 { modifiers.insert(.function) }
+        return modifiers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        guard let chord = Self(try value.decode(ModifierSet.self)) else {
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Expected at least two supported modifiers.")
+        }
+        self = chord
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        try value.encode(modifiers)
+    }
+}
+
 /// A key with an exact set of modifiers.
 public struct KeyChord: Codable, Hashable, Sendable {
     public var keyCode: UInt16
@@ -100,8 +142,14 @@ public struct KeyChord: Codable, Hashable, Sendable {
         keyCode == self.keyCode && ModifierSet(eventFlags: flags) == modifiers
     }
 
+    public static let commandReturn = KeyChord(keyCode: VirtualKey.carriageReturn, modifiers: .command)
+
     /// Re-paste the last transcript: ⌥⇧V.
     public static let defaultRepaste = KeyChord(keyCode: VirtualKey.letterV, modifiers: [.option, .shift])
+
+    /// F18 with no modifiers, the additional trigger. No Apple keyboard has F18, so the key is free for a mouse button
+    /// that the mouse's own software maps to it.
+    public static let mouseButtonTrigger = KeyChord(keyCode: 79, modifiers: [])
 
     /// Packs into the low 32 bits of a `UInt64` for lock-free sharing with the event tap thread. Bit 31 is always set,
     /// so zero means no chord.

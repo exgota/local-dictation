@@ -5,7 +5,6 @@ import DictationCore
 import DictationEngine
 import MoonRendering
 import Sparkle
-import ServiceManagement
 import SwiftUI
 
 @MainActor final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, @MainActor SPUStandardUserDriverDelegate {
@@ -14,8 +13,9 @@ import SwiftUI
     private lazy var model = ModelController(computeTarget: settings.configuration.computeTarget)
     private lazy var controller = DictationController(settings: settings, permissions: permissions, model: model)
     private lazy var context = SettingsContext(settings: settings, permissions: permissions, model: model, controller: controller)
-    private lazy var settingsWindow = SettingsWindowController(context: context, checkForUpdates: { [weak self] in self?.checkForUpdates() }, showHistory: { [weak self] in self?.showHistory() })
+    private lazy var settingsWindow = SettingsWindowController(context: context, checkForUpdates: { [weak self] in self?.checkForUpdates() }, showHistory: { [weak self] in self?.showHistory() }, showReleaseNotes: { [weak self] in self?.showReleaseNotes() })
     private lazy var historyWindow = HistoryWindowController(pipeline: controller.pipeline)
+    private lazy var releaseNotesWindow = ReleaseNotesWindowController(openSettings: { [weak self] in self?.showSettings() })
     private let onboarding = OnboardingWindowController()
     private var statusItem: NSStatusItem!
     private let menu = NSMenu()
@@ -62,6 +62,19 @@ import SwiftUI
         .sink { [weak self] in self?.updateIcon() }
         .store(in: &subscriptions)
         updateIcon()
+        // The menu names the app that holds secure input, so it follows a change while it is open.
+        controller.secureInput.$holder.removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in if let self, menuIsOpen { menuNeedsUpdate(menu) } }
+            .store(in: &subscriptions)
+        settings.$saveFailure.removeDuplicates().compactMap { $0 }.receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.presentSaveFailure() }
+            .store(in: &subscriptions)
+        let pipeline = controller.pipeline
+        Task { await pipeline.refreshStoredHistory() }
+        // App rows in Settings need Launch Services lookups and decoded icons, about 200 ms the first time. Prepare them
+        // in the background so the Text and AI panes open without that wait.
+        ApplicationDirectory.shared.prepare(AppExceptionEntry.listedIdentifiers(
+            for: settings.configuration.profiles, excludedApplications: settings.configuration.textRepair.excludedApplications))
 
         commandServer = CommandServer { [weak self] command in self?.handle(command) ?? "" }
         do {
@@ -70,7 +83,9 @@ import SwiftUI
             dictationLog.error("command channel could not start: \(error.localizedDescription)")
         }
 
+        // Setup comes first. An upgrade that opens it shows the release notes at a later launch instead.
         if iconState.opensSetup { showOnboarding() }
+        else if ReleaseNotesAnnouncement().isDue { showReleaseNotes() }
         ApplicationPresence.shared.returnToMenuBarWithoutWindows()
         InstallationCheck.current().recordLaunch()
         // Source builds remain usable before the release signing key is configured.
@@ -145,10 +160,12 @@ import SwiftUI
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         StatusMenu.populate(menu, state: StatusMenu.State(
-            recording: controller.phase == .recording, pasteChord: settings.configuration.repasteChord,
-            pauseChord: settings.configuration.pauseChord,
-            canPaste: controller.lastTranscript != nil, keepsHistory: settings.configuration.keepsHistory,
-            paused: controller.isPaused, opensAtLogin: SMAppService.mainApp.status == .enabled,
+            recording: controller.phase == .recording, trigger: settings.configuration.trigger,
+            pasteChord: settings.configuration.repasteChord, pauseChord: settings.configuration.pauseChord,
+            offersEditSelection: settings.configuration.permitsSelectionEditing(availability: FoundationModelsRepairer.availability),
+            editShortcut: settings.configuration.editShortcut,
+            canPaste: controller.lastTranscript != nil, showsHistory: settings.configuration.keepsHistory || controller.pipeline.hasStoredHistory,
+            paused: controller.isPaused, secureInput: controller.secureInput.holder, failure: controller.lastMessage,
             hasPendingUpdate: hasPendingUpdate), target: self)
     }
 
@@ -186,6 +203,7 @@ import SwiftUI
     @objc func checkForUpdates() { updaterController?.checkForUpdates(nil) }
 
     @objc func toggleDictation() { controller.toggle() }
+    @objc func toggleEditSelection() { controller.toggleEditSelection() }
     @objc func repasteLastTranscript() { controller.repasteLastTranscript() }
     @objc func togglePause() { controller.togglePause() }
 
@@ -195,11 +213,29 @@ import SwiftUI
 
     @objc func showHistory() { historyWindow.show() }
 
-    @objc func toggleOpenAtLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
-        } catch { dictationLog.error("Open at login could not be changed: \(error.localizedDescription)") }
+    private func showReleaseNotes() {
+        releaseNotesWindow.show()
+        ReleaseNotesAnnouncement().markShown()
+    }
+
+    /// A change that could not be written stays in effect until the app quits. Try Again writes it again; a repeated
+    /// failure shows the alert again.
+    private func presentSaveFailure() {
+        guard settings.saveFailure != nil else { return }
+        let alert = SettingsWindowController.makeSaveFailureAlert()
+        let respond: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self else { return }
+            settings.retrySave()
+            // The alert's own panel is still key while this handler runs, so the repeat waits for the next turn of
+            // the run loop, when the window underneath is key again.
+            if settings.saveFailure != nil { DispatchQueue.main.async { self.presentSaveFailure() } }
+        }
+        if let window = NSApp.keyWindow, !(window is NSPanel), window.attachedSheet == nil {
+            alert.beginSheetModal(for: window, completionHandler: respond)
+        } else {
+            NSApp.activate()
+            respond(alert.runModal())
+        }
     }
 
     private func showOnboarding() {
@@ -208,14 +244,41 @@ import SwiftUI
 }
 
 let commandLineArguments = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
+#if MOON_DIAGNOSTICS
+// A Finder launch or malformed invocation of the disposable bundle must never start the regular application.
+if Bundle.main.bundleIdentifier == LiveGUIVerification.bundleIdentifier {
+    guard commandLineArguments.count == 2, commandLineArguments.first == "--verify-live-gui" else { exit(64) }
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+    Task { @MainActor in
+        exit(await LiveGUIVerification.run(directory: URL(fileURLWithPath: commandLineArguments[1], isDirectory: true)))
+    }
+    application.run()
+    exit(1)
+}
+if commandLineArguments.first == "--verify-speech-features", commandLineArguments.count == 4 {
+    Task { @MainActor in
+        do {
+            let paths = commandLineArguments.dropFirst().map { URL(fileURLWithPath: $0) }
+            try await SpeechFeatureDiagnostics.run(directory: paths[0], models: paths[1], vocabularyModel: paths[2])
+            exit(0)
+        } catch { print("Speech fixture failed: \(error)"); exit(1) }
+    }
+    dispatchMain()
+}
+#endif
 #if DEBUG || MOON_DIAGNOSTICS
-if ["--render-menu", "--render-move-alert", "--render-download"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
+if ["--render-menu", "--render-move-alert", "--render-download", "--render-setup-objects", "--render-release-notes",
+    "--render-tab-icons"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
     MainActor.assumeIsolated {
         do {
             let directory = URL(fileURLWithPath: commandLineArguments[1])
             switch commandLineArguments[0] {
             case "--render-menu": try InterfaceDiagnostics.renderMenu(directory: directory)
             case "--render-move-alert": try InterfaceDiagnostics.renderMoveAlert(directory: directory)
+            case "--render-setup-objects": try MotionDiagnostics.renderSetupObjects(directory: directory)
+            case "--render-release-notes": try InterfaceDiagnostics.renderReleaseNotes(directory: directory)
+            case "--render-tab-icons": try InterfaceDiagnostics.renderTabIcons(directory: directory)
             default: try SetupDiagnostics.renderDownload(directory: directory)
             }
         } catch { print("Interface render failed: \(error)"); exit(1) }
@@ -271,12 +334,22 @@ if commandLineArguments.first == "--render-park-sequence", commandLineArguments.
     }
     exit(0)
 }
+if commandLineArguments.first == "--preview-settings", commandLineArguments.count == 2 {
+    MainActor.assumeIsolated {
+        do { try SettingsPreview.run(fixture: commandLineArguments[1]) }
+        catch { print("Settings preview failed: \(error)"); exit(1) }
+    }
+    exit(0)
+}
 if ["--render-interface", "--render-settings"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
     MainActor.assumeIsolated {
         do { try InterfaceDiagnostics.render(directory: URL(fileURLWithPath: commandLineArguments[1]), settingsOnly: commandLineArguments.first == "--render-settings") }
         catch { print("Interface render failed: \(error)"); exit(1) }
     }
     exit(0)
+}
+if commandLineArguments.first == "--observe-corrections", commandLineArguments.count == 2 {
+    MainActor.assumeIsolated { CorrectionLearningDiagnostics.run(directory: URL(fileURLWithPath: commandLineArguments[1])) }
 }
 if commandLineArguments == ["--benchmark-moon"] {
     MainActor.assumeIsolated {
@@ -321,6 +394,9 @@ if CommandChannel.runningInstance != nil {
 
 CrashReporter.install()
 MainActor.assumeIsolated {
+    // Before the delegate's settings create settings.json, whose presence tells an upgrade from a fresh install.
+    ReleaseNotesAnnouncement().recordFirstLaunch(
+        settingsFileExists: FileManager.default.fileExists(atPath: ApplicationFiles.configurationURL.path))
     let application = NSApplication.shared
     let delegate = ApplicationDelegate()
     application.delegate = delegate

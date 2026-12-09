@@ -2,12 +2,18 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import DictationCore
+import TextProcessing
+import os
 
 @MainActor struct InsertionTargetAccessibility {
     var frontmostProcessIdentifier: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     var focusedElement: (pid_t) -> AXUIElement? = Accessibility.focusedElement
     var element: (AXUIElement, String) -> AXUIElement? = Accessibility.element
     var fieldSnapshot: (AXUIElement) -> (identity: FocusedFieldIdentity?, isSecure: Bool) = Accessibility.fieldSnapshot
+    var selectedRange: (AXUIElement) -> CFRange? = Accessibility.selectedRange
+    var textInRange: (AXUIElement, CFRange) -> String? = Accessibility.string(_:forRange:)
+    var fieldValue: (AXUIElement) -> String? = { Accessibility.string($0, kAXValueAttribute) }
+    var isUnprotectedEditor: @MainActor (AXUIElement) -> Bool = TranscriptRepairPermission.hasUnprotectedSubrole
     var children: (AXUIElement, Int) -> [AXUIElement]? = Accessibility.children
 }
 
@@ -114,20 +120,102 @@ import DictationCore
         return now
     }
 
+    /// Sending is irreversible. Require the original AX object in its original window,
+    /// and reject protected input before asking the field for any text.
+    func submissionElement() -> AXUIElement? {
+        guard !wasSecure, !IsSecureEventInputEnabled(), let focusedElement, let window,
+              accessibility.frontmostProcessIdentifier() == processIdentifier,
+              let now = accessibility.focusedElement(processIdentifier), CFEqual(now, focusedElement),
+              let currentWindow = accessibility.element(now, kAXWindowAttribute), CFEqual(window, currentWindow),
+              accessibility.isUnprotectedEditor(now) else { return nil }
+        return now
+    }
+
+    enum SubmissionAnchor {
+        case caret(Int)
+        /// A web editor may expose its value but no caret. An exact append still proves insertion.
+        case value(String)
+    }
+
+    func submissionAnchor() -> SubmissionAnchor? {
+        guard let element = submissionElement() else { return nil }
+        if let range = accessibility.selectedRange(element), range.location >= 0 { return .caret(range.location) }
+        return accessibility.fieldValue(element).map(SubmissionAnchor.value)
+    }
+
+    func confirmsInsertion(_ text: String, at anchor: SubmissionAnchor?) -> Bool {
+        guard !text.isEmpty, let anchor, let element = submissionElement() else { return false }
+        switch anchor {
+        case .value(let original):
+            guard accessibility.fieldValue(element) == original + text else { return false }
+        case .caret(let start):
+            guard let selection = accessibility.selectedRange(element), selection.length == 0,
+                  selection.location >= start, selection.location - start == text.utf16.count else { return false }
+            let range = CFRange(location: start, length: text.utf16.count)
+            let inserted = accessibility.textInRange(element, range) ?? {
+                guard let value = accessibility.fieldValue(element) as NSString?, selection.location <= value.length else { return nil }
+                return value.substring(with: NSRange(location: start, length: range.length))
+            }()
+            guard inserted == text else { return false }
+        }
+        return submissionElement() != nil
+    }
+
     func isStillFocused() -> Bool { setupTextTarget?.isStillFocused ?? (resolvedFocusedElement() != nil) }
 }
 
+/// A process builds one accessibility tree shared by its windows. Do not hold the lock during AX messaging.
+final class AccessibilityEnablementCache: Sendable {
+    private let processes = OSAllocatedUnfairLock(initialState: [pid_t]())
+
+    func enable(processIdentifier: pid_t, set: (String) -> AXError) {
+        let claimed = processes.withLock { identifiers in
+            guard !identifiers.contains(processIdentifier) else { return false }
+            if identifiers.count == 128 { identifiers.removeFirst() }
+            identifiers.append(processIdentifier)
+            return true
+        }
+        guard claimed else { return }
+        var result = set("AXManualAccessibility")
+        if result == .attributeUnsupported || result == .notImplemented {
+            result = set("AXEnhancedUserInterface")
+        }
+        if result != .success && result != .attributeUnsupported && result != .notImplemented {
+            processes.withLock { $0.removeAll { $0 == processIdentifier } }
+        }
+    }
+}
+
 enum Accessibility {
-    /// The focused element of `processIdentifier`. Chromium-based browsers and Electron apps build their accessibility
-    /// tree only once an assistive client asks, and then a moment later. When none is reported, both switches they
-    /// respond to are set (`AXManualAccessibility` for Electron, `AXEnhancedUserInterface` for Chrome) and the query
-    /// runs once more; if it still finds none, the caller asks again shortly.
+    private static let enablement = AccessibilityEnablementCache()
+
+    static func enableTree(of application: AXUIElement, processIdentifier: pid_t) {
+        enablement.enable(processIdentifier: processIdentifier) { attribute in
+            AXUIElementSetAttributeValue(application, attribute as CFString, kCFBooleanTrue)
+        }
+    }
+
     static func focusedElement(of processIdentifier: pid_t) -> AXUIElement? {
         let application = AXUIElementCreateApplication(processIdentifier)
         if let element = element(application, kAXFocusedUIElementAttribute) { return element }
-        AXUIElementSetAttributeValue(application, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(application, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        enableTree(of: application, processIdentifier: processIdentifier)
         return element(application, kAXFocusedUIElementAttribute)
+    }
+
+    /// Caller sets its own messaging timeout. An unsupported subrole is normal; a failed query is not proof of safety.
+    static func isUnprotectedEditor(_ element: AXUIElement) -> Bool {
+        guard let role = Accessibility.string(element, kAXRoleAttribute) else { return false }
+        let editable = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role)
+            || Accessibility.isSettable(element, kAXSelectedTextAttribute)
+        guard editable else { return false }
+        var subrole: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) {
+        case .success:
+            guard let name = subrole as? String, name != kAXSecureTextFieldSubrole else { return false }
+        case .attributeUnsupported, .noValue: break
+        default: return false
+        }
+        return !IsSecureEventInputEnabled()
     }
 
     static func children(_ element: AXUIElement, maximumCount: Int) -> [AXUIElement]? {
@@ -228,6 +316,35 @@ enum Accessibility {
         return range
     }
 
+    /// Up to two characters on each side of the selection, for `CursorInsertionFormatter`. Nil when the field does not
+    /// expose its selection and length, or reports a selection outside its text, as web views with a stale caret do.
+    /// The element answers within 50 ms or the read is abandoned.
+    static func surroundings(of element: AXUIElement) -> CursorInsertionFormatter.Surroundings? {
+        AXUIElementSetMessagingTimeout(element, 0.05)
+        defer { AXUIElementSetMessagingTimeout(element, 0) }
+        guard let selection = selectedRange(element), selection.location >= 0, selection.length >= 0,
+              let characterCount = integer(element, kAXNumberOfCharactersAttribute),
+              selection.location + selection.length <= characterCount else { return nil }
+        let beforeStart = max(0, selection.location - 2)
+        let afterStart = selection.location + selection.length
+        let afterLength = min(2, characterCount - afterStart)
+        guard let before = string(element, forRange: CFRange(location: beforeStart, length: selection.location - beforeStart)),
+              let after = string(element, forRange: CFRange(location: afterStart, length: afterLength)) else { return nil }
+        return .init(before: before, after: after, beginsField: selection.location == 0)
+    }
+
+    /// The text in `range`, in UTF-16 units. An empty range reads as an empty string without asking the application.
+    static func string(_ element: AXUIElement, forRange range: CFRange) -> String? {
+        guard range.length > 0 else { return range.length == 0 ? "" : nil }
+        var range = range
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &value) == .success
+        else { return nil }
+        return value as? String
+    }
+
     static func isSettable(_ element: AXUIElement, _ attribute: String) -> Bool {
         var settable: DarwinBoolean = false
         return AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success && settable.boolValue
@@ -249,11 +366,15 @@ enum Accessibility {
         self.clipboardChangeCount = clipboardChangeCount
     }
 
-    /// Probes the target's focused element, then inserts `text`. Text is never sent to a different element.
+    /// Probes the target's focused element, then inserts `text`, fitted to the characters around the insertion point
+    /// by `CursorInsertionFormatter`. Text is never sent to a different element. `profile` defaults to the built-in
+    /// profile of the target's application. A text that opens with the saved text of one of `snippets` keeps its letter
+    /// case. `onFormatted` receives the text as it is sent, before it lands.
     /// `onLanded` runs after Accessibility confirms arrival, or on the first clipboard read before the clipboard is restored.
     static func insert(
-        _ text: String, into target: InsertionTarget, clipboardChangeCount: Int? = nil,
-        onLanded: @escaping @MainActor () -> Void = {}
+        _ text: String, into target: InsertionTarget, profile: TranscriptProfile? = nil, snippets: [VoiceSnippet] = [],
+        clipboardChangeCount: Int? = nil,
+        onLanded: @escaping @MainActor () -> Void = {}, onFormatted: @MainActor (String) -> Void = { _ in }
     ) async -> InjectionOutcome {
         let clipboardChangeCount = clipboardChangeCount ?? NSPasteboard.general.changeCount
         guard !Task.isCancelled else { return .cancelled }
@@ -271,7 +392,34 @@ enum Accessibility {
             for: description,
             applicationIgnoresAccessibilityInsertion: applicationsIgnoringAccessibilityInsertion.contains(target.applicationKey))
         let inserter = TextInserter(target: target, element: element, clipboardChangeCount: clipboardChangeCount, onLanded: onLanded)
-        return await InjectionChain.run(prefixedForInsertionPoint(text, in: element), decision: decision, injector: inserter)
+        let profile = profile ?? ProfileResolver().profile(forBundleIdentifier: target.bundleIdentifier)
+        let formatted = formattedText(text, profile: profile, snippets: snippets,
+                                      surroundings: Accessibility.surroundings(of: element))
+        onFormatted(formatted)
+        return await InjectionChain.run(formatted, decision: decision, injector: inserter)
+    }
+
+    static func formattedText(_ text: String, profile: TranscriptProfile, snippets: [VoiceSnippet] = [],
+                              surroundings: @autoclosure () -> CursorInsertionFormatter.Surroundings?) -> String {
+        CursorInsertionFormatter.format(
+            text, surroundings: profile == .terminal ? nil : surroundings(), profile: profile,
+            adjustsCapitalization: profile.defaultOptions().capitalizeFirst
+                && !VoiceSnippetExpander.opensWithExpansion(text, snippets: snippets),
+            isOrdinaryWord: WordLexicon.system.isOrdinaryWord)
+    }
+
+    /// Replaces the target's current selection with `text` by paste only, so the application records one change that its
+    /// own Undo reverts. No separating space is added. The caller has already checked that the selection is unchanged.
+    static func replaceSelection(_ text: String, in target: InsertionTarget, onLanded: @escaping @MainActor () -> Void = {})
+        async -> InjectionOutcome
+    {
+        guard !Task.isCancelled else { return .cancelled }
+        guard !target.wasSecure, target.setupTextTarget == nil else { return .refusedSecureField }
+        guard let element = target.resolvedFocusedElement() else { return .targetChanged }
+        guard !Accessibility.describe(element, processIdentifier: target.processIdentifier).isSecure else { return .refusedSecureField }
+        let inserter = TextInserter(target: target, element: element, clipboardChangeCount: NSPasteboard.general.changeCount,
+                                    onLanded: onLanded)
+        return await InjectionChain.run(text, decision: .paste, injector: inserter)
     }
 
     /// Applications whose fields accepted an Accessibility insertion and read back unchanged during this session.
@@ -383,60 +531,92 @@ enum Accessibility {
 
     static func postKey(_ keyCode: UInt16, flags: CGEventFlags) {
         let source = CGEventSource(stateID: .privateState)
+        #if MOON_DIAGNOSTICS
+        // The live check sends keys to its own fixture only. Look the fixture up before the first event: a lookup between
+        // key down and key up can wait on a target that is already waiting for the pasted text from this process.
+        var fixtureProcessIdentifier: pid_t?
+        if Bundle.main.bundleIdentifier == LiveGUIVerification.bundleIdentifier {
+            guard let fixture = LiveGUIVerification.keyboardFixture, fixture.kind != .terminal,
+                  (try? fixture.field()) != nil else { return }
+            fixtureProcessIdentifier = fixture.pid
+        }
+        #endif
         for keyDown in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: keyDown)
             event?.flags = flags
             event?.setIntegerValueField(.eventSourceUserData, value: HotkeyEventTap.syntheticEventMarker)
+            #if MOON_DIAGNOSTICS
+            if let fixtureProcessIdentifier {
+                event?.postToPid(fixtureProcessIdentifier)
+                continue
+            }
+            #endif
             event?.post(tap: .cghidEventTap)
         }
     }
 
-    static func placeOnClipboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    static func postCommandReturn(_ chord: KeyChord, to processIdentifier: pid_t) -> Bool {
+        guard chord == .commandReturn, let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false)
+        else { return false }
+        for event in [down, up] {
+            event.flags = .maskCommand
+            event.setIntegerValueField(.eventSourceUserData, value: HotkeyEventTap.syntheticEventMarker)
+            event.postToPid(processIdentifier)
+        }
+        return true
     }
 
-    @discardableResult static func placeOnClipboardIfUnchanged(
-        _ text: String, since changeCount: Int, pasteboard: NSPasteboard = .general
+    /// `thisMacOnly` keeps Universal Clipboard from offering the text to the user's other devices. It is true for text
+    /// the app puts on the clipboard by itself, and false for a copy the user asks for.
+    @discardableResult static func placeOnClipboard(
+        _ text: String, thisMacOnly: Bool, pasteboard: NSPasteboard = .general
     ) -> Bool {
-        guard pasteboard.changeCount == changeCount else { return false }
-        let alreadyCopied = pasteboard.string(forType: .string) == text
-        // Reading promised clipboard data may take time. Recheck immediately before clearing it.
-        guard pasteboard.changeCount == changeCount else { return false }
-        if alreadyCopied { return true }
-        pasteboard.clearContents()
+        pasteboard.prepareForNewContents(with: thisMacOnly ? .currentHostOnly : [])
         return pasteboard.setString(text, forType: .string)
     }
 
-    /// Adds a separating space when the text starts with a character that is neither whitespace nor punctuation and the
-    /// insertion point directly follows a non-space character, so consecutive dictations do not run together. Applies
-    /// only where Accessibility exposes the text and selection.
-    private static func prefixedForInsertionPoint(_ text: String, in element: AXUIElement) -> String {
-        guard let first = text.first, !first.isWhitespace, !first.isPunctuation,
-            let range = Accessibility.selectedRange(element), range.location > 0
-        else { return text }
-        var previous = CFRange(location: range.location - 1, length: 1)
-        guard let parameter = AXValueCreate(.cfRange, &previous) else { return text }
-        var characterValue: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(
-                element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &characterValue) == .success,
-            let character = (characterValue as? String)?.last
-        else { return text }
-        return character.isWhitespace ? text : " " + text
+    /// Writes `text` only if nothing was written since `changeCount`, or what was written arrived from another device.
+    @discardableResult static func placeOnClipboardIfUnchanged(
+        _ text: String, since changeCount: Int, pasteboard: NSPasteboard = .general
+    ) -> Bool {
+        func mayReplace() -> Bool { pasteboard.changeCount == changeCount || pasteboard.holdsContentsFromAnotherDevice }
+        guard mayReplace() else { return false }
+        if !pasteboard.holdsContentsFromAnotherDevice, pasteboard.string(forType: .string) == text,
+           pasteboard.changeCount == changeCount { return true }
+        // Reading promised clipboard data may take time. Recheck immediately before clearing it.
+        guard mayReplace() else { return false }
+        return placeOnClipboard(text, thisMacOnly: true, pasteboard: pasteboard)
     }
 }
 
-/// The general pasteboard. The transcript is written with a data provider, so the target's read on Command-V calls
-/// back here and confirms the paste.
+extension NSPasteboard {
+    /// True when the contents arrived from another device through Universal Clipboard. macOS lists this marker among
+    /// the types, so the check fetches no data from the other device.
+    var holdsContentsFromAnotherDevice: Bool {
+        types?.contains(PasteboardType("com.apple.is-remote-clipboard")) == true
+    }
+}
+
+/// The general pasteboard, or a private one in tests. The transcript is written with a data provider, so the target's
+/// read on Command-V calls back here and confirms the paste.
 @MainActor final class SystemPasteboard: NSObject, PasteboardAccessing, NSPasteboardItemDataProvider {
-    private let pasteboard = NSPasteboard.general
+    private let pasteboard: NSPasteboard
     private var onDemandText: String?
     private var onRead: (@MainActor () -> Void)?
 
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+        super.init()
+    }
+
     var changeCount: Int { pasteboard.changeCount }
+    var holdsContentsFromAnotherDevice: Bool { pasteboard.holdsContentsFromAnotherDevice }
 
     func takeSnapshot() -> [NSPasteboardItem] {
-        (pasteboard.pasteboardItems ?? []).map { original in
+        guard !holdsContentsFromAnotherDevice else { return [] }
+        return (pasteboard.pasteboardItems ?? []).map { original in
             let copy = NSPasteboardItem()
             for type in original.types {
                 if let data = original.data(forType: type) { copy.setData(data, forType: type) }
@@ -453,7 +633,7 @@ enum Accessibility {
     func writeOnDemand(_ text: String, onRead: @escaping @MainActor () -> Void) -> (succeeded: Bool, changeCount: Int) {
         onDemandText = text
         self.onRead = onRead
-        let changeCount = pasteboard.clearContents()
+        let changeCount = pasteboard.prepareForNewContents(with: .currentHostOnly)
         let item = NSPasteboardItem()
         item.setDataProvider(self, forTypes: [.string])
         // Clipboard managers that honor the nspasteboard.org conventions skip transient entries without reading them.
@@ -466,7 +646,7 @@ enum Accessibility {
 
     func writePlainText(_ text: String) {
         onDemandText = nil
-        TextInserter.placeOnClipboard(text)
+        TextInserter.placeOnClipboard(text, thisMacOnly: true, pasteboard: pasteboard)
     }
 
     nonisolated func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {

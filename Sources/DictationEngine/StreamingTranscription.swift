@@ -36,6 +36,59 @@ public struct StreamingTranscriptionResult: Sendable {
     /// Model time of the chunks that finished transcribing after the recording ended. This is the model's share of the
     /// wait after the user stops.
     public let processingSecondsAfterEnd: Double
+    /// Words the vocabulary booster replaced, so an edit that undoes one can block it for later dictations.
+    public let boostedReplacements: [VocabularyBoostReplacement]
+
+    public init(
+        text: String, audioSeconds: Double, transcribedSeconds: Double, chunkCount: Int, processingSecondsAfterEnd: Double,
+        boostedReplacements: [VocabularyBoostReplacement] = []
+    ) {
+        self.text = text
+        self.audioSeconds = audioSeconds
+        self.transcribedSeconds = transcribedSeconds
+        self.chunkCount = chunkCount
+        self.processingSecondsAfterEnd = processingSecondsAfterEnd
+        self.boostedReplacements = boostedReplacements
+    }
+}
+
+/// One buffered result per recording. Finishing the stream also releases a consumer already waiting when stop arrives.
+struct VocabularyTermDelivery: Sendable {
+    private let stream: AsyncStream<[String]>
+    private let continuation: AsyncStream<[String]>.Continuation
+    private let producer: Task<Void, Never>
+
+    init(provider: @escaping @Sendable () async -> [String]) {
+        let (stream, continuation) = AsyncStream<[String]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        self.stream = stream
+        self.continuation = continuation
+        producer = Task {
+            continuation.yield(await provider())
+            continuation.finish()
+        }
+    }
+
+    func terms() async -> [String] {
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(StreamingTranscription.providerDeadlineWhileRecording))
+            continuation.finish()
+        }
+        defer { timeout.cancel() }
+        for await terms in stream { return terms }
+        return []
+    }
+
+    func recordingEnded() {
+        let continuation = continuation
+        DispatchQueue.global().asyncAfter(deadline: .now() + StreamingTranscription.providerDeadlineAfterEnd) {
+            continuation.finish()
+        }
+    }
+
+    func cancel() {
+        continuation.finish()
+        producer.cancel()
+    }
 }
 
 /// Transcribes while recording using overlapping model windows. The capture stream retains every sample until the
@@ -48,19 +101,44 @@ public final class StreamingTranscription: Sendable {
 
     private let continuation: AsyncStream<[Float]>.Continuation
     private let ended = OSAllocatedUnfairLock<TimeInterval?>(initialState: nil)
+    private let vocabularyDelivery: VocabularyTermDelivery?
     private let worker: Task<StreamingTranscriptionResult, Error>
 
+    /// - Parameters:
+    ///   - vocabularyTerms: Terms known when the dictation starts, such as the user's own vocabulary. They rank first.
+    ///   - vocabularyTermProvider: Terms gathered while the user speaks, such as context read from the screen. It starts
+    ///     with the dictation, off the main thread, and is awaited right before the first window is rescored, so a slow
+    ///     provider delays only that window. The combined list is tokenized once and reused for every window. Once the
+    ///     recording has ended the provider gets at most `providerDeadlineAfterEnd`, and while it records at most
+    ///     `providerDeadlineWhileRecording`; a provider that misses its deadline is ignored, so a slow application never
+    ///     holds back the transcript.
+    ///   - vocabularyBlockList: Replacements the user undid, which the booster never applies again.
     public init(
-        transcriber: SpeechTranscriber, voiceActivity: VoiceActivityDetector,
+        transcriber: SpeechTranscriber,
+        voiceActivity: VoiceActivityDetector,
+        vocabularyBooster: VocabularyBooster? = nil,
+        vocabularyTerms: [String] = [],
+        vocabularyTermProvider: (@Sendable () async -> [String])? = nil,
+        vocabularyBlockList: VocabularyBoostBlockList = .init(),
         onActivity: @escaping @Sendable (Activity) -> Void = { _ in }
     ) {
         let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
         self.continuation = continuation
+        let vocabularyDelivery = vocabularyBooster == nil ? nil : vocabularyTermProvider.map(VocabularyTermDelivery.init)
+        self.vocabularyDelivery = vocabularyDelivery
         let ended = self.ended
         worker = Task.detached(priority: .userInitiated) {
             try await Self.run(
-                stream: stream, transcriber: transcriber, voiceActivity: voiceActivity, ended: ended,
-                onActivity: onActivity)
+                stream: stream,
+                transcriber: transcriber,
+                voiceActivity: voiceActivity,
+                vocabularyBooster: vocabularyBooster,
+                vocabularyTerms: vocabularyTerms,
+                vocabularyDelivery: vocabularyDelivery,
+                vocabularyBlockList: vocabularyBlockList,
+                ended: ended,
+                onActivity: onActivity
+            )
         }
     }
 
@@ -70,18 +148,26 @@ public final class StreamingTranscription: Sendable {
     }
 
     public func finish() async throws -> StreamingTranscriptionResult {
+        vocabularyDelivery?.recordingEnded()
         ended.withLock { $0 = ProcessInfo.processInfo.systemUptime }
         continuation.finish()
         return try await worker.value
     }
 
     public func cancel() {
+        vocabularyDelivery?.cancel()
         continuation.finish()
         worker.cancel()
     }
 
     private static func run(
-        stream: AsyncStream<[Float]>, transcriber: SpeechTranscriber, voiceActivity: VoiceActivityDetector,
+        stream: AsyncStream<[Float]>,
+        transcriber: SpeechTranscriber,
+        voiceActivity: VoiceActivityDetector,
+        vocabularyBooster: VocabularyBooster?,
+        vocabularyTerms: [String],
+        vocabularyDelivery: VocabularyTermDelivery?,
+        vocabularyBlockList: VocabularyBoostBlockList,
         ended: OSAllocatedUnfairLock<TimeInterval?>,
         onActivity: @Sendable (Activity) -> Void
     ) async throws -> StreamingTranscriptionResult {
@@ -90,8 +176,6 @@ public final class StreamingTranscription: Sendable {
         var state = await voiceActivity.initialState()
         var pending: [Float] = []
         var buffer = SpeechWindowBuffer()
-        var speechFrames: [Range<Int>] = []
-        var processedSamples = 0
         var totalSamples = 0
         var framesSinceSpeech = 0
         var hasDetectedSpeech = false
@@ -101,8 +185,23 @@ public final class StreamingTranscription: Sendable {
         var transcribedSamples = 0
         var chunkCount = 0
         var processingAfterEnd = 0.0
+        var boostedReplacements: [VocabularyBoostReplacement] = []
         let warmUp = Task { try? await transcriber.warmUpIfIdle() }
         defer { warmUp.cancel() }
+        defer { vocabularyDelivery?.cancel() }
+        var preparedVocabulary: VocabularyBooster.PreparedVocabulary?
+        var hasPreparedVocabulary = false
+
+        /// The dictation's vocabulary, built on first use and then reused, including when no term was usable.
+        func vocabulary(for booster: VocabularyBooster) async -> VocabularyBooster.PreparedVocabulary? {
+            if !hasPreparedVocabulary {
+                hasPreparedVocabulary = true
+                let provided = await vocabularyDelivery?.terms() ?? []
+                let terms = vocabularyTerms + provided
+                preparedVocabulary = terms.isEmpty ? nil : await booster.prepare(terms: terms, blockList: vocabularyBlockList)
+            }
+            return preparedVocabulary
+        }
 
         func decode(_ samples: [Float]) async throws -> TranscriptionOutcome? {
             try Task.checkCancellation()
@@ -122,24 +221,35 @@ public final class StreamingTranscription: Sendable {
         }
 
         /// Returns true when the next window must start after this one, rather than overlap it.
+        /// Silero VAD drives trailing-silence auto-stop only; Parakeet Ultra's TDT decoder naturally emits empty text
+        /// on silence without dropping quiet or whispered speech.
         func transcribeWindow(_ samples: [Float], start: Int) async throws -> Bool {
             let end = start + samples.count
-            let active = speechFrames.filter { $0.lowerBound < end && $0.upperBound > start }
-            guard let first = active.first, let last = active.last else {
-                finishMergedText()
-                lastDecodedEnd = end
-                return true
+            guard let outcome = try await decode(samples) else { return false }
+            var windowText = outcome.text
+            var windowTokenTimings = outcome.tokenTimings
+            if let vocabularyBooster, let timings = outcome.tokenTimings, !timings.isEmpty,
+               let vocabulary = await vocabulary(for: vocabularyBooster) {
+                var padded = [Float](repeating: 0, count: SpeechTranscriber.leadingSilenceSamples)
+                padded.reserveCapacity(samples.count + SpeechTranscriber.leadingSilenceSamples)
+                padded.append(contentsOf: samples)
+                let rescored = await vocabularyBooster.rescoreWindow(
+                    text: windowText,
+                    tokenTimings: timings,
+                    paddedAudioSamples: padded,
+                    vocabulary: vocabulary
+                )
+                if rescored.wasModified {
+                    windowText = rescored.text
+                    windowTokenTimings = rescored.tokenTimings
+                    boostedReplacements.append(contentsOf: rescored.replacements)
+                }
             }
-            // The same VAD padding used by the released path limits hallucinations in extended silence.
-            let firstSample = max(start, first.lowerBound - sampleRate * 512 / 1000)
-            let lastSample = min(end, last.upperBound + sampleRate * 768 / 1000)
-            let selected = Array(samples[(firstSample - start)..<(lastSample - start)])
-            guard let outcome = try await decode(selected) else { return false }
-            let offset = Double(firstSample - SpeechTranscriber.leadingSilenceSamples) / Double(sampleRate)
-            let tokens = outcome.tokenTimings?.map {
+            let offset = Double(start - SpeechTranscriber.leadingSilenceSamples) / Double(sampleRate)
+            let tokens = windowTokenTimings?.map {
                 TranscriptOverlapMerger.Token(piece: $0.token, start: $0.startTime + offset, end: $0.endTime + offset)
             }
-            if merger.append(text: outcome.text, tokens: tokens, windowStart: Double(start) / Double(sampleRate)) {
+            if merger.append(text: windowText, tokens: tokens, windowStart: Double(start) / Double(sampleRate)) {
                 lastDecodedEnd = end
                 return false
             }
@@ -147,18 +257,13 @@ public final class StreamingTranscription: Sendable {
             // the not-yet-covered audio, then restart on the next sample. No word is guessed or deduplicated by text.
             if lastDecodedEnd <= start || merger.text.isEmpty {
                 finishMergedText()
-                if !outcome.text.isEmpty { completedTexts.append(outcome.text) }
+                if !windowText.isEmpty { completedTexts.append(windowText) }
             } else {
                 finishMergedText()
                 let unseenStart = max(start, min(lastDecodedEnd, end))
-                let unseenActivity = active.filter { $0.upperBound > unseenStart }
-                if let firstUnseen = unseenActivity.first, let lastUnseen = unseenActivity.last {
-                    let tailStart = max(unseenStart, firstUnseen.lowerBound - sampleRate * 512 / 1000)
-                    let tailEnd = min(end, lastUnseen.upperBound + sampleRate * 768 / 1000)
-                    if tailStart < tailEnd,
-                       let tail = try await decode(Array(samples[(tailStart - start)..<(tailEnd - start)])), !tail.text.isEmpty {
-                        completedTexts.append(tail.text)
-                    }
+                if unseenStart < end,
+                   let tail = try await decode(Array(samples[(unseenStart - start)..<(end - start)])), !tail.text.isEmpty {
+                    completedTexts.append(tail.text)
                 }
             }
             lastDecodedEnd = end
@@ -171,16 +276,13 @@ public final class StreamingTranscription: Sendable {
             state = nextState
             let threshold: Float = hasDetectedSpeech && framesSinceSpeech <= 3 ? 0.35 : 0.5
             if probability >= threshold {
-                speechFrames.append(processedSamples..<(processedSamples + sampleCount))
                 framesSinceSpeech = 0
                 hasDetectedSpeech = true
             } else { framesSinceSpeech += 1 }
-            processedSamples += sampleCount
             buffer.append(contentsOf: frame.prefix(sampleCount))
             while buffer.hasFullWindow {
                 let reset = try await transcribeWindow(buffer.window(), start: buffer.startSample)
                 buffer.advance(reset: reset)
-                speechFrames.removeAll { $0.upperBound + sampleRate < buffer.startSample }
             }
             onActivity(Activity(hasDetectedSpeech: hasDetectedSpeech, trailingSilence: Double(framesSinceSpeech * frameSize) / Double(sampleRate)))
         }
@@ -210,6 +312,11 @@ public final class StreamingTranscription: Sendable {
         return StreamingTranscriptionResult(
             text: completedTexts.joined(separator: " "), audioSeconds: Double(totalSamples) / Double(sampleRate),
             transcribedSeconds: Double(transcribedSamples) / Double(sampleRate), chunkCount: chunkCount,
-            processingSecondsAfterEnd: processingAfterEnd)
+            processingSecondsAfterEnd: processingAfterEnd, boostedReplacements: boostedReplacements)
     }
+
+    /// The longest wait for the vocabulary provider once the user has stopped recording.
+    public static let providerDeadlineAfterEnd: TimeInterval = 0.15
+    /// The longest wait for the vocabulary provider while the recording continues.
+    public static let providerDeadlineWhileRecording: TimeInterval = 1
 }

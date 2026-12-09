@@ -19,6 +19,69 @@ final class InterfacePersistenceTests: XCTestCase {
         XCTAssertEqual(decoded.profiles.defaultProfile, .verbatim)
     }
 
+    /// A settings file written before terminals had their own profile keeps its app rules exactly, and built-in
+    /// terminals left alone resolve to the terminal profile with the same unformatted text.
+    func testAppRulesSavedBeforeTheTerminalProfileStillDecode() throws {
+        let json = #"{"profiles": {"overrides": {"com.googlecode.iterm2": "code", "com.apple.Notes": "chat"}, "defaultProfile": "verbatim"}}"#
+        let decoded = try JSONDecoder().decode(DictationConfiguration.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.invalidKeys, [])
+        XCTAssertEqual(decoded.profiles.overrides, ["com.googlecode.iterm2": .code, "com.apple.Notes": .chat])
+        XCTAssertEqual(decoded.profiles.profile(forBundleIdentifier: "com.apple.Terminal"), .terminal)
+        XCTAssertEqual(decoded.profiles.profile(forBundleIdentifier: "com.t3tools.t3code"), .code)
+        let saved = try JSONDecoder().decode(DictationConfiguration.self, from: JSONEncoder().encode(decoded))
+        XCTAssertEqual(saved.profiles, decoded.profiles)
+    }
+
+    @MainActor func testSecondDictationKeyIsOnForNewInstallationsAndOffAfterAnUpgrade() throws {
+        let file = try directory().appendingPathComponent("settings.json")
+        let installed = DictationSettings(fileURL: file)
+        XCTAssertTrue(installed.configuration.acceptsAdditionalTrigger)
+        XCTAssertEqual(installed.configuration.hotkeyConfiguration.additionalTrigger, .mouseButtonTrigger)
+        XCTAssertTrue(DictationSettings.readConfiguration(fileURL: file).acceptsAdditionalTrigger)
+        let older = try JSONDecoder().decode(DictationConfiguration.self, from: Data(#"{"triggerMode":"hold"}"#.utf8))
+        XCTAssertFalse(older.acceptsAdditionalTrigger)
+        XCTAssertNil(older.hotkeyConfiguration.additionalTrigger)
+        XCTAssertEqual(older.invalidKeys, [])
+        let malformed = try JSONDecoder().decode(DictationConfiguration.self, from: Data(#"{"acceptsAdditionalTrigger":"yes"}"#.utf8))
+        XCTAssertTrue(malformed.acceptsAdditionalTrigger)
+        XCTAssertEqual(malformed.invalidKeys, ["acceptsAdditionalTrigger"])
+        var configuration = DictationConfiguration()
+        configuration.acceptsAdditionalTrigger = false
+        let saved = try JSONDecoder().decode(DictationConfiguration.self, from: JSONEncoder().encode(configuration))
+        XCTAssertFalse(saved.acceptsAdditionalTrigger)
+        XCTAssertNil(saved.hotkeyConfiguration.additionalTrigger)
+    }
+
+    @MainActor func testFailedSaveIsReportedAndRetried() throws {
+        let folder = try directory()
+        let file = folder.appendingPathComponent("settings.json")
+        let settings = DictationSettings(fileURL: file)
+        XCTAssertNil(settings.saveFailure)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        settings.configuration.triggerMode = .hold
+        XCTAssertNotNil(settings.saveFailure)
+        XCTAssertEqual(settings.configuration.triggerMode, .hold, "The change stays in effect until the app quits")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        settings.retrySave()
+        XCTAssertNil(settings.saveFailure)
+        XCTAssertEqual(DictationSettings.readConfiguration(fileURL: file).triggerMode, .hold)
+    }
+
+    func testOneChordCannotBeAssignedToTwoShortcuts() {
+        var configuration = DictationConfiguration()
+        let repaste = KeyChord.defaultRepaste
+        XCTAssertTrue(configuration.assignsChord(repaste, toAnotherShortcutThan: .pause))
+        XCTAssertTrue(configuration.assignsChord(repaste, toAnotherShortcutThan: .dictation))
+        XCTAssertFalse(configuration.assignsChord(repaste, toAnotherShortcutThan: .repaste), "Recording the same chord again is allowed")
+        let pause = KeyChord(keyCode: VirtualKey.letterV, modifiers: [.control, .option])
+        XCTAssertFalse(configuration.assignsChord(pause, toAnotherShortcutThan: .pause))
+        configuration.trigger = .key(pause)
+        XCTAssertTrue(configuration.assignsChord(pause, toAnotherShortcutThan: .pause))
+        XCTAssertFalse(configuration.assignsChord(.mouseButtonTrigger, toAnotherShortcutThan: .dictation),
+                       "F18 as the dictation key only repeats the second dictation key")
+    }
+
     @MainActor func testCorrectionsPreserveAllFormsWhenOnlyReplacementChanges() throws {
         let file = try directory().appendingPathComponent("vocabulary.json")
         let original = VocabularyCorrections(corrections: [
@@ -56,21 +119,21 @@ final class InterfacePersistenceTests: XCTestCase {
         XCTAssertEqual(try VocabularyCorrections.load(from: file), external)
     }
 
-    @MainActor func testMenuReflectsHistoryPauseRecordingAndLoginState() {
+    @MainActor func testMenuReflectsHistoryPauseAndRecordingState() {
         let menu = NSMenu()
-        StatusMenu.populate(menu, state: .init(recording: true, canPaste: true, keepsHistory: true, paused: true, opensAtLogin: true), target: nil)
-        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "separator" : String($0.title.split(separator: "\t", omittingEmptySubsequences: false)[0]) }, [
-            "Stop dictation", "Paste last text", "Show history", "Resume all shortcuts", "separator", "Open at login", "Settings…", "Quit Local Dictation",
+        StatusMenu.populate(menu, state: .init(recording: true, canPaste: true, showsHistory: true, paused: true), target: nil)
+        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "separator" : $0.title }, [
+            "Stop Dictation", "Paste Last Text", "History…", "separator", "Resume Shortcuts", "separator", "Settings…", "separator",
+            "Quit Local Dictation",
         ])
-        XCTAssertEqual(menu.items[5].state, .on)
         XCTAssertEqual(menu.items[6].keyEquivalent, ",")
-        XCTAssertEqual(menu.items[7].keyEquivalent, "q")
+        XCTAssertEqual(menu.items[8].keyEquivalent, "q")
         XCTAssertEqual(menu.items[0].keyEquivalent, "")
         XCTAssertNil(menu.items[0].attributedTitle)
         XCTAssertEqual(menu.items[1].keyEquivalent, "v")
         XCTAssertEqual(menu.items[1].keyEquivalentModifierMask, [.option, .shift])
         StatusMenu.populate(menu, state: .init(), target: nil)
-        XCTAssertFalse(menu.items.contains { $0.title == "Show history" })
-        XCTAssertFalse(menu.items.first {  $0.title.hasPrefix("Paste last text") }!.isEnabled)
+        XCTAssertFalse(menu.items.contains { $0.title == "History…" })
+        XCTAssertFalse(menu.items.first { $0.title == "Paste Last Text" }!.isEnabled)
     }
 }

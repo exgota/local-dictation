@@ -1,0 +1,77 @@
+Local Dictation 2.0 benchmark summaries
+Measured 2026-12-05 and 2026-12-06 on Apple Silicon Macs, offline, zero network egress.
+Speech model: Parakeet Ultra, Core ML, pinned at FluidInference/parakeet-ultra-coreml 95eaa59a.
+FluidAudio pinned at 5be40c5efd544dfa8dcc6feea22c8068e5a10763.
+This file and v2-names-on-screen.txt back the 2.0 figures in README.md, section "Accuracy and speed".
+Audio, transcripts and per-clip output stay outside the repository; the counts below are copied from the scored
+reports without rounding beyond the precision the scorer printed.
+
+Word error rate is (substitutions + deletions + insertions) / reference words.
+Dropped words is deletions / reference words.
+
+
+1. Whispered speech, Silero gating removed from transcription
+
+Runner: the exact production StreamingTranscription.swift path, 14.5 s windows, 2 s overlap.
+Before: 1.2 behavior, Silero voice activity detection drops audio it judges silent.
+After:  2.0 behavior, Silero only decides trailing-silence auto-stop; every window is decoded.
+Machine: Mac mini (M4). 85 clips per run: 16 hey-lemon whispered, 10 hey-lemon nonspeech,
+45 EARS whispered, 14 personal.
+
+hey-lemon whispered, 16 clips, 1,290 reference words
+                     WER      dropped  substituted  inserted  errors  empty clips  number flips
+  before (Silero)    34.73%   25.66%   6.36%        2.71%     448     1            3
+  after  (ungated)   12.64%    1.24%   8.14%        3.26%     163     0            6
+  README: 34.7% -> 12.6% WER, 25.7% -> 1.2% dropped words
+
+EARS whispered, 45 clips, 1,575 reference words
+                     WER      dropped  substituted  inserted  errors  empty clips  negation flips
+  before (Silero)    14.60%   11.94%   2.29%        0.38%     230     2            3
+  after  (ungated)    3.56%    0.38%   2.79%        0.38%      56     0            0
+  README: 14.6% -> 3.6% WER, 11.9% -> 0.4% dropped words
+
+hey-lemon nonspeech, 10 clips: both runs returned empty text on all 10 (0.00 words per clip).
+Whole-run latency, end of speech to text: before 72.0 ms median, 108.6 ms p95;
+after 76.5 ms median, 269.5 ms p95. Peak footprint: before 53.6 MB, after 51.2 MB.
+
+The 16 hey-lemon whispered clips are one speaker. The 45 EARS clips are 15 speakers.
+
+Caveat: number flips on hey-lemon whispered rose from 3 to 6 after the change. Recovered
+audio carries more spoken numbers, and some of them were transcribed wrong.
+
+
+2. Names on screen
+
+Measured on 2026-12-07, with the commands that produce each figure, in v2-names-on-screen.txt.
+
+
+3. Learn from my fixes, replay
+
+Replay of the correction learner over 2,217 dictations, 163,340 reference words.
+Transcripts came from the seven local models of the 2.0 model shootout and thirteen published
+speech-to-text systems, each scored against the reference text. The simulated user corrects
+errors in four styles (every replacement, first replacement, terms only, thorough).
+"Guarded" is the shipped learner. "Unguarded" applies every observed correction as a rule.
+
+A harmed word is a word that was correct before the learned rules and wrong after.
+
+                                errors     errors     fixed   harmed   rules     awaiting
+                                no rules   rules      words   words    applied   confirmation
+  guarded   every replacement   19019      18955      64      0        368       924
+  guarded   first replacement   19019      18989      30      0        127       315
+  guarded   terms only          19019      18967      52      0        209       274
+  guarded   thorough            19019      18986      33      0        244       622
+  unguarded every replacement   19019      33885      426     22717    1497      0
+  unguarded first replacement   19019      27204      271     14756    1071      0
+  unguarded terms only          19019      19373      90      444      618       0
+  unguarded thorough            19019      28687      342     16923    1164      0
+  README: 2,217 transcripts of 217 clips, 163,340 words, no correct word changed
+
+Each of the 2,217 dictations is one clip transcribed by one recognizer; they cover 217 clips. The same set was used to
+refine the guards, so it is not an unseen test. Scoring ignores capitals.
+
+The guarded learner harmed 0 words in every style. It fixed few words because it waits for a
+correction to repeat before it applies a rule. The unguarded rows show what the guard prevents.
+
+Processor use while following a field (0.13% of one core, 0.008% after) is in
+correction-learning-live.txt.

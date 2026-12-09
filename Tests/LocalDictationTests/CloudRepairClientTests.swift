@@ -88,6 +88,7 @@ final class CloudRepairClientTests: XCTestCase {
     private let chatReply = #"{"choices":[{"finish_reason":"stop","message":{"content":"Read the sample.log now."}}]}"#
 
     private func fixture(_ provider: CloudRepairProvider, _ replies: [RepairHTTPFixture.Reply],
+                         modelID: String? = nil,
                          maySend: @escaping @Sendable () async -> Bool = { true })
         -> (CloudRepairClient, String) {
         let key = UUID().uuidString
@@ -100,8 +101,52 @@ final class CloudRepairClientTests: XCTestCase {
             RepairHTTPFixture.exchanges.withLock { $0[key] = nil }
         }
         let endpoint = provider.endpoint(customURL: "http://localhost:8000/v1/chat/completions")!
-        return (CloudRepairClient(endpoint: endpoint, modelID: provider.recommendedModel ?? "fixture", secrets: SyntheticRepairSecret(provider: endpoint.account, value: key),
+        return (CloudRepairClient(endpoint: endpoint, modelID: modelID ?? provider.recommendedModel ?? "fixture", secrets: SyntheticRepairSecret(provider: endpoint.account, value: key),
                                   session: session, maySend: maySend), key)
+    }
+
+    func testSelectionCloudRequestsUseLowLatencyOptionsAndOnlyTheEditPrompt() async throws {
+        let edit = SelectionEditRequest(selection: "This is the selected passage.", instruction: "Make it past tense.")
+        for (provider, model, reply): (CloudRepairProvider, String, String) in [
+            (.anthropic, "claude-sonnet-5-5", anthropicReply),
+            (.anthropic, "claude-haiku-5-5", anthropicReply),
+            (.openai, "gpt-6-luna", openAIReply),
+            (.openrouter, "example/fast", chatReply),
+            (.custom, "local-model", chatReply),
+        ] {
+            let (client, key) = fixture(provider, [.init(200, reply)], modelID: model)
+            _ = try await CloudSelectionEditor(client: client).edit(edit)
+            let payload = try body(XCTUnwrap(requests(key).first))
+            XCTAssertEqual(requests(key).count, 1, model)
+            XCTAssertEqual(payload["model"] as? String, model)
+            let messages = payload["messages"] as? [[String: String]]
+            XCTAssertEqual(payload["input"] as? String ?? messages?.last?["content"], SelectionEditPrompt.message(for: edit))
+            switch provider {
+            case .anthropic:
+                XCTAssertEqual(payload["system"] as? String, SelectionEditPrompt.instructions)
+                XCTAssertEqual(payload["thinking"] as? [String: String], ["type": model == "claude-sonnet-5-5" ? "between_tools" : "disabled"])
+                XCTAssertEqual(payload["output_config"] as? [String: String], ["effort": "low"])
+            case .openai:
+                XCTAssertEqual(payload["store"] as? Bool, false)
+                XCTAssertEqual(payload["reasoning"] as? [String: String], ["effort": "none"])
+            case .openrouter:
+                XCTAssertEqual(payload["reasoning"] as? [String: String], ["effort": "none"])
+            case .custom:
+                XCTAssertNil(payload["reasoning"])
+            }
+        }
+    }
+
+    func testSelectionDoesNotRetryUsingDefaultEffortWhenLowIsRejected() async throws {
+        let rejection = #"{"error":{"param":"reasoning.effort","message":"unsupported value"}}"#
+        let (client, key) = fixture(.openai, [.init(400, rejection), .init(400, rejection)])
+        do {
+            _ = try await CloudSelectionEditor(client: client).edit(.init(selection: "Original text", instruction: "Shorten it"))
+            XCTFail("Expected low effort to be rejected")
+        } catch { XCTAssertEqual(error as? TranscriptRepairFailure, .http(400)) }
+        let efforts = try requests(key).compactMap { try (body($0)["reasoning"] as? [String: String])?["effort"] }
+        XCTAssertEqual(efforts, ["none", "low"])
+        XCTAssertEqual(requests(key).count, 2)
     }
 
     private func requests(_ key: String) -> [URLRequest] {

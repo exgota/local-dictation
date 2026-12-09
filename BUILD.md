@@ -5,7 +5,8 @@ and Xcode with Swift 6.2 or later. Packaging the app also requires the Metal Too
 [README.md](README.md) covers installing a prebuilt copy.
 
 ```sh
-./build_application.sh
+./build_application.sh             # with the signing identity below
+./build_application.sh --ad-hoc    # without it, for a local build
 ```
 
 The script builds the release product, assembles `dist/Local Dictation.app`, signs it, verifies the signature and
@@ -54,6 +55,9 @@ The same debug and diagnostics builds also accept:
 .build/debug/LocalDictation --render-download "/tmp/Local Dictation/download"
 .build/debug/LocalDictation --render-move-alert "/tmp/Local Dictation/move-to-applications"
 .build/debug/LocalDictation --render-menu "/tmp/Local Dictation/menu"
+.build/debug/LocalDictation --render-release-notes "/tmp/Local Dictation/release-notes"
+.build/debug/LocalDictation --render-tab-icons "/tmp/Local Dictation/tab-icons"
+.build/debug/LocalDictation --render-setup-objects "/tmp/Local Dictation/setup-objects"
 ```
 
 The download command writes 120 frames at 30 fps over four seconds. Byte fractions progress from 0 to 100% through
@@ -163,8 +167,9 @@ across rebuilds. The certificate is self-signed:
 | Certificate SHA-1 | 08C3908B94C45A28C421181CAD0B367880EBCE86 |
 | Configuration | `Packaging/signing-certificate.cnf` (code signing extended key usage, self-signed) |
 
-`build_application.sh` looks the identity up by common name. Without it the app is signed ad hoc, and macOS asks for
-the permissions again after every build. To recreate the identity on another Mac:
+`build_application.sh` looks the identity up by common name. Without it the script stops before building, so a release
+can never go out with another signature by accident. `--ad-hoc` signs ad hoc instead, and macOS then asks for the
+permissions again after every build. To recreate the identity on another Mac:
 
 1. Generate a certificate and key from `Packaging/signing-certificate.cnf` with OpenSSL.
 2. Import the certificate and key into the login keychain.
@@ -218,18 +223,53 @@ ULTRA="$MODELS/95eaa59a39d4394f047a4dc5cce480388a60d1b6"
   Tests/fixtures/synthetic/06-quiet-long.wav Tests/fixtures/memory/long-15min.wav
 ```
 
+### Correction learning
+
+`swift test --filter CorrectionTrapTests` runs the edits that must never become a correction and prints how many of
+each kind were refused.
+
+The live check drives real applications with synthetic key presses. It needs Accessibility, Input Monitoring and
+event posting for the process that starts it, TextEdit, and for the other surfaces Google Chrome and an Electron
+distribution. It builds a bundle with its own identifier and never touches the installed app or its settings. It types
+into windows it opens itself: a TextEdit document, a Chrome window with a profile of its own, and an Electron window.
+
+```sh
+Tests/EndToEnd/build_learning_test_application.sh /tmp/learning-test
+swiftc -O Tests/EndToEnd/post_keyboard_events.swift -o Tests/EndToEnd/post_keyboard_events
+npm install --prefix /tmp/learning-test/electron electron
+Tests/EndToEnd/run_correction_learning.py \
+  --diagnostic "/tmp/learning-test/Local Dictation Learning Test.app/Contents/MacOS/LocalDictation" \
+  --keys Tests/EndToEnd/post_keyboard_events --work /tmp/learning-test/work \
+  --electron /tmp/learning-test/electron/node_modules/electron/dist/Electron.app
+```
+
+`--surfaces textedit,chrome,electron` and `--scenarios NAME,…` narrow the run. The TextEdit surface waits a full
+minute once, for the observation window to close.
+
+The benchmark replays recognizer output against references that a person wrote. Each line of its input is
+`{"clip_id", "slice", "system", "fold", "hypothesis", "reference", "terms"}`. It prints fixes, harm and the references
+that the learned rules would change, for four simulated users and for a learner without guards. The repository holds
+no recordings or transcripts, so you supply the file.
+
+```sh
+swift build -c release --product CorrectionLearningBenchmark
+.build/release/CorrectionLearningBenchmark PAIRS.jsonl --fold heldout --report report.json
+```
+
+`--word-list` measures the fallback without the spell checker, and `--confirmations N` another setting.
+
 ## Automatic updates and releases
 
 Sparkle 2.10.1 is pinned in `Package.swift`. The app carries the `com.apple.security.cs.disable-library-validation`
 entitlement: the self-signed identity has no Apple team ID, and the hardened runtime otherwise refuses to load the
 embedded Sparkle framework ("different Team IDs"). Sparkle's own helpers load only system libraries and need no
-exception. The build embeds its framework, XPC services and helpers, signing inside out with the existing identity
-lookup and ad hoc fallback. Run `build_application.sh` only in the logged-in desktop session: it **installs** the app,
-and SSH cannot see the signing identity that preserves Microphone and Accessibility grants. Over SSH, use `swift build`
-and `swift test`.
+exception. The build embeds its framework, XPC services and helpers, signing inside out with the same identity. Run
+`build_application.sh` only in the logged-in desktop session: it **installs** the app, and SSH cannot see the signing
+identity that preserves Microphone and Accessibility grants. Over SSH, use `swift build` and `swift test`. Do not pass
+`--ad-hoc` for a release.
 
 Scheduled checks use Sparkle's gentle reminder delegate. Near launch, Sparkle can show its standard alert in
-immediate focus. Otherwise Install update… appears at the top of the menu's second command group, above Open at login.
+immediate focus. Otherwise Install Update… appears in the menu's third group, above Settings….
 One notification is posted only with existing notification authorization; an update never prompts for that permission.
 The menu command and notification click both call `checkForUpdates` to focus the standard alert. User attention or
 session completion clears the menu item and any pending or delivered notification. The pill stays unchanged.
@@ -283,7 +323,7 @@ Before shipping, complete a real desktop update test:
 3. Serve it with `python3 -m http.server 8765 --bind 127.0.0.1 --directory release-archives`. Launch test 1.1 and confirm
    there is no permission prompt. Install through the standard alert; verify relaunch as 1.1.1/build 3, the deep code
    signature, and unchanged Microphone and Accessibility grants. Also check a scheduled update after the launch
-   focus window while Chrome is frontmost: no hidden alert, one Install update… above Open at login, and one notification
+   focus window while Chrome is frontmost: no hidden alert, one Install Update… above Settings…, and one notification
    if already authorized. With notifications denied or undecided, check that the menu reminder still appears without
    a permission prompt. Exercise both reminder entry points, verify the alert gains focus, and verify both reminders
    disappear on attention and session completion. Confirm the alert has no release-notes box even when the appcast

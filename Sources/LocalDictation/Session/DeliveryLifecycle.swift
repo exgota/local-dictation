@@ -7,12 +7,14 @@ import Foundation
         case inserted(application: String, method: InjectionMethod, profile: String)
         case parked(DictationMiss)
         case refused(String)
+        case cancelled
 
         var message: String? {
             switch self {
             case .inserted: return nil
             case .parked(let reason): return reason.completionMessage
             case .refused(let reason): return reason
+            case .cancelled: return "Dictation was cancelled."
             }
         }
 
@@ -20,7 +22,7 @@ import Foundation
             switch self {
             case .inserted(let application, let method, let profile):
                 return "inserted into \(application) by \(method.rawValue) with profile \(profile)"
-            case .parked, .refused: return "completed: \(message!)"
+            case .parked, .refused, .cancelled: return "completed: \(message!)"
             }
         }
     }

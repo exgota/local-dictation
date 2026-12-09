@@ -18,7 +18,9 @@ import DictationCore
         }
         // A paste transaction may already own the clipboard. Reading it must not turn a newer copy into our cue.
         let changeCount = pasteboard.changeCount
-        let copied = pasteboard.string(forType: .string) == text && pasteboard.changeCount == changeCount
+        // Contents from another device are never read, and they are not the transcript.
+        let copied = !pasteboard.holdsContentsFromAnotherDevice && pasteboard.string(forType: .string) == text
+            && pasteboard.changeCount == changeCount
         return Presentation(reason: !copied && reason == .unconfirmed ? .clipboardChanged : reason,
                             changeCount: copied ? changeCount : nil)
     }

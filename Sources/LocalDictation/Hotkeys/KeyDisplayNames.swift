@@ -16,6 +16,13 @@ extension KeyChord {
     var displayName: String { modifiers.symbols + KeyDisplayNames.name(of: keyCode) }
 }
 
+extension ModifierChord {
+    /// The modifier symbols in the standard order, then "fn", lowercase as on the key: "⌃ fn", "⌥⌘".
+    var displayName: String {
+        modifiers.contains(.function) ? [modifiers.symbols, "fn"].filter { !$0.isEmpty }.joined(separator: " ") : modifiers.symbols
+    }
+}
+
 enum KeyDisplayNames {
     static func name(of keyCode: UInt16) -> String {
         if let name = VirtualKey.functionKeys[keyCode] { return name }

@@ -1,0 +1,171 @@
+Local Dictation 2.0, Names on screen
+Measured 2026-12-07 on a Mac mini (Apple M4, 16 GB), macOS 27.0.1 (26A434), Swift 6.4.2, release build, offline.
+Other builds and tests ran on the machine at the same time, so the seconds per clip are an upper bound.
+Speech model: Parakeet Ultra, Core ML, FluidInference/parakeet-ultra-coreml 95eaa59a39d4394f047a4dc5cce480388a60d1b6,
+with Silero voice activity detection. Vocabulary model: FluidInference/parakeet-ctc-110m-coreml
+accdafd8cf8a2ff1cabe3c11e54416b405d409aa. FluidAudio 5be40c5efd544dfa8dcc6feea22c8068e5a10763.
+
+The benchmark runs the app's StreamingTranscription and VocabularyBooster, after the filter that drops compounds of
+ordinary words from names read off the screen (system word list, then the system spell checker). It supplies the names
+directly, so it does not exercise reading names out of window text or the older rules for single words. Audio,
+transcripts and per-clip output stay outside the repository. Everything under "Scorer output" is printed by the scorer.
+
+Conditions, one result file each:
+  raw                             no boosting
+  targets_supplied                each clip's targets, then its distractors, up to 25 names (the app's cap), filtered
+  targets_supplied_unfiltered     the same names without the filter
+  targets_withheld                distractors only, up to 25, filtered
+  targets_withheld_40             distractors only, up to 40, filtered
+  targets_withheld_40_unfiltered  distractors only, up to 40, without the filter
+Definitions are at the top of Tools/score_vocabulary_boosting.py. Replacements are counted per audio window, so one in
+the 2 s overlap of two windows can count twice.
+
+
+1. contextual-earnings22, test split
+
+772 clips of public earnings calls (CC BY-SA 4.0), 1,309 target terms. MANIFEST holds one JSON line per clip with
+"clip_id", "reference", "target_terms" and "distractor_terms". AUDIO holds <clip_id>.wav, 16 kHz mono.
+
+  swift build -c release --product VocabularyBoostingBenchmark
+  .build/release/VocabularyBoostingBenchmark MODEL_ROOT CTC_DIRECTORY MANIFEST AUDIO OUTPUT
+  python3 Tools/score_vocabulary_boosting.py MANIFEST OUTPUT/raw.jsonl OUTPUT/targets_supplied.jsonl \
+      OUTPUT/targets_supplied_unfiltered.jsonl OUTPUT/targets_withheld.jsonl OUTPUT/targets_withheld_40.jsonl \
+      OUTPUT/targets_withheld_40_unfiltered.jsonl
+
+MODEL_ROOT is the folder that holds the pinned speech model revision and silero-vad. CTC_DIRECTORY holds the
+vocabulary model.
+
+Scorer output
+
+raw (772 clips)
+  WER                  16.97% (4529/26696 words)
+  recall               51.18% (670/1309)
+  spelling             46.91% (614/1309)
+  false clips          -
+  false terms          -
+  as supplied          -
+  negation, num        0, 0
+  repeats              0 clips
+  transcripts changed  0 clips, 0 replacements
+  names supplied       0, dropped by the filter 0 (0 of them targets), in 0 clips
+  seconds per clip     median 0.138, p95 0.195
+targets_supplied (772 clips)
+  WER                  15.95% (4257/26696 words)
+  recall               68.37% (895/1309)
+  spelling             65.78% (861/1309)
+  false clips          1.89% (14/742)
+  false terms          0.26% (33/12488)
+  as supplied          2.02% (15/744)
+  negation, num        0, 0
+  repeats              2 clips
+  transcripts changed  235 clips, 320 replacements
+  names supplied       13882, dropped by the filter 931 (90 of them targets), in 438 clips
+  seconds per clip     median 0.168, p95 0.234
+targets_supplied_unfiltered (772 clips)
+  WER                  15.86% (4235/26696 words)
+  recall               69.67% (912/1309)
+  spelling             67.30% (881/1309)
+  false clips          2.16% (16/742)
+  false terms          0.28% (35/12488)
+  as supplied          2.42% (18/744)
+  negation, num        0, 0
+  repeats              2 clips
+  transcripts changed  255 clips, 348 replacements
+  names supplied       13882, dropped by the filter 0 (0 of them targets), in 0 clips
+  seconds per clip     median 0.171, p95 0.234
+targets_withheld (772 clips)
+  WER                  16.98% (4534/26696 words)
+  recall               50.88% (666/1309)
+  spelling             46.60% (610/1309)
+  false clips          4.72% (35/742)
+  false terms          0.46% (60/13019)
+  as supplied          4.84% (36/744)
+  negation, num        0, 0
+  repeats              1 clips
+  transcripts changed  45 clips, 61 replacements
+  names supplied       13105, dropped by the filter 950 (0 of them targets), in 413 clips
+  seconds per clip     median 0.163, p95 0.226
+targets_withheld_40 (772 clips)
+  WER                  17.00% (4537/26696 words)
+  recall               50.73% (664/1309)
+  spelling             46.45% (608/1309)
+  false clips          6.06% (45/742)
+  false terms          0.49% (84/17066)
+  as supplied          6.18% (46/744)
+  negation, num        0, 0
+  repeats              1 clips
+  transcripts changed  55 clips, 74 replacements
+  names supplied       17162, dropped by the filter 1553 (0 of them targets), in 472 clips
+  seconds per clip     median 0.165, p95 0.240
+targets_withheld_40_unfiltered (772 clips)
+  WER                  17.00% (4539/26696 words)
+  recall               50.73% (664/1309)
+  spelling             46.45% (608/1309)
+  false clips          6.20% (46/742)
+  false terms          0.51% (87/17066)
+  as supplied          6.45% (48/744)
+  negation, num        0, 0
+  repeats              1 clips
+  transcripts changed  58 clips, 78 replacements
+  names supplied       17162, dropped by the filter 0 (0 of them targets), in 0 clips
+  seconds per clip     median 0.169, p95 0.238
+
+What the filter costs here: with the targets supplied, recall is 68.37% with it and 69.67% without, and false-term
+clips 1.89% and 2.16%. It drops 931 of 13,882 supplied names, 90 of them targets. A target is dropped when every one of
+its words is ordinary, which includes real company and product names written as two words or in camel case.
+
+Effect of keeping the recognizer's word times: the same run with Sources/DictationEngine/VocabularyBooster.swift as of
+commit fb786c8, which spread a rescored window's words evenly across it when the word count changed, made the same
+replacements in every condition. Three of the 772 transcripts differ with the targets supplied: the earlier code
+repeated a phrase in one, split a word in two in another and lost a term's capital in the third.
+
+
+2. Identifiers written into ordinary speech
+
+96 clips from six macOS voices at two speaking rates say the words of five identifiers (DictationSettings, StatusMenu,
+HistoryPane, TextInserter, SettingsWindow) in ordinary sentences. All five are supplied for every clip. "as supplied"
+counts the clips that got an identifier written into them.
+
+  python3 Tools/generate_identifier_speech.py SPEECH
+  .build/release/VocabularyBoostingBenchmark MODEL_ROOT CTC_DIRECTORY SPEECH/manifest.jsonl SPEECH OUTPUT
+  python3 Tools/score_vocabulary_boosting.py SPEECH/manifest.jsonl OUTPUT/raw.jsonl OUTPUT/targets_withheld.jsonl \
+      OUTPUT/targets_withheld_40_unfiltered.jsonl
+
+Scorer output
+
+raw (96 clips)
+  WER                  1.49% (12/804 words)
+  recall               -
+  spelling             -
+  false clips          -
+  false terms          -
+  as supplied          -
+  negation, num        0, 0
+  repeats              0 clips
+  transcripts changed  0 clips, 0 replacements
+  names supplied       0, dropped by the filter 0 (0 of them targets), in 0 clips
+  seconds per clip     median 0.043, p95 0.047
+targets_withheld (96 clips)
+  WER                  1.49% (12/804 words)
+  recall               -
+  spelling             -
+  false clips          0.00% (0/96)
+  false terms          0.00% (0/384)
+  as supplied          0.00% (0/96)
+  negation, num        0, 0
+  repeats              0 clips
+  transcripts changed  0 clips, 0 replacements
+  names supplied       480, dropped by the filter 480 (0 of them targets), in 96 clips
+  seconds per clip     median 0.044, p95 0.049
+targets_withheld_40_unfiltered (96 clips)
+  WER                  8.21% (66/804 words)
+  recall               -
+  spelling             -
+  false clips          0.00% (0/96)
+  false terms          0.00% (0/384)
+  as supplied          34.38% (33/96)
+  negation, num        0, 0
+  repeats              0 clips
+  transcripts changed  33 clips, 33 replacements
+  names supplied       480, dropped by the filter 0 (0 of them targets), in 0 clips
+  seconds per clip     median 0.073, p95 0.083

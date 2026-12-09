@@ -1,3 +1,6 @@
+Local Dictation, Copyright (c) 2026 exgota, MIT License (LICENSE)
+  The provider marks listed below are not covered by that license.
+
 Parakeet Ultra, CC BY 4.0
   NVIDIA developed the base model, nvidia/parakeet-tdt-0.6b-v3.
     https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
@@ -5,7 +8,14 @@ Parakeet Ultra, CC BY 4.0
     https://huggingface.co/moondream/parakeet-ultra
   FluidInference converted the model to Core ML and quantized the encoder to int8.
     https://huggingface.co/FluidInference/parakeet-ultra-coreml
-  License: https://creativecommons.org/licenses/by/4.0/
+  License: https://creativecommons.org/licenses/by/4.0/ (full text in CC-BY-4.0-LICENSE)
+
+Parakeet TDT-CTC 110M (optional vocabulary model)
+  NVIDIA developed nvidia/parakeet-tdt_ctc-110m, CC BY 4.0.
+    https://huggingface.co/nvidia/parakeet-tdt_ctc-110m
+    https://creativecommons.org/licenses/by/4.0/
+  FluidInference converted the model to Core ML. Local Dictation uses the published model files without modification.
+    https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml/tree/accdafd8cf8a2ff1cabe3c11e54416b405d409aa
 
 Silero VAD, Copyright (c) 2020-present Silero Team, MIT License
   https://github.com/snakers4/silero-vad
@@ -21,6 +31,14 @@ NASA CGI Moon Kit, public domain
 The setup moon packs the 1024 by 512 albedo luminance in red and elevation in green.
 Rows are reversed for texture coordinates. Albedo luminance is rounded from
 0.2126 red + 0.7152 green + 0.0722 blue. The bundled mip levels preserve that packing.
+
+Provider marks in Settings → AI
+  The Anthropic, OpenAI and OpenRouter names and marks are trademarks of their owners. They identify each provider
+  beside its API key and imply no endorsement. They are excluded from this project's MIT License. The vector paths
+  are copied without modification from:
+    Anthropic symbol: https://www.anthropic.com (site header, December 2026)
+    OpenAI Blossom: https://cdn.openai.com/brand/openai-logos.zip, OAI_OpenAI-Blossom_Black.svg
+    OpenRouter symbol: https://openrouter.ai (site header, December 2026)
 
 Sparkle 2.10.1, MIT License
   https://github.com/sparkle-project/Sparkle

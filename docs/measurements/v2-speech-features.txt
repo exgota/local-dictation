@@ -1,0 +1,49 @@
+MacBook Neo, macOS 27.2 (26B5101f), 2026-12-06
+Diagnostic bundle com.exgota.LocalDictation.V2Test
+Generated 16 kHz mono WAV files, Samantha voice. No microphone capture.
+
+To repeat the model checks, build LocalDictation with -Xswiftc -DMOON_DIAGNOSTICS.
+Run python3 Tests/EndToEnd/run_speech_features.py EXECUTABLE SPEECH_MODEL_ROOT CTC_DIRECTORY.
+The speech model root contains the pinned Ultra and Silero installations. The separate CTC
+directory contains the two compiled models and tokenizer. All 12 CTC manifest hashes matched.
+
+Production streaming recognizer and transcript pipeline
+  Snippet WAV                 Meeting address
+  Expanded text               Room 307
+  Instruction WAV             Change Monday to Friday.
+  Selected fixture text       The meeting is on Monday.
+  Validated local model edit  The meeting is on Friday.
+
+Acoustic rescoring, with Kustomer supplied as a vocabulary term
+  Original build, same WAV    Call the customer team today. -> Call the Kustomer today.
+  With the span guard         Call the customer team today.
+  One-word WAV, no boost      Customer
+  Same WAV, CTC enabled       Kustomer
+  Injected reversal           Kustomer -> Customer
+  Persisted blocked pair      Customer -> Kustomer
+  Next recognition            Customer, zero applied replacements
+
+The speech runner passed all seven checks. It supplies the term, selection and reversal
+directly to the production components. Cross-application harvesting, selection capture,
+paste and correction observation require separate live checks.
+
+Submission listener in the shared scratch page
+  Chrome, isolated headless profile   4/4 fields
+  Electron 45.6.1, scratch app        4/4 fields
+  Each engine received page-local Command-Return events in the textarea, contenteditable,
+  plain composer and rich composer. The handler captured every character, including two
+  consecutive spaces. System hotkey interception, paste timing and replay were untested.
+  The stock Electron bundle ID com.github.Electron is outside the window-text allowlist.
+
+Documentation screenshots
+  settings-dark.png and settings-text-dark.png, both 1040 x 1094, rendered on the Neo.
+  Both panes showed their last row in full. The Text pane showed Learn from corrections,
+  Vocabulary booster with Download (103 MB), and Voice snippets.
+
+Final checks
+  swift test: 677 tests, zero failures or compiler warnings.
+  swift build -c release --product LocalDictation: succeeded without warnings.
+  The speech verification switch was present only in the diagnostic binary.
+  Scratch bundle, staged model, fixture apps, browser profiles and WAVs removed.
+  Finder was frontmost and the clipboard change count was 214 before and after.
+  The installed app executable's SHA-256 matched its pre-run value.

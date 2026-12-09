@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import DictationCore
 import SwiftUI
 
@@ -32,7 +33,6 @@ struct SettingsAddRemoveControl: NSViewRepresentable {
 /// The same native bezel as the pop-up menus, so the shortcut fields share their fill and corners.
 struct SettingsShortcutBezel: NSViewRepresentable {
     let title: String
-    let dimmed: Bool
     let recording: Bool
     let action: () -> Void
 
@@ -46,7 +46,7 @@ struct SettingsShortcutBezel: NSViewRepresentable {
         context.coordinator.parent = self
         button.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
-            .foregroundColor: recording ? NSColor.white : (dimmed ? NSColor.secondaryLabelColor : NSColor.labelColor),
+            .foregroundColor: recording ? NSColor.white : NSColor.labelColor,
         ])
         button.bezelColor = recording ? .controlAccentColor : nil
     }
@@ -106,36 +106,105 @@ struct HistorySelectableText: NSViewRepresentable {
 }
 
 
+enum RecordedShortcut {
+    case key(KeyChord)
+    case modifiers(ModifierChord)
+
+    var displayName: String {
+        switch self {
+        case .key(let chord): chord.displayName
+        case .modifiers(let chord): chord.displayName
+        }
+    }
+}
+
 struct SettingsShortcutField: View {
-    @Binding var chord: KeyChord?
-    var suspendShortcuts: (Bool) -> Void
+    @Binding private var shortcut: RecordedShortcut?
+    private let allowsModifierOnly: Bool
+    private let suspendShortcuts: (Bool) -> Void
+    /// A chord another shortcut already uses is refused with a beep, and recording continues.
+    private let isAssignedElsewhere: (KeyChord) -> Bool
     @State private var recording = false
     @State private var monitor: Any?
+    @State private var recordedModifiers: ModifierSet = []
+    @State private var ignoresModifierRelease = false
+
+    init(chord: Binding<KeyChord?>, suspendShortcuts: @escaping (Bool) -> Void,
+         isAssignedElsewhere: @escaping (KeyChord) -> Bool) {
+        self.init(shortcut: Binding(get: { chord.wrappedValue.map(RecordedShortcut.key) }, set: { value in
+            if case .key(let recorded) = value { chord.wrappedValue = recorded }
+            else { chord.wrappedValue = nil }
+        }), allowsModifierOnly: false, suspendShortcuts: suspendShortcuts, isAssignedElsewhere: isAssignedElsewhere)
+    }
+
+    init(shortcut: Binding<RecordedShortcut?>, allowsModifierOnly: Bool, suspendShortcuts: @escaping (Bool) -> Void,
+         isAssignedElsewhere: @escaping (KeyChord) -> Bool) {
+        self._shortcut = shortcut
+        self.allowsModifierOnly = allowsModifierOnly
+        self.suspendShortcuts = suspendShortcuts
+        self.isAssignedElsewhere = isAssignedElsewhere
+    }
 
     var body: some View {
-        SettingsShortcutBezel(title: recording ? "Type shortcut" : (chord?.displayName ?? "Record shortcut"),
-                              dimmed: recording || chord == nil, recording: recording) { recording ? stop() : start() }
+        SettingsShortcutBezel(title: Self.title(shortcut, recording: recording), recording: recording) { recording ? stop() : start() }
         .overlay(alignment: .trailing) {
-            if chord != nil && !recording {
-                Button { chord = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+            if shortcut != nil && !recording {
+                Button { shortcut = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
                     .buttonStyle(.plain).accessibilityLabel("Clear Shortcut").padding(.trailing, 7)
             }
         }
         .onDisappear { stop() }
     }
 
+    /// The field's title: the shortcut, a prompt while recording, or an invitation to click when there is none.
+    static func title(_ shortcut: RecordedShortcut?, recording: Bool) -> String {
+        recording ? "Type Shortcut" : (shortcut?.displayName ?? "Click to Record")
+    }
+
     private func start() {
         recording = true
+        recordedModifiers = []
+        ignoresModifierRelease = false
         suspendShortcuts(true)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { event in
+        let events: NSEvent.EventTypeMask = allowsModifierOnly ? [.keyDown, .flagsChanged, .leftMouseDown] : [.keyDown, .leftMouseDown]
+        monitor = NSEvent.addLocalMonitorForEvents(matching: events) { event in
             if event.type == .leftMouseDown { stop(); return event }
-            let modifiers = ModifierSet(eventFlags: UInt64(event.modifierFlags.rawValue))
+            let flags = UInt64(event.modifierFlags.rawValue)
+            if event.type == .flagsChanged {
+                recordModifiers(event, flags: flags)
+                return event
+            }
+            let modifiers = ModifierSet(eventFlags: flags)
+            recordedModifiers = []
+            ignoresModifierRelease = !modifiers.isEmpty || flags & EventFlagBits.secondaryFunction != 0
+            guard !event.isARepeat else { return nil }
             if event.keyCode == VirtualKey.escape { stop(); return nil }
-            if event.keyCode == 51 && modifiers.isEmpty { chord = nil; stop(); return nil }
+            if modifiers.isEmpty && (event.keyCode == kVK_Delete || event.keyCode == kVK_ForwardDelete) {
+                shortcut = nil
+                stop()
+                return nil
+            }
             guard !modifiers.intersection([.control, .option, .command]).isEmpty else { NSSound.beep(); return nil }
-            chord = KeyChord(keyCode: event.keyCode, modifiers: modifiers)
+            let recorded = KeyChord(keyCode: event.keyCode, modifiers: modifiers)
+            guard !isAssignedElsewhere(recorded) else { NSSound.beep(); return nil }
+            shortcut = .key(recorded)
             stop()
             return nil
+        }
+    }
+
+    private func recordModifiers(_ event: NSEvent, flags: UInt64) {
+        guard let isDown = EventFlagBits.isModifierDown(keyCode: event.keyCode, flags: flags) else { return }
+        let held = ModifierChord.modifiers(flagsChanged: flags)
+        if ignoresModifierRelease {
+            if held.isEmpty { ignoresModifierRelease = false }
+        } else if isDown {
+            recordedModifiers = held
+        } else if held.isEmpty && !recordedModifiers.isEmpty {
+            defer { recordedModifiers = [] }
+            guard let recorded = ModifierChord(recordedModifiers) else { NSSound.beep(); return }
+            shortcut = .modifiers(recorded)
+            stop()
         }
     }
 
@@ -150,6 +219,8 @@ struct SettingsShortcutField: View {
 
 struct DictationKeyCaptureSheet: View {
     var suspendShortcuts: (Bool) -> Void
+    /// A chord another shortcut already uses is refused with a beep, and the sheet keeps waiting.
+    var isAssignedElsewhere: (KeyChord) -> Bool = { _ in false }
     let finish: (TriggerKey?) -> Void
     @State private var monitor: Any?
 
@@ -174,8 +245,11 @@ struct DictationKeyCaptureSheet: View {
                 }
                 if event.keyCode == VirtualKey.escape { finish(nil); return nil }
                 let modifiers = ModifierSet(eventFlags: UInt64(event.modifierFlags.rawValue))
-                guard VirtualKey.functionKeys[event.keyCode] != nil || !modifiers.isEmpty else { NSSound.beep(); return nil }
-                finish(.key(KeyChord(keyCode: event.keyCode, modifiers: modifiers)))
+                let chord = KeyChord(keyCode: event.keyCode, modifiers: modifiers)
+                guard VirtualKey.functionKeys[event.keyCode] != nil || !modifiers.isEmpty, !isAssignedElsewhere(chord) else {
+                    NSSound.beep(); return nil
+                }
+                finish(.key(chord))
                 return nil
             }
         }

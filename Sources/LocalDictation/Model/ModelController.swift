@@ -1,3 +1,4 @@
+import DictationCore
 import DictationEngine
 import Foundation
 
@@ -10,19 +11,30 @@ import Foundation
         case installing(InstallationProgress.Phase, fraction: Double)
         case loading
         case ready
-        case failed(String)
+        case failed(FailureStage, message: String)
+    }
+
+    /// Whether the download or the loading of a downloaded model failed.
+    enum FailureStage: Equatable {
+        case download, load
     }
 
     @Published private(set) var state: State = .notInstalled
-    let store = ModelStore(rootDirectory: ModelStore.defaultRootDirectory)
+    @Published private(set) var vocabularyModelState: State = .notInstalled
+    let store: ModelStore
     private var transcriber: SpeechTranscriber?
     private var voiceActivity: VoiceActivityDetector?
+    /// Available after the verified optional model loads. Speech readiness is independent.
+    private(set) var vocabularyBooster: VocabularyBooster?
+    private var vocabularyInstallation: Task<Void, Never>?
     private var installation: Task<Void, Never>?
     private var computeTarget: EncoderComputeTarget
 
-    init(computeTarget: EncoderComputeTarget) {
+    init(computeTarget: EncoderComputeTarget, store: ModelStore = ModelStore(rootDirectory: ModelStore.defaultRootDirectory)) {
+        self.store = store
         self.computeTarget = computeTarget
         if store.isInstalled { load() }
+        loadVocabularyBoosterIfInstalled()
     }
 
     var isReady: Bool { state == .ready }
@@ -33,7 +45,7 @@ import Foundation
         case .installing(let phase, let fraction): return "Installing (\(phase), \(Int(fraction * 100)) %)"
         case .loading: return "Loading"
         case .ready: return "Ready"
-        case .failed(let message): return "Failed: \(message)"
+        case .failed(let stage, let message): return stage == .download ? "Download failed: \(message)" : "Load failed: \(message)"
         }
     }
 
@@ -54,7 +66,7 @@ import Foundation
                 load()
             } catch {
                 installation = nil
-                state = .failed(error.localizedDescription)
+                state = .failed(.download, message: error.localizedDescription)
             }
         }
     }
@@ -97,15 +109,63 @@ import Foundation
                 }
             } catch {
                 guard self.transcriber === transcriber else { return }
-                state = .failed(error.localizedDescription)
+                state = .failed(.load, message: error.localizedDescription)
             }
         }
     }
 
-    /// A transcription that runs while recording. Nil until the model is ready.
-    func makeStreamingTranscription(onActivity: @escaping @Sendable (StreamingTranscription.Activity) -> Void) -> StreamingTranscription? {
+    func installVocabularyModel() {
+        guard vocabularyInstallation == nil, vocabularyBooster == nil, vocabularyModelState != .loading else { return }
+        vocabularyModelState = .installing(.downloading, fraction: 0)
+        vocabularyInstallation = Task {
+            defer { vocabularyInstallation = nil }
+            do {
+                try await store.installVocabularyModel { progress in
+                    Task { @MainActor in
+                        if case .installing = self.vocabularyModelState {
+                            self.vocabularyModelState = .installing(progress.phase, fraction: progress.fraction)
+                        }
+                    }
+                }
+                loadVocabularyBoosterIfInstalled()
+            } catch {
+                vocabularyModelState = Task.isCancelled ? .notInstalled : .failed(.download, message: error.localizedDescription)
+            }
+        }
+    }
+
+    func cancelVocabularyInstallation() {
+        vocabularyInstallation?.cancel()
+    }
+
+    private func loadVocabularyBoosterIfInstalled() {
+        guard let directory = VocabularyBooster.installedModelDirectory(modelRoot: store.rootDirectory) else {
+            vocabularyModelState = .notInstalled
+            return
+        }
+        vocabularyModelState = .loading
+        Task {
+            do {
+                try await store.verifyVocabularyModel()
+                vocabularyBooster = try await VocabularyBooster.loadLocal(from: directory)
+                vocabularyModelState = .ready
+            } catch {
+                vocabularyModelState = .failed(.load, message: error.localizedDescription)
+            }
+        }
+    }
+
+    /// A transcription that runs while recording. Nil until the model is ready. The vocabulary provider and block list
+    /// are used only when the booster is loaded; the provider is not even started otherwise.
+    func makeStreamingTranscription(
+        vocabularyTermProvider: (@Sendable () async -> [String])? = nil, vocabularyBlockList: VocabularyBoostBlockList = .init(),
+        onActivity: @escaping @Sendable (StreamingTranscription.Activity) -> Void
+    ) -> StreamingTranscription? {
         guard state == .ready, let transcriber, let voiceActivity else { return nil }
-        return StreamingTranscription(transcriber: transcriber, voiceActivity: voiceActivity, onActivity: onActivity)
+        return StreamingTranscription(
+            transcriber: transcriber, voiceActivity: voiceActivity, vocabularyBooster: vocabularyTermProvider == nil ? nil : vocabularyBooster,
+            vocabularyTermProvider: vocabularyBooster == nil ? nil : vocabularyTermProvider,
+            vocabularyBlockList: vocabularyBlockList, onActivity: onActivity)
     }
 }
 
