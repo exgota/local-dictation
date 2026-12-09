@@ -25,9 +25,6 @@ float smoothing(float lower, float upper, float value) {
 #define uLevel values[3]
 #define uShake values[4]
 #define uWarn values[5]
-#define uPark values[18]
-#define uParkSource (values[19] > .5)
-#define uParkSourceWeight values[20]
 #define uForm values[6]
 #define uMix values[7]
 #define uRate values[8]
@@ -43,7 +40,6 @@ struct MoonShader {
 constant float *values;
 texture2d<float> legend;
 texture2d<float> moon;
-texture2d<float> parkedSource;
 // Full-precision interpolation keeps the legend and lunar relief independent of hardware sampler precision.
 float4 sampleLevel(texture2d<float> texture, float2 coordinates, uint mip, bool clampsVertical) {
     int2 extent = int2(texture.get_width(mip), texture.get_height(mip));
@@ -170,43 +166,6 @@ float microphoneMark(float2 p){p/=1.18;
   float stem=seg(p,float2(0,-.13),float2(0,-.27))-.044;
   float base=seg(p,float2(-.12,-.285),float2(.12,-.285))-.044;
   return min(min(head,cradle),min(stem,base))*1.18;}
-// Original 56-unit document geometry, centered and scaled as in the pitch.
-// Park folds in parts: `back` slides the back page out from behind the front one, `lines` draws the grooves.
-float copyMark(float2 p,float back,float lines){
-  // Fit the 1.3-scaled canvas to the microphone mark's approximately .82-unit height.
-  const float scale=1.3/44.;
-  float2 q=float2(p.x,-p.y)/scale+float2(28.5,27.5);
-  float front=box(q-float2(30.75,30.75),float2(8.25,10.25),4.);
-  float2 backCenter=mix(float2(30.75,30.75),float2(25.5,24.25),back);
-  float outline=back<.02?1e3:abs(box(q-backCenter,float2(8.,9.75),4.))-1.2*min(1.,back*1.6);
-  // Clear the back outline around the front page, like the struck microphone's slash.
-  outline=max(outline,1.1-front);
-  float grooves=min(seg(q,float2(26.5,26.5),float2(35.,26.5)),
-                    min(seg(q,float2(26.5,30.5),float2(35.,30.5)),
-                        seg(q,float2(26.5,34.5),float2(32.,34.5))))-.85*lines;
-  float page=lines<.02?front:max(front,-grooves);
-  return min(outline,page)*scale;
-}
-// The fold's three stages, from Park's linear entry progress: the moon settles into the front page,
-// the back page slides out, then the grooves draw in. Each stage is a simple shape, so no frame is a blob.
-float3 foldStages(float progress){
-  return float3(smoothing(0.,.55,progress),smoothing(.32,.86,progress),smoothing(.62,1.,progress));
-}
-float2 parkedSample(float2 p){
-  float2 at=(p*float2(.5,-.5)+.5)*uRes-.5;
-  int2 first=int2(floor(at)),limit=int2(uRes)-1;float2 weight=fract(at);
-  float lower=mix(parkedSource.read(uint2(clamp(first,int2(0),limit))).r,
-                  parkedSource.read(uint2(clamp(first+int2(1,0),int2(0),limit))).r,weight.x);
-  float upper=mix(parkedSource.read(uint2(clamp(first+int2(0,1),int2(0),limit))).r,
-                  parkedSource.read(uint2(clamp(first+int2(1,1),int2(0),limit))).r,weight.x);
-  float tone=parkedSource.read(uint2(clamp(int2(floor(at+.5)),int2(0),limit))).g;
-  return float2(mix(lower,upper,weight.y),tone);
-}
-float copied(float2 p,float3 fold,float R){
-  float distance=mix(length(p)-R,copyMark(p,fold.y,fold.z),fold.x);
-  if(uParkSource&&!uReduceMotion)distance+=uParkSourceWeight*(parkedSample(p).x-(length(p)-R));
-  return distance;
-}
 float muted(float2 p,float w,float R){return mix(length(p)-R,microphoneMark(p),w);}
 float loadingTone(float2 p,float R){
   float r=length(p),e=r/R,t=uTime;
@@ -226,26 +185,6 @@ float orbTone(float2 c){
   float a=atan2(p.y,p.x),r=length(p),w=smoothing(0.,1.,uWarn),lv=uLevel;
   float ripple=uRate<0.?0.:1.;
   float R=uRate<0.?.7:((.42+.2*pow(lv,.7)+ripple*lv*(.02*referenceSine(a*5.+uTime*8.)+.015*referenceSine(a*3.-uTime*6.))));
-  float park=clamp(uPark,0.,1.);
-  if(park>.001||(uParkSource&&uParkSourceWeight>.001)){
-    float3 fold=uReduceMotion?float3(1.):foldStages(park);
-    float shapeWeight=fold.x;
-    float e=1./uRes.y,d=copied(p,fold,R),mark=0.;
-    if(d<=0.){
-      float2 g=float2(copied(p+float2(e,0),fold,R)-copied(p-float2(e,0),fold,R),
-                      copied(p+float2(0,e),fold,R)-copied(p-float2(0,e),fold,R))/(2.*e);
-      float3 nb=normalize(float3(g*(1.-clamp(-d/.07,0.,1.))*1.8,1.));
-      float2 q=p/R;float3 ns=float3(q,sqrt(max(1.-dot(q,q),0.)));
-      float original=moonTone(ns,r/R);
-      if(uParkSource)original=mix(original,parkedSample(p).y,clamp(uParkSourceWeight/max(1.-park,.000001),0.,1.));
-      mark=mix(original,.62+.36*clamp(.2+.8*max(dot(nb,SUN),0.),0.,1.),shapeWeight);
-    }
-    if(!uReduceMotion)return mark;
-    float2 q=p/R;
-    float original=r<R?moonTone(float3(q,sqrt(max(1.-dot(q,q),0.))),r/R):0.;
-    if(uParkSource)original=mix(original,parkedSample(p).y,clamp(uParkSourceWeight/max(1.-park,.000001),0.,1.));
-    return mix(original,mark,park);
-  }
   if(w>.001){
     if(w>.78){float2 sa=float2(-.34,.38),sb=mix(sa,float2(.34,-.38),smoothing(.78,1.,w));float sl=seg(p,sa,sb);
       if(sl<.028)return .96;if(sl<.066)return 0.;}
@@ -287,9 +226,8 @@ vertex float4 moonVertex(uint identifier [[vertex_id]]) {
     return float4(positions[identifier],0,1);
 }
 fragment float4 moonFragment(float4 position [[position]], constant float *values [[buffer(0)]],
-                             texture2d<float> legend [[texture(0)]], texture2d<float> moon [[texture(1)]],
-                             texture2d<float> parkedSource [[texture(2)]]) {
-    MoonShader shader{values,legend,moon,parkedSource};
+                             texture2d<float> legend [[texture(0)]], texture2d<float> moon [[texture(1)]]) {
+    MoonShader shader{values,legend,moon};
     return shader.shade(position);
 }
 
@@ -298,19 +236,4 @@ fragment float4 moonBitmapFragment(float4 position [[position]], texture2d<float
                                    constant float2 &destinationSize [[buffer(0)]]) {
     float2 scale = float2(bitmap.get_width(), bitmap.get_height()) / destinationSize;
     return bitmap.read(uint2(position.xy * scale));
-}
-
-struct SmokePoint {
-    float4 position [[position]];
-    float size [[point_size]];
-};
-
-vertex SmokePoint moonSmokeVertex(uint index [[vertex_id]], device const ushort2 *pixels [[buffer(0)]],
-                                  constant float &width [[buffer(1)]]) {
-    float2 center = (float2(pixels[index]) + 0.5) / width;
-    return {float4(center.x * 2.0 - 1.0, 1.0 - center.y * 2.0, 0.0, 1.0), 1.0};
-}
-
-fragment float4 moonSmokeFragment() {
-    return float4(245.0, 245.0, 242.0, 255.0) / 255.0;
 }

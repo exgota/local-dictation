@@ -286,16 +286,23 @@ if ["--render-menu", "--render-move-alert", "--render-download", "--render-setup
     }
     exit(0)
 }
-if ["--render-setup-shadow", "--render-pill-entrance", "--render-park-release", "--render-park-miss", "--render-park-warning"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
+if ["--render-setup-shadow", "--render-indicator"].contains(commandLineArguments.first ?? ""), commandLineArguments.count == 2 {
     MainActor.assumeIsolated {
         do {
             let directory = URL(fileURLWithPath: commandLineArguments[1])
             if commandLineArguments[0] == "--render-setup-shadow" { try MotionDiagnostics.renderShadow(directory: directory) }
-            else if commandLineArguments[0] == "--render-park-miss" { try MotionDiagnostics.renderParkMiss(directory: directory) }
-            else if commandLineArguments[0] == "--render-park-warning" { try MotionDiagnostics.renderParkWarning(directory: directory) }
-            else if commandLineArguments[0] == "--render-park-release" { try MotionDiagnostics.renderParkRelease(directory: directory) }
-            else { try MotionDiagnostics.renderEntrance(directory: directory) }
+            else { try MotionDiagnostics.renderIndicator(directory: directory) }
         } catch { print("Motion render failed: \(error)"); exit(1) }
+    }
+    exit(0)
+}
+if commandLineArguments.first == "--demonstrate-indicator", (2...4).contains(commandLineArguments.count) {
+    MainActor.assumeIsolated {
+        do {
+            let options = commandLineArguments.dropFirst(2)
+            try MotionDiagnostics.demonstrateIndicator(sequence: commandLineArguments[1],
+                scale: options.contains("--scale-1") ? 1 : nil, reduceMotion: options.contains("--reduce-motion"))
+        } catch { print("Indicator demonstration failed: \(error)"); exit(1) }
     }
     exit(0)
 }
@@ -310,28 +317,6 @@ if commandLineArguments == ["--measure-moon-startup"] {
     MainActor.assumeIsolated {
         do { try MoonDiagnostics.measureStartup() }
         catch { print("Moon startup measurement failed: \(error)"); exit(1) }
-    }
-    exit(0)
-}
-if commandLineArguments.first == "--render-park-parity", commandLineArguments.count == 3 {
-    MainActor.assumeIsolated {
-        do {
-            try MoonDiagnostics.renderPark(states: URL(fileURLWithPath: commandLineArguments[1]), directory: URL(fileURLWithPath: commandLineArguments[2]))
-        }
-        catch { print("Park render failed: \(error)"); exit(1) }
-    }
-    exit(0)
-}
-if commandLineArguments.first == "--render-park-sequence", commandLineArguments.count == 3 {
-    MainActor.assumeIsolated {
-        do {
-            _ = NSApplication.shared
-            NSApp.setActivationPolicy(.prohibited)
-            NSApp.appearance = NSAppearance(named: .darkAqua)
-            let display = HeadsUpDisplayController()
-            try MoonDiagnostics.renderPark(states: URL(fileURLWithPath: commandLineArguments[1]),
-                directory: URL(fileURLWithPath: commandLineArguments[2]), composite: display.captureCoin)
-        } catch { print("Park sequence render failed: \(error)"); exit(1) }
     }
     exit(0)
 }

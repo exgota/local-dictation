@@ -49,11 +49,11 @@ Silero is the VAD model and Parakeet Ultra is the speech model.
 
 | Module | Role | Main files |
 |---|---|---|
-| `DictationCore` | Pure logic with no AppKit dependency, unit tested | `HotkeyStateMachine.swift`, `EventTapSharedState.swift`, `TextInjection.swift`, `ClipboardPasteTransaction.swift`, `MicrophoneSilenceMonitor.swift`, `SpeechWindowBuffer.swift`, `TranscriptOverlapMerger.swift` |
+| `DictationCore` | Pure logic with no AppKit dependency, unit tested | `HotkeyStateMachine.swift`, `EventTapSharedState.swift`, `TextInjection.swift`, `ClipboardPasteTransaction.swift`, `MicrophoneSilenceMonitor.swift`, `SpeechWindowBuffer.swift`, `TranscriptOverlapMerger.swift`, `RecordingIndicatorModel.swift` |
 | `DictationEngine` | Model download, validation, local loading, transcription, VAD, streaming | `ModelManifest.swift`, `ModelStore.swift`, `SpeechTranscriber.swift`, `StreamingTranscription.swift` |
 | `TextProcessing` | Deterministic text cleanup and per-app profiles | `TranscriptProcessor.swift`, `VocabularyCorrections.swift`, `TranscriptProfile.swift`, `CorrectionObservation.swift`, `CorrectionExtractor.swift`, `LearnedCorrections.swift`, `WordLexicon.swift` |
 | `TranscriptHistory` | SQLite history | `TranscriptHistoryStore.swift` |
-| `MoonRendering` | Shared Metal drawing, surface maps, native canvas and deterministic offscreen captures | `MoonRenderer.swift`, `MoonCanvasView.swift`, `Moon.metal` |
+| `MoonRendering` | Shared Metal drawing, surface maps, native canvas, the indicator's icons and deterministic offscreen captures | `MoonRenderer.swift`, `MoonCanvasView.swift`, `Moon.metal`, `IndicatorIconRenderer.swift`, `IndicatorIcons.metal` |
 | `LocalDictation` | The app: controller, event tap, audio capture, text insertion, interface | `Session/DictationController.swift`, `Hotkeys/HotkeyEventTap.swift`, `Recording/AudioRecorder.swift`, `Insertion/TextInserter.swift`, `Learning/CorrectionObserver.swift`, `Settings/SettingsWindow.swift`, `Display/HeadsUpDisplay.swift` |
 
 ### Threads
@@ -90,7 +90,7 @@ Silero is the VAD model and Parakeet Ultra is the speech model.
 6. `TranscriptPipeline` applies the target app’s profile and runs any eligible text repair (see Text processing). `TextInserter` then checks that the
    same element still has focus and inserts the text.
 7. The app writes the text to the history and to `~/Desktop/Transcripts/<date>/<time> <first words>.md`, each only when
-   turned on. It writes after insertion, or after the parked moon appears. A password-field refusal, a cancellation,
+   turned on. It writes after insertion, or after a miss appears. A password-field refusal, a cancellation,
    the Suppressed profile and a recording cut short by a capture failure write nothing.
 8. When Learn from my fixes is on, a confirmed insertion starts a `CorrectionObserver` on that field (see Learning
    from corrections). A parked or refused dictation starts none.
@@ -103,7 +103,7 @@ Recording does not wait for an installed model to finish loading. Buffered audio
 with a sample-count cap as well as the recorder's duration timer. At 16 kHz Float32, the maximum 60-minute setting
 holds at most 230,400,000 sample bytes per recording, excluding container overhead. Audio never reaches disk.
 When the model becomes ready before stop, transcription catches up while capture continues. When stop comes first,
-the completed recording waits, with the transcribing moon visible, and then uses the same focused-field validation,
+the completed recording waits, with the indicator waiting for the model, and then uses the same focused-field validation,
 text processing, insertion and Park paths as any other dictation.
 
 A model load failure or 120-second wait from recording start ends the active wait and plays the existing failure
@@ -219,8 +219,8 @@ and downloaded with it.
 `TextInserter` probes the focused AX element, and `InjectionPlanner` chooses the insertion methods from the result:
 
 - Password fields (`AXSecureTextField`) are refused, and so is any element of an app that holds Secure Event Input. The
-  moon fades out in place. The app does not copy or keep the text.
-- No editable element: Park shows the copy mark if text was copied. The text is placed on the clipboard only if it
+  indicator shows the padlock. The app does not copy or keep the text.
+- No editable element: Park shows the clipboard and ⌘V key if text was copied. The text is placed on the clipboard only if it
   has not changed since recording stopped.
 - `AXSelectedText` settable and the value readable: insert through Accessibility first, then paste.
 - Otherwise: paste.
@@ -231,7 +231,7 @@ Each method returns one of three results:
 - Not delivered: the text demonstrably did not arrive, because the field reads back unchanged.
 - Uncertain: something was sent that may still arrive.
 
-The chain moves to the next method only after "not delivered". After "uncertain" it stops and shows the parked moon,
+The chain moves to the next method only after "not delivered". After "uncertain" it stops and shows Park,
 so the text is never inserted twice.
 
 Accessibility insertion sets `AXSelectedText` and reads the field back for up to 0.5 s. Chromium-based browsers and
@@ -270,7 +270,7 @@ the first read and serves later reads from its own copy, so a clipboard manager 
 read. The app therefore restores the user's previous clipboard once the field shows the text, or 1 s after the first
 read where the field cannot be read, unless another process wrote to the clipboard in the meantime. If no process reads the data within 1.5 s, the Cmd-V may still be
 handled late. The transcript then stays on the clipboard, never the previous contents, which a late paste would insert,
-and Park shows the copy mark. The chain has no typing step, because after an unread paste, typing could insert the
+and Park shows the clipboard and ⌘V key. The chain has no typing step, because after an unread paste, typing could insert the
 text twice.
 
 Before each method the app resolves the currently focused element against the recording-time target. The same
@@ -283,7 +283,7 @@ unique matching child (up to 256 children). A changed reference without evidence
 Snapshots exclude text and selection. The current matched object is used for insertion and read-back, and secure or
 noneditable replacements are refused before each attempt. Parent recreation, layout changes and unnamed fields can
 still cause conservative fallback. Replacement during an unconfirmed Accessibility attempt cannot prove non-delivery
-from the stale object's unchanged value, so it stops as uncertain without a paste retry. The parked moon offers recovery without displaying transcript text.
+from the stale object's unchanged value, so it stops as uncertain without a paste retry. Park offers recovery without displaying transcript text.
 
 Before inserting, `TextInserter` reads up to two characters on each side of the selection (`AXStringForRange`, 50 ms
 timeout) and `CursorInsertionFormatter` fits the text to them: a space after a word, closing punctuation, an
@@ -576,8 +576,8 @@ item has become inaccessible, saving a replacement key can use the same device-l
 readability before showing the storage location. An inaccessible old credential may require entering the key again.
 
 After recognition, long transcripts can send two finalized sentence groups at a time. The shared cloud deadline
-is 3.5 seconds. A failed or slow request can use up to 1.5 seconds of local repair. The moon stays visible during
-longer repairs and VoiceOver announces “Polishing…”. Insertions retain their recording order. Word-level validation
+is 3.5 seconds. A failed or slow request can use up to 1.5 seconds of local repair. The indicator ripples during
+repairs and VoiceOver announces “Polishing the text”. Insertions retain their recording order. Word-level validation
 checks negations, numbers, alignment and the phonetic or correction evidence for each edit. Unjustified changes,
 refusals and wrapped output leave the prepared text intact.
 
@@ -706,40 +706,84 @@ Settings images show native windows populated with sample preferences. Correctio
 
 ### Recording indicator
 
-The HUD is a 56 × 56 pt circular coin in a non-activating, mouse-transparent panel. It sits 32 pt above the bottom
-of the visible screen containing the pointer, appears on every Space and over full-screen applications, and never
-becomes key. Its surface is `rgba(20,20,20,0.94)`, with a 1 pt white edge at 8% opacity and a soft shadow. It fades in
-for 150 ms along the cubic curve `(0.16,1,0.3,1)`, without scaling, timed from its first frame on screen. Formation rises from 0.72 to 1 over
-the same 150 ms. Scattered, slightly enlarged dots pull inward without rotation during formation. The fully formed
-listening moon retains its existing voice-level ripples.
+The indicator is a grey capsule 50 pt high in a non-activating, mouse-transparent panel. Its bottom edge sits 32 pt
+above the bottom of the visible screen containing the pointer. It appears on every Space and over full-screen
+applications, and never becomes key. The capsule is `#1E1E1E` at 94% opacity with an inner line of one device pixel of
+white at 8% and a shadow of black at 30%, 3 pt down. Ink for the bars, words and icons is `#F2F0EA`. The approved build
+specification is `proposals/recording_indicator_build_specification.md` at commit `11230fc`; its Appendix B is ported to
+`RecordingIndicatorModel` in DictationCore and its Appendix A to `IndicatorIcons.metal`.
 
-The moon uses binary 4 × 4 Bayer ordered dithering. At 2× backing scale, one dot is one device pixel, or half a point.
-Lit dots are RGB `(0.96,0.96,0.95)`. The normalized radius starts at 0.42 and grows by `0.2 × level^0.7`, with the
-approved angular ripples. The microphone's -50 to -20 dBFS range maps to levels 0 to 1, measured after a second-order
-200 Hz high-pass so that mains hum does not move the moon. Only the meter is filtered: transcription and the
-dead-microphone check below use the audio as captured. Rise and fall time constants are 25 and 40 ms. The drawing has no
-text.
+The capsule takes three shapes. Bars fill a 124 pt pill while the voice is heard or worked on (150 pt with the sparkle
+for an edit instruction). An icon sits alone in the 50 pt circle when something happened and there is nothing to do.
+An icon and the action share a pill sized to them when there is something to do. The icon says what happened and the
+words only say what to do. VoiceOver reads the full sentence.
 
-At or below -100 dBFS for 3 s, or with no arriving audio, the same shader reshapes the moon into a struck microphone.
-The warning approaches its target with a 75 ms time constant. Recording continues, and live sound restores the moon.
-An unavailable microphone at the start shows the warning for 1.5 s without starting capture.
+| State | Shape | Content | Time on screen |
+|---|---|---|---|
+| Appearing | circle opening to pill | resting bars | 0.15 s, then listening |
+| Listening, edit instruction | pill 124, pill 150 | live bars; sparkle for an instruction | until stopped |
+| Microphone silent | circle | crossed-out microphone | until sound returns; 1.5 s if the microphone cannot start |
+| Stopped, cancelled | pill as it was | bars settle to rest; cancelled bars drop below rest and sink 2 pt | 0.24 s |
+| Polishing, editing | pill as it was | rippling bars; sparkle at half tone while editing | until the text is typed |
+| Waiting for the model | pill, then circle after 1.2 s | rippling bars, then the turning ring | until the model is ready |
+| Copied | labelled | clipboard and the ⌘V key, with a countdown hairline | 5 s, held while the pointer is over it |
+| Pasted | circle | check | 1.2 s |
+| Clipboard newer | labelled | crossed clipboard and the Paste Last Text chord | 2.72 s |
+| Password field | circle | padlock | 1.57 s |
+| Delivery timed out | labelled | keyboard and “Check what got typed” | 5 s |
+| Transcription timed out | labelled | microphone and “Say it again” | 5 s |
 
-Stopping captures the currently lit dots. Each dot rises and curls along the approved deterministic smoke path.
-The coin starts fading at 279 ms and is gone at 450 ms. Successful delivery cannot shorten, prolong or restart that
-animation, and neither can a miss: Park waits for it to end, then fades in from the moon as it stopped.
-A new recording interrupts the smoke immediately. Stopping under the silent-microphone warning uses a 120 ms fade
-instead. A recording too short to transcribe still gets the normal stop animation.
+The code calls a shown miss Park. All five copied causes show the same clipboard and ⌘V key. Their VoiceOver announcements stay distinct; for an
+unconfirmed insertion it still says to check before pressing Command V. When the Paste Last Text shortcut is cleared,
+the clipboard-newer pill shows the words “Paste Last Text” in place of the keycap. A shortcut is shown in its display
+form, such as ⌥⇧V.
 
-Pressing the trigger while the installed model loads starts capture and shows the normal listening moon, including
-its microphone level and silence warning. Stopping a recording that began during loading captures its appearance for
-Park and shows the text-free transcribing orbit until the result arrives, a failure occurs, or it is cancelled.
-The orbit has no refusal shake or automatic 4.2-second dismissal. VoiceOver receives “Transcribing”. A new recording
-immediately restores listening. Recordings started with a ready model retain the normal 450 ms stop animation.
+Twenty bars stand on a 4.5 pt pitch, 2 pt wide, from 4.5 pt at rest to 28 pt at peak. Each bar's height follows one
+shared level times a fixed per-bar offset, with an 8% wobble only while the voice gate is open. The level comes from a
+180 Hz fourth-order Butterworth high-pass (two biquad sections) run per sample on the capture thread. The main thread
+turns each display frame's mean square into dBFS and runs an adaptive floor, a gate that opens 9 dB above the floor
+and holds 0.22 s, a decaying peak, and a level that rises with a 30 ms time constant and falls with 80 ms. With the gate
+closed a level below 0.003 snaps to zero, so silence stops drawing. Only the meter is filtered: transcription and the
+dead-microphone check below use the audio as captured.
 
-The Metal pipeline warms at application launch, before setup or the recording indicator can appear. Each window's
-moon canvas draws its first frame while the window is still hidden. Its canvas owns a 60 Hz timer only while requested and
-while its window is visible and unoccluded. Hiding, closing, detaching or occluding the canvas stops that timer.
-The adjustable start and stop cues are unchanged.
+Every transition follows one rule: what leaves goes first, the capsule never closes on anything still visible, and
+what arrives comes in only where the capsule has room. Width follows a critically damped spring at 24 rad/s toward the
+larger of the state's width and the width the visible content still needs. Bars fold and open over 0.2 s from the
+middle outward. Words fade in over 0.2 s and out over 0.14 s. Icons arrive dot by dot over 0.3 s while turning to face
+front, leave over 0.16 s, and change into the next icon over 0.4 s as each device pixel swaps from one solid to the
+other. Words, icons and returning bars wait until what is leaving has fully gone; the playground let them start at
+10% or 20% of the outgoing fade, which overlapped for 20 to 30 ms. The model also holds a value at its target instead
+of the playground's alternate-frame step, so still content costs no frames.
+
+From hidden, the capsule fades in as the 50 pt circle over 150 ms, scaling from 94%, and opens on the spring. The first
+bar shows within 100 ms. Stopping settles the bars to rest in 0.1 s, then the capsule fades and scales out over 0.12 s.
+A miss that arrives while recording waits until the recording stops; one that arrives during the stop shows at once.
+Polishing, editing and waiting start their ripple on the first frame after the stop: the bars dim to 60% over 0.2 s
+and blend in 0.15 s into a wave about 10 pt high at its crest, one crest every 300 ms, nine bars long. The ripple shows
+for any dictation that will be polished, without the old 180 ms delay. A recording begun while the model loads shows
+the waiting state after stop until the result arrives; past 1.2 s it closes into the circle around a ring whose lit arc
+turns once every 1.1 s. It shows the load is alive, not how far it has got.
+
+A Command-V of the current dictation or a successful Paste Last Text turns any miss except the password refusal into
+Pasted. Passive AppKit global and local key-down monitors observe Command-V delivered to other applications and to this
+app while a miss is shown, including synthetic and session events that bypass the HID hotkey tap. Key-up, other
+modifier combinations and a changed clipboard do not count. No observer swallows a paste or reads its text. Escape
+dismisses a miss. A new recording replaces it immediately. Each miss posts its cause's announcement
+(`DictationMiss.announcement`) at high priority; polishing and editing post a low-priority announcement.
+
+The bars, capsule and words are Core Graphics drawing into a bitmap at the screen's backing scale. Bar left edges and
+text baselines fall on device pixels; bar heights are not snapped. Only the icons are dithered: `IndicatorIconRenderer`
+runs one Metal fragment pass of lit 3D solids over the capsule's pixels, with a 4 × 4 Bayer threshold, hashed presence
+and hashed mix per device pixel, offset by half a pixel at 1×. Its output is cached by its uniforms. A `CADisplayLink`
+at up to 60 Hz runs only while the indicator is visible, and a frame is drawn only when its draw key changes.
+
+Reduce Motion removes the scale on arriving and leaving, sets the width at once (the pill appears at full width), shows
+icons facing front without turning, makes a change of icon a cut at the halfway point, and holds working bars still and
+dimmed. The waiting ring still turns, and live bars still follow the voice without the wobble.
+
+The Metal pipelines warm at application launch, before setup or the recording indicator can appear. Each setup moon
+canvas draws its first frame while its window is still hidden, and owns a 60 Hz timer only while requested and while
+its window is visible and unoccluded. The adjustable start and stop cues are unchanged.
 
 ### Setup
 
@@ -818,60 +862,14 @@ The NASA CGI Moon Kit LROC albedo and LOLA elevation are packed into a 1024 × 5
 levels and Function-key legend are bundled so image decoding and mip generation do not differ between renderers.
 NASA is credited in `Packaging/NOTICE`.
 
-Reduce Motion follows the approved code: the general shader clock freezes at two seconds. Voice-level changes,
-explicit shape transitions and smoke still advance. The transcribing orbit uses the frozen shader clock under Reduce Motion.
-Park uses a 550 ms entry with Reduce Motion enabled or disabled, and release sends the displayed shape up as the 450 ms smoke. Reduce Motion blends the moon and mark tones before their single Bayer pass, without interpolating shapes.
-
-### Park
-
-A miss that finds the coin on screen after its stop, such as under the transcribing orbit, freezes the current shader
-phase, voice level, radius and coin opacity. A miss that arrives during the recording or its smoke waits for the coin to
-leave and starts from the stopped moon at zero opacity. When text was copied,
-`copyMark` folds the moon's signed distance into the original document geometry inside `Moon.metal`, alongside the
-struck-microphone warning. Park's progress runs linearly over 550 ms and `foldStages` eases three overlapping stages
-from it: the moon settles into the front page (0 to 55%), the back page slides out from behind it (32 to 86%), then
-the grooves draw in (62 to 100%). Each stage is one simple shape, so no frame passes through a blend of the circle and
-the two-page outline. The approved warning keeps its 75 ms exponential response. The mark
-uses the warning's bump normal and `.62 + .36 * lit` material, followed by the same single Bayer pass. There is no
-second image, gathering, shrinking, repositioning, rising, continued smoke, punch, shake, spin or scaling. The panel
-remains at its current position while visible. A hidden coin starts at zero opacity.
-
-The copy mark retains the original 56-unit geometry and centered 1.3 transform: an outlined rounded back page,
-a filled rounded front page, and three horizontal grooves, the third shorter. Its canvas is fitted to the microphone
-mark's approximately .82-unit height. A 1.1-canvas-unit clearance separates the back outline from the front page.
-If a miss interrupts already dispersed stop dots, their frozen signed-distance field and tone supply the morph's
-starting surface. They do not move farther along the stop path or snap back to an earlier moon. Consecutive misses
-begin from the displayed shape. The first frame and opacity are preserved exactly, with Park weight zero. The
-presentation clock starts at the first visible canvas draw, after source capture and window preparation, not when
-Park is requested. Hidden preparation cannot consume its duration. At 60 fps, entry spans 33 frame intervals.
-The scratchy dots before a normal miss are the shared stop-particle animation, not a Park dither phase or a
-transcribing shimmer: this HUD path leaves `uRate` at zero. Those pre-miss frames remain unchanged.
-
-A Command-V of the current dictation or successful Paste Last Text releases Park; timeout or Escape uses the same
-release. The fold stops where it is, and the shape on screen, normally the copy icon, rises away in the existing
-450 ms successful-dictation smoke and coin fade. It does not turn back into the moon first. Passive AppKit global and local key-down monitors observe Command-V delivered
-to other applications and this app while Park is displayed. This includes physical and synthetic events, including
-session/targeted events that bypass the HID hotkey tap. Event-source markers and timestamps do not gate release;
-the observer uses the presentation's monotonic clock. Repeated Command-V also releases. Key-up, other modifier combinations and a changed
-clipboard do not release it. Paste Last Text from the menu and the configured re-paste shortcut share the same
-successful-insertion release path. No observer swallows a paste or reads its text.
-An early release sends the partly folded shape up without jumping. Without a paste, Park leaves by itself after its
-visible duration: 5 s normally, 2.72 s for a newer clipboard and 1.57 s for secure fields, counted from its first
-frame. Hover pauses that deadline.
-Reduce Motion blends endpoint tones before dithering, at the same timing; it keeps the existing successful stop exit.
-
-A secure-field refusal keeps its existing 250 ms in-place fade, without a copy mark or retained text. A newer
-clipboard, transcription timeout or delivery timeout keeps the frozen moon without a copy cue. These cases use the
-successful stop exit directly on release. Newer clipboard contents are never replaced by an unconfirmed delivery.
-Each delivery retains its stopped appearance and screen. A new recording replaces Park immediately; a failure
-arriving during another recording waits until that recording's stop animation has cleared. VoiceOver's reason and
-recovery announcements are unchanged.
+Reduce Motion follows the approved code: the general shader clock freezes at two seconds. Explicit shape transitions
+still advance.
 
 ### Shader start-up
 
-Release builds compile `Moon.metal` into `Moon.metallib` with fast math disabled. The live canvas presents shader
-frames directly to a Metal layer. Offscreen captures use the bitmap path, including the source frame for stop smoke.
-If Metal rejects the packaged library, the renderer logs the failure and compiles the bundled source. Swift
+Release builds compile `Moon.metal` into `Moon.metallib` and `IndicatorIcons.metal` into `IndicatorIcons.metallib`,
+both with fast math disabled. The live setup canvas presents shader frames directly to a Metal layer. Offscreen captures
+use the bitmap path. If Metal rejects a packaged library, its renderer logs the failure and compiles the bundled source. Swift
 package builds use the same source fallback, and tone diagnostics compile it with their diagnostic flag.
 The startup timing flag `--measure-moon-startup` is available only under `DEBUG` or `MOON_DIAGNOSTICS`.
 
@@ -906,7 +904,7 @@ The menu rebuilds if secure input changes while it is open. Open at login is in 
 When something the user asked for does not happen, such as a send that was held back or an edit that was not applied,
 the failure sound plays and `DictationController.lastMessage` keeps the reason. Until the next recording starts or the
 user cancels, the menu opens with a disabled row, an amber warning triangle and “Last Action Not Completed”, with the
-reason below it. A miss that the parked moon already shows adds no row.
+reason below it. A miss that the indicator already shows adds no row.
 
 ![The status menu in Dark appearance](screenshots/menu-dark.png)
 
@@ -925,7 +923,7 @@ area at `(64,64)` on a transparent 1024 px canvas. `actool` compiles the icon in
 ### Visual verification
 
 Debug builds accept `--render-moon-parity STATES.json DIRECTORY` before constructing any application services.
-It renders the live Metal shader offscreen at the requested scale, uses the same smoke implementation, and exports PNGs.
+It renders the live Metal shader offscreen at the requested scale and exports PNGs.
 `--render-moon-tones STATES.json DIRECTORY` exports the pre-dither tone as a packed 24-bit value for precision checks.
 `--benchmark-moon` measures the same drawing and layer-update path with synthetic levels and a detached idle canvas.
 On an M4 Mac mini running macOS 27.0.1, the optimized offscreen diagnostic submitted 599 frames in 10 seconds
@@ -937,10 +935,9 @@ running instance, record audio, or access transcription settings.
 Debug builds also accept `--render-release-notes DIRECTORY`, `--render-tab-icons DIRECTORY` and
 `--render-setup-objects DIRECTORY` for the What’s New window, the tab icons at 1× and 2×, and the setup objects' motion.
 
-Debug builds also accept `--render-interface DIRECTORY` and `--render-park-parity STATES.json DIRECTORY`. The former
-uses the production SwiftUI views with temporary settings and synthetic entries, without constructing application
+Debug builds also accept `--render-interface DIRECTORY`. It uses the production SwiftUI views with temporary settings and synthetic entries, without constructing application
 services. Its menu image uses the real menu model with AppKit text and separators; it does not capture
-native menu tracking or compositor vibrancy. The latter exercises the same Park renderer as the live coin.
+native menu tracking or compositor vibrancy.
 On a desktop, `--render-settings DIRECTORY` captures only the diagnostic Settings windows in both appearances.
 Set `LOCAL_DICTATION_RENDER_SET=edit-selection` with `--render-interface DIRECTORY` to render the shortcut and
 AI settings offscreen: first run, both tasks on Anthropic, and each task on a different provider.
@@ -962,21 +959,22 @@ printed to the terminal: a System Settings link grants its access 0.8 seconds la
 Install Update… clears the update, and the Keyboard Settings and Apple Intelligence links clear their problem. Choose
 another folder… opens a real folder panel, but the choice is written only to the temporary settings.
 
-Park has a committed 3,408-frame RGBA-hash and opacity baseline for the shader fold and its smoke exit.
-It covers 1×/2×, 60 fps entry and release, delayed misses during stop motion, hold, early departure, secure fields,
-newer clipboard, transcription/delivery timeout and Reduce Motion. A separate 286-frame baseline, captured before
-this change, requires the existing warning and pre-miss stop frames to remain byte-identical. Behavioral tests check
-current radius and level, a single binary dither, frozen interrupted dots, tone-only Reduce Motion, and exact parity
-with the successful stop exit. HUD tests cover source selection, delayed first draws, hidden preparation, hover,
-timeout and paste observation from HID, session and private event sources, including marked events, repeats and zero timestamps. Recovery tests cover the menu, default and custom shortcuts,
-and both successful insertion methods; unsuccessful recovery leaves Park available.
-`--render-park-sequence STATES.json DIRECTORY` composites frames through the production coin layers at 2× in dark
-mode. `--render-park-warning DIRECTORY` draws the existing microphone warning through `MoonAnimation` and those
-same layers. `--render-park-miss DIRECTORY` and `--render-park-release DIRECTORY` render 421 frames at 60 fps,
-including the unchanged stop frames, the first visible Park frame and its 550 ms fold. The miss uses the automatic
-5 s timeout; the release feeds a constructed Command-V event through the HUD observer at 1.5 s, then captures the
-copy icon's smoke exit. `timing.json` records weight, opacity and frame continuity. These are offscreen
-samples, not live input or paste checks. They send no key events and do not read or write the system clipboard.
+`--render-indicator DIRECTORY` steps the production indicator model, drawing and icon renderer offscreen at 1/120 s
+through fifteen sequences: appear, stopped, cancelled, polishing, waiting, editing, microphone silent, each miss,
+pasted, and a miss or pasted followed by a new recording. Each runs at 1× and 2× with Reduce Motion off and on, and
+writes PNGs on mid grey at 0, 33, 67, 100, 150, 200, 267, 333, 450, 600 and 800 ms after the transition under test,
+with a `timing.json` of every step's state, width and presence. Live sequences use a synthetic voice level.
+`--demonstrate-indicator NAME [--scale-1] [--reduce-motion]` plays one sequence in the real panel over a grey backdrop
+window, prints the panel origin and each action's time on the media clock, and exits; it is for screen recordings
+compared against the approved playground. `--scale-1` draws at 1× and shows it magnified on a Retina screen. Both
+start no recording, clipboard or transcription services.
+
+Model tests step every verified transition at 120 Hz, with Reduce Motion off and on, and assert that no frame shows a
+bar over words or an icon or anything outside the capsule. They also check the opening, the stop and cancel timing,
+the ripple, the waiting ring, labelled widths, the copied countdown's hover hold, the icon change, and that silence
+yields a constant draw key. Presentation tests drive the panel controller offscreen through miss mapping, labels,
+paste release, hover, durations, pending misses, Escape, working states and the level pipeline. Renderer tests check
+binary ink for every icon at 1× and 2×, presence, caching and the bundled-source fallback.
 
 The shader fixes its sine/cosine approximation and the thirty angular stream seeds to avoid backend-dependent grain
 and trajectory changes. Texture interpolation runs at full precision. Remaining isolated dither and grain-boundary
@@ -1078,9 +1076,9 @@ scrolled its target row into view. Captures covered all four panes in light and 
   dates, negations and opposites, addresses and handles) and 12 timelines of rapid or unfinished edits. It asserts that
   none of them proposes anything, with the word list alone and with the spell checker, and that eight real corrections
   are still learned.
-  Moon tests cover stop timing independent of text completion, rapid restart, silent fade, persistent transcription, level and
-  warning smoothing, setup completion and permission changes, Reduce Motion, binary rendering, smoke expiry and hidden
-  canvas scheduling. Recording readiness tests cover start during loading, stop before readiness, readiness before stop,
+  Indicator tests cover every verified transition without overlap or clipping, stop and cancel timing, the working
+  ripple and waiting ring, miss presentation and paste release, the level pipeline and Reduce Motion. Setup moon tests
+  cover setup completion and permission changes, binary rendering and hidden canvas scheduling. Recording readiness tests cover start during loading, stop before readiness, readiness before stop,
   load failure, timeout, cancellation, sample limits and buffered-to-live ordering.
 - `--selftest` runs WAV fixtures through the real pipeline and checks three things. The word error rate must be at most
   8 % for quiet fixtures and 15 % for noise and headset fixtures. Behavior fixtures must match the expected text word
@@ -1114,7 +1112,7 @@ scrolled its target row into view. Captures covered all four panes in light and 
 - The model card lists 25 languages. The app's cleanup rules and its dictation fixtures cover English.
 - Chrome and Electron apps build their accessibility tree only when an assistive client asks. The app asks when the
   trigger is pressed and, if it finds no focused element, again every 250 ms for 3 s. That covers later dictations. The
-  first dictation after Chrome itself launches can still end with a parked moon, with the text on the clipboard.
+  first dictation after Chrome itself launches can still end with Park, with the text on the clipboard.
 - Learning from corrections follows only fields whose text Accessibility can read, so terminals and canvas editors
   that expose none are never followed. The live check covers TextEdit, Chrome and Electron; a native password field
   with Secure Event Input is covered by unit tests only. Consonant similarity cannot tell every pair of different

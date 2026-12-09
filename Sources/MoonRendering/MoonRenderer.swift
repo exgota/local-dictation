@@ -12,8 +12,6 @@ public struct MoonFrame: Sendable, Equatable {
     public var level: Float = 0
     public var shake: Float = 0
     public var warning: Float = 0
-    public var park: Float = 0
-    var parkSourceWeight: Float = 0
     public var formation: Float = 1
     public var transition: Float = 0
     public var ditherRate: Float = 0
@@ -28,7 +26,7 @@ public struct MoonFrame: Sendable, Equatable {
 
     func values(width: Int, height: Int) -> [Float] {
         [Float(width), Float(height), time, level, shake, warning, formation, transition,
-         ditherRate, loading, download, mode, previousShape, nextShape, 0.96, 0.96, 0.95, reduceMotion ? 1 : 0, park]
+         ditherRate, loading, download, mode, previousShape, nextShape, 0.96, 0.96, 0.95, reduceMotion ? 1 : 0]
     }
 }
 
@@ -44,10 +42,7 @@ public enum MoonRenderingError: Error {
     private let capturePipeline: MTLRenderPipelineState
     private let displayPipeline: MTLRenderPipelineState
     private let bitmapPipeline: MTLRenderPipelineState
-    private let smokePipeline: MTLRenderPipelineState
-    private var parkedTexture: (source: MoonParkSource, texture: MTLTexture)?
     private var bitmapTexture: (bitmap: MoonBitmap, texture: MTLTexture)?
-    private var unscaledTexture: MTLTexture?
     private let legend: MTLTexture
     private let surface: MTLTexture
     public private(set) var submittedFrames = 0
@@ -70,7 +65,6 @@ public enum MoonRenderingError: Error {
         capturePipeline = try pipeline("moonVertex", "moonFragment", .rgba8Unorm)
         displayPipeline = try pipeline("moonVertex", "moonFragment", .bgra8Unorm)
         bitmapPipeline = try pipeline("moonVertex", "moonBitmapFragment", .bgra8Unorm)
-        smokePipeline = try pipeline("moonSmokeVertex", "moonSmokeFragment", .bgra8Unorm)
         legend = try Self.loadTexture("FunctionKeyLegend", width: 512, height: 512, device: device)
         surface = try Self.loadTexture("MoonSurface", width: 1024, height: 512, device: device)
     }
@@ -138,12 +132,12 @@ public enum MoonRenderingError: Error {
         return texture
     }
 
-    public func draw(_ frame: MoonFrame, into texture: MTLTexture, parkSource: MoonParkSource? = nil) throws {
+    public func draw(_ frame: MoonFrame, into texture: MTLTexture) throws {
         guard let command = queue.makeCommandBuffer() else { throw MoonRenderingError.unavailable }
         do {
             let encoder = try Self.encoder(command, target: texture)
             defer { encoder.endEncoding() }
-            try encodeMoon(frame, source: parkSource, target: texture, pipeline: capturePipeline, encoder: encoder)
+            encodeMoon(frame, target: texture, pipeline: capturePipeline, encoder: encoder)
         }
         command.commit()
         command.waitUntilCompleted()
@@ -163,29 +157,13 @@ public enum MoonRenderingError: Error {
         return encoder
     }
 
-    private func sourceTexture(_ source: MoonParkSource) throws -> MTLTexture {
-        if let parkedTexture, parkedTexture.source === source { return parkedTexture.texture }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rg32Float, width: source.pixels, height: source.pixels, mipmapped: false)
-        descriptor.storageMode = .shared
-        descriptor.usage = .shaderRead
-        guard let texture = device.makeTexture(descriptor: descriptor) else { throw MoonRenderingError.unavailable }
-        source.values.withUnsafeBytes {
-            texture.replace(region: MTLRegionMake2D(0, 0, source.pixels, source.pixels), mipmapLevel: 0,
-                            withBytes: $0.baseAddress!, bytesPerRow: source.pixels * 2 * MemoryLayout<Float>.stride)
-        }
-        parkedTexture = (source, texture)
-        return texture
-    }
-
-    private func encodeMoon(_ frame: MoonFrame, source: MoonParkSource?, target: MTLTexture,
-                            pipeline: MTLRenderPipelineState, encoder: MTLRenderCommandEncoder) throws {
-        let values = frame.values(width: target.width, height: target.height) + [source == nil ? 0 : 1, frame.parkSourceWeight]
+    private func encodeMoon(_ frame: MoonFrame, target: MTLTexture, pipeline: MTLRenderPipelineState,
+                            encoder: MTLRenderCommandEncoder) {
+        let values = frame.values(width: target.width, height: target.height)
         encoder.setRenderPipelineState(pipeline)
         values.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
         encoder.setFragmentTexture(legend, index: 0)
         encoder.setFragmentTexture(surface, index: 1)
-        encoder.setFragmentTexture(try source.map(sourceTexture) ?? legend, index: 2)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
@@ -216,60 +194,15 @@ public enum MoonRenderingError: Error {
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
-    private func encodeSmoke(_ smoke: MoonSmoke, fraction: Double, encoder: MTLRenderCommandEncoder) throws {
-        var points: [SIMD2<UInt16>] = []
-        smoke.forEachPixel(fraction: fraction) { points.append(SIMD2(UInt16($0), UInt16($1))) }
-        guard !points.isEmpty else { return }
-        var width = Float(smoke.pixels)
-        encoder.setRenderPipelineState(smokePipeline)
-        try points.withUnsafeBytes { bytes in
-            if bytes.count <= 4096 {
-                encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 0)
-            } else {
-                guard let buffer = device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count) else {
-                    throw MoonRenderingError.unavailable
-                }
-                encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-            }
-        }
-        encoder.setVertexBytes(&width, length: MemoryLayout<Float>.size, index: 1)
-        encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: points.count)
-    }
-
-    /// Encode at the captured resolution if a parked coin moves between 1x and 2x displays.
     func encodeDisplay(_ drawing: MoonCanvasView.Drawing, into destination: MTLTexture,
                        command: MTLCommandBuffer) throws {
-        let pixels = drawing.fixedRenderPixels ?? destination.width
-        var target = destination
-        if pixels != destination.width {
-            if unscaledTexture?.width != pixels {
-                let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
-                    width: pixels, height: pixels, mipmapped: false)
-                descriptor.storageMode = .private
-                descriptor.usage = [.renderTarget, .shaderRead]
-                unscaledTexture = device.makeTexture(descriptor: descriptor)
-            }
-            guard let unscaledTexture else { throw MoonRenderingError.unavailable }
-            target = unscaledTexture
-        }
-        let encoder = try Self.encoder(command, target: target)
-        do {
-            defer { encoder.endEncoding() }
-            switch drawing {
-            case .shader(let frame):
-                try encodeMoon(frame, source: nil, target: target, pipeline: displayPipeline, encoder: encoder)
-            case let .park(frame, source, _):
-                try encodeMoon(frame, source: source, target: target, pipeline: displayPipeline, encoder: encoder)
-            case .bitmap(let bitmap):
-                encodeBitmap(try texture(for: bitmap), into: target, encoder: encoder)
-            case let .smoke(smoke, fraction):
-                try encodeSmoke(smoke, fraction: fraction, encoder: encoder)
-            }
-        }
-        if target !== destination {
-            let scale = try Self.encoder(command, target: destination)
-            encodeBitmap(target, into: destination, encoder: scale)
-            scale.endEncoding()
+        let encoder = try Self.encoder(command, target: destination)
+        defer { encoder.endEncoding() }
+        switch drawing {
+        case .shader(let frame):
+            encodeMoon(frame, target: destination, pipeline: displayPipeline, encoder: encoder)
+        case .bitmap(let bitmap):
+            encodeBitmap(try texture(for: bitmap), into: destination, encoder: encoder)
         }
     }
 
@@ -285,9 +218,9 @@ public enum MoonRenderingError: Error {
         submittedFrames += 1
     }
 
-    public func render(_ frame: MoonFrame, pixels: Int, parkSource: MoonParkSource? = nil) throws -> MoonBitmap {
+    public func render(_ frame: MoonFrame, pixels: Int) throws -> MoonBitmap {
         let texture = try makeTexture(pixels: pixels)
-        try draw(frame, into: texture, parkSource: parkSource)
+        try draw(frame, into: texture)
         return bitmap(from: texture)
     }
 

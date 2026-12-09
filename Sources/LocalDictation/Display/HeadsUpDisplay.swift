@@ -1,56 +1,57 @@
 import AppKit
 import DictationCore
-import MoonRendering
+import QuartzCore
 
-/// A nonactivating 56 pt coin for recording, smoke, and a parked dictation.
+/// The recording indicator: a nonactivating panel near the bottom of the screen with the grey capsule. Bars while a
+/// voice is heard or worked on, an icon alone in a 50 pt circle when something happened and there is nothing to do,
+/// and an icon with the action when there is. `RecordingIndicatorModel` holds the states and motion; this class maps
+/// the dictation's events onto them, runs the level pipeline and draws only frames that change.
 @MainActor final class HeadsUpDisplayController {
+    /// What a stopped dictation is waiting on.
+    enum Work { case waitingForModel, polishing, editing }
+
     private static let bottomMargin: CGFloat = 32
-    private let observesPasteEvents: Bool
-    private let panel: NSPanel
-    private let container = NSView(frame: NSRect(x: 0, y: 0, width: 96, height: 96))
-    private let coin = NSView(frame: NSRect(x: 20, y: 20, width: 56, height: 56))
-    private let canvas = MoonCanvasView(frame: NSRect(x: 0, y: 0, width: 56, height: 56))
-    struct StoppedAppearance {
-        let bitmap: MoonBitmap
-        let shader: MoonFrame
-        let screen: NSScreen?
-    }
-    private struct ParkPresentation {
-        let motion: MoonPark
-        let reason: DictationMiss
-        var animation: MoonParkAnimation?
-        let clipboardChangeCount: Int?
-    }
+    private typealias State = RecordingIndicatorModel.State
     private struct PendingPark {
         let reason: DictationMiss
         let announcement: String
-        let appearance: StoppedAppearance?
+        let label: RecordingIndicatorModel.Label?
         let clipboardChangeCount: Int?
     }
-    var onParkVisibilityChanged: () -> Void = {}
-    private var parked: ParkPresentation? { didSet {
-        if parked == nil { pasteMonitor.stop() }
-        if (parked == nil) != (oldValue == nil) { onParkVisibilityChanged() }
-    } }
+
+    private let observesPasteEvents: Bool
+    private let displaysPanel: Bool
+    private let panel: NSPanel
+    private let view = RecordingIndicatorView(frame: NSRect(origin: .zero, size: RecordingIndicatorDrawing.canvasSize))
+    private(set) var model = RecordingIndicatorModel()
+    private var analyzer = IndicatorLevelAnalyzer()
+    private var pendingSquares = 0.0
+    private var pendingSamples = 0
+    private var displayLink: CADisplayLink?
+    private lazy var displayLinkTarget = DisplayLinkTarget { [weak self] link in self?.tick(link) }
+    private var lastTimestamp: CFTimeInterval?
+    private var drawnKey: [Double]?
+    private var screen: NSScreen?
+    private var listensForInstruction = false
+    private var pendingPark: PendingPark?
+    private var parkedChangeCount: Int?
+    private var wasParked = false
     private lazy var pasteMonitor = ParkPasteMonitor { [weak self] event in
         self?.observePaste(event, clipboardChangeCount: NSPasteboard.general.changeCount)
     }
-    private var parkedShader: MoonFrame?
-    private var pendingPark: PendingPark?
-    private(set) var stoppedAppearance: StoppedAppearance?
-    private var animation = MoonAnimation()
-    private var smoke: MoonSmoke?
-    private var isAwaitingResult = false
-    private var screen: NSScreen?
-    private let clockOrigin = ProcessInfo.processInfo.systemUptime
-    private var appearedAt: TimeInterval = 0
-    /// The entrance starts at the first frame drawn on screen, not when it was requested: preparing a hidden frame
-    /// can take longer than the 150 ms entrance on a slow first draw, which made the pill appear fully formed.
-    private var entranceStart: TimeInterval?
 
-    init(observesPasteEvents: Bool = true) {
+    var onParkVisibilityChanged: () -> Void = {}
+    /// Diagnostics only: a fixed Reduce Motion setting, a backing scale, and a level given by seconds of listening.
+    var reduceMotionOverride: Bool?
+    var scaleOverride: Double?
+    var levelOverride: ((Double) -> (level: Double, isOpen: Bool))?
+    private var listeningClock = 0.0
+
+    /// `displaysPanel` false keeps everything off screen and stops the display timer; tests then drive `advance(by:)`.
+    init(observesPasteEvents: Bool = true, displaysPanel: Bool = true) {
         self.observesPasteEvents = observesPasteEvents
-        panel = HeadsUpDisplayPanel(contentRect: container.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        self.displaysPanel = displaysPanel
+        panel = HeadsUpDisplayPanel(contentRect: view.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isFloatingPanel = true
         panel.level = .statusBar
         panel.backgroundColor = .clear
@@ -59,315 +60,287 @@ import MoonRendering
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        container.wantsLayer = true
-        coin.wantsLayer = true
-        coin.layer?.backgroundColor = CGColor(red: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 0.94)
-        coin.layer?.cornerRadius = 28
-        coin.layer?.shadowColor = CGColor(gray: 0, alpha: 1)
-        coin.layer?.shadowOpacity = 0.28
-        coin.layer?.shadowOffset = CGSize(width: 0, height: -5)
-        coin.layer?.shadowRadius = 8
-        coin.layer?.shadowPath = CGPath(ellipseIn: coin.bounds, transform: nil)
-        let edge = CAShapeLayer()
-        edge.path = CGPath(ellipseIn: coin.bounds.insetBy(dx: -0.5, dy: -0.5), transform: nil)
-        edge.fillColor = nil
-        edge.strokeColor = CGColor(gray: 1, alpha: 0.08)
-        edge.lineWidth = 1
-        coin.layer?.addSublayer(edge)
-        coin.addSubview(canvas)
-        container.addSubview(coin)
-        panel.contentView = container
-        canvas.drawing = { [weak self] time in self?.drawing(at: time) }
+        panel.contentView = view
     }
 
     var isVisible: Bool { panel.isVisible }
+    /// A miss is on screen, or the paste that released one.
+    var isParked: Bool { model.state.isMiss }
+    var state: RecordingIndicatorModel.State { model.state }
 
-    func showListening(on screen: NSScreen) {
-        let now = ProcessInfo.processInfo.systemUptime
-        parked = nil
-        parkedShader = nil
+    // MARK: Dictation events
+
+    func showListening(on screen: NSScreen, instruction: Bool = false) {
+        listensForInstruction = instruction
+        let target: State = instruction ? .instruction : .listening
         pendingPark = nil
-        isAwaitingResult = false
-        animation.listen(at: now)
-        smoke = nil
-        stoppedAppearance = nil
-        present(on: screen, at: now, label: "Listening")
+        if model.state.isLive {
+            if model.state != .appearing && model.state != target { enter(target) }
+            return
+        }
+        analyzer = IndicatorLevelAnalyzer()
+        listeningClock = 0
+        pendingSquares = 0
+        pendingSamples = 0
+        if model.state == .microphoneSilent { enter(target) } else { enter(.appearing, next: target) }
+        present(on: screen)
     }
 
-    func resumeListening() { showListening(on: screen ?? NSScreen.screenWithMouse()) }
-
-    func showTranscribing(waitingForResult: Bool = false, polishing: Bool = false, editing: Bool = false) {
-        let label = editing ? "Editing…" : polishing ? "Polishing…" : waitingForResult ? "Transcribing" : "Recording stopped"
-        let polishing = polishing || editing
-        isAwaitingResult = waitingForResult
-        if animation.state == .listening || animation.state == .silentMicrophone, let bitmap = canvas.currentBitmap {
-            smoke = MoonSmoke(bitmap: bitmap)
-            stoppedAppearance = StoppedAppearance(bitmap: bitmap, shader: canvas.currentShader ?? MoonFrame(), screen: screen)
-        }
-        if waitingForResult { animation.waitForTranscription(at: ProcessInfo.processInfo.systemUptime) }
-        else { animation.stop(at: ProcessInfo.processInfo.systemUptime) }
-        canvas.setAccessibilityLabel(label)
-        if polishing, NSWorkspace.shared.isVoiceOverEnabled {
-            NSAccessibility.post(element: panel, notification: .announcementRequested,
-                                 userInfo: [.announcement: label, .priority: NSAccessibilityPriorityLevel.low.rawValue])
-        }
-        if waitingForResult, !panel.isVisible {
-            present(on: screen ?? NSScreen.screenWithMouse(), at: ProcessInfo.processInfo.systemUptime, label: label)
-        }
-        canvas.redraw()
-    }
+    func resumeListening() { showListening(on: screen ?? NSScreen.screenWithMouse(), instruction: listensForInstruction) }
 
     func showSilentMicrophone() {
-        let now = ProcessInfo.processInfo.systemUptime
-        animation.showSilence(at: now)
-        present(on: panel.isVisible ? (screen ?? NSScreen.screenWithMouse()) : NSScreen.screenWithMouse(), at: now,
-                label: "No microphone sound")
+        guard model.state != .microphoneSilent else { return }
+        enter(.microphoneSilent)
+        present(on: panel.isVisible ? (screen ?? NSScreen.screenWithMouse()) : NSScreen.screenWithMouse())
     }
 
-    func setLevel(_ decibels: Float) { animation.receive(decibels: Double(decibels)) }
+    /// The recording stopped and nothing is left to show: the bars settle to rest and the capsule leaves.
+    func showStopped() {
+        if model.state.isLive { enter(.stopped) }
+        else if model.state == .microphoneSilent { enter(.hidden) }
+    }
 
-    /// Text delivery can request dismissal, but smoke always completes its own 450 ms lifetime.
+    /// The recording, or the work on it, was discarded: the bars drop below rest and sink as the capsule leaves.
+    func showCancelled() {
+        if model.state.isLive || model.state.isWorking { enter(.cancelled) }
+        else if model.state == .microphoneSilent { enter(.hidden) }
+    }
+
+    /// The bars dim and ripple from where they froze until the text is typed. A miss on screen keeps its place.
+    func showWorking(_ work: Work) {
+        guard !isParked else { return }
+        let target: State = switch work {
+        case .waitingForModel: .waiting
+        case .polishing: .polishing
+        case .editing: .editing
+        }
+        guard model.state != target else { return }
+        enter(target)
+        if target != .waiting, NSWorkspace.shared.isVoiceOverEnabled {
+            NSAccessibility.post(element: view, notification: .announcementRequested, userInfo: [
+                .announcement: target.accessibilityLabel, .priority: NSAccessibilityPriorityLevel.low.rawValue,
+            ])
+        }
+        present(on: screen ?? NSScreen.screenWithMouse())
+    }
+
+    /// Text delivery can request dismissal. Stopping and cancelling always finish their own 0.24 s, and a miss stays
+    /// for its own time.
     func hide() {
-        isAwaitingResult = false
-        guard parked == nil else { return }
-        animation.dismiss(at: ProcessInfo.processInfo.systemUptime)
-        canvas.redraw()
+        guard !isParked, model.state != .stopped, model.state != .cancelled, model.state != .hidden else { return }
+        enter(.hidden)
     }
 
-    var isParked: Bool { parked != nil }
+    /// One capture buffer. The level pipeline averages everything that arrived since its last step.
+    func receive(_ level: MicrophoneLevel) {
+        pendingSquares += level.voiceSumOfSquares
+        pendingSamples += level.sampleCount
+    }
 
-    func showPark(reason: DictationMiss, appearance: StoppedAppearance?, clipboardChangeCount: Int?, pasteShortcut: String?) {
+    // MARK: Misses
+
+    func showPark(reason: DictationMiss, clipboardChangeCount: Int?, pasteShortcut: String?) {
         let announcement = reason.announcement(pasteShortcut: pasteShortcut)
-        NSAccessibility.post(element: canvas, notification: .announcementRequested, userInfo: [
+        NSAccessibility.post(element: view, notification: .announcementRequested, userInfo: [
             .announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue,
         ])
-        let pending = PendingPark(reason: reason, announcement: announcement, appearance: appearance, clipboardChangeCount: clipboardChangeCount)
-        if animation.holdsPark {
+        let pending = PendingPark(reason: reason, announcement: announcement,
+                                  label: Self.label(for: reason, pasteShortcut: pasteShortcut), clipboardChangeCount: clipboardChangeCount)
+        // A newer recording keeps the screen until it stops.
+        if Self.holdsPark(model.state) {
             pendingPark = pending
             return
         }
-        presentPark(pending, at: ProcessInfo.processInfo.systemUptime)
+        presentPark(pending)
+    }
+
+    /// The words a miss shows: only what to do, in the fewest words. Nothing to do is the icon alone.
+    static func label(for reason: DictationMiss, pasteShortcut: String?) -> RecordingIndicatorModel.Label? {
+        switch reason {
+        case .focusMoved, .noTextField, .unconfirmed, .modelUnavailable, .microphoneDisconnected:
+            return .init(parts: [RecordingIndicatorDrawing.labelPart(.key, "⌘V")])
+        case .clipboardChanged:
+            // A cleared shortcut shows the command's name in words in place of the keycap.
+            return .init(parts: [pasteShortcut.map { RecordingIndicatorDrawing.labelPart(.key, $0) }
+                ?? RecordingIndicatorDrawing.labelPart(.text, "Paste Last Text")])
+        case .secureField: return nil
+        case .deliveryTimedOut: return .init(parts: [RecordingIndicatorDrawing.labelPart(.text, "Check what got typed")])
+        case .transcriptionTimedOut: return .init(parts: [RecordingIndicatorDrawing.labelPart(.text, "Say it again")])
+        }
+    }
+
+    static func state(for reason: DictationMiss) -> RecordingIndicatorModel.State {
+        switch reason {
+        case .focusMoved, .noTextField, .unconfirmed, .modelUnavailable, .microphoneDisconnected: .copied
+        case .clipboardChanged: .clipboardNewer
+        case .secureField: .passwordRefused
+        case .deliveryTimedOut: .deliveryTimedOut
+        case .transcriptionTimedOut: .transcriptionTimedOut
+        }
+    }
+
+    private static func holdsPark(_ state: State) -> Bool { state.isLive || state == .microphoneSilent || state == .cancelled }
+
+    private func presentPark(_ pending: PendingPark) {
+        pendingPark = nil
+        parkedChangeCount = pending.clipboardChangeCount
+        enter(Self.state(for: pending.reason), label: pending.label, accessibilityLabel: pending.announcement)
+        present(on: panel.isVisible ? (screen ?? NSScreen.screenWithMouse()) : NSScreen.screenWithMouse())
     }
 
     /// Observe app-delivered events, including synthetic pastes that bypass the HID hotkey tap.
-    func observePaste(_ event: NSEvent, clipboardChangeCount: Int, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func observePaste(_ event: NSEvent, clipboardChangeCount: Int) {
         guard ParkPasteMonitor.isCommandPaste(event) else { return }
-        // Synthetic sources can supply zero or unrelated timestamps. Use our presentation clock.
-        observePaste(clipboardChangeCount: clipboardChangeCount, at: time)
+        observePaste(clipboardChangeCount: clipboardChangeCount)
     }
 
-    /// Only a paste of the displayed dictation releases Park.
-    func observePaste(clipboardChangeCount: Int, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard let parked, parked.animation != nil, parked.clipboardChangeCount == clipboardChangeCount else { return }
-        releasePark(at: time)
+    /// Only a paste of the displayed dictation shows Pasted.
+    func observePaste(clipboardChangeCount: Int) {
+        guard isParked, model.state != .pasted, parkedChangeCount == clipboardChangeCount else { return }
+        releasePark()
     }
 
-    func releasePark(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard parked?.reason != .secureField else { return }
-        parked?.animation?.leave(.pasted, at: time)
-        canvas.redraw()
+    /// The paste of the parked text landed: the key fades and the icon turns into the check.
+    func releasePark() {
+        guard isParked, model.state != .pasted, model.state != .passwordRefused else { return }
+        enter(.pasted)
     }
 
     func dismissPark() {
         pendingPark = nil
-        parked?.animation?.leave(.timeout, at: ProcessInfo.processInfo.systemUptime)
-        canvas.redraw()
+        guard isParked else { return }
+        enter(.hidden)
     }
 
-    private func presentPark(_ pending: PendingPark, at time: TimeInterval, coinHasLeft: Bool = false) {
-        do {
-            let renderer = try MoonRenderer.shared.get()
-            let pixels = pending.appearance?.bitmap.width ?? max(1, Int(56 * (panel.backingScaleFactor).rounded()))
-            var frame = MoonFrame()
-            frame.time = 1.7
-            // A coin that has finished leaving is not what the fold starts from, though its window is up for this draw.
-            let onScreen = panel.isVisible && !coinHasLeft
-            let displayed = onScreen ? canvas.currentBitmap : nil
-            let stopped = try pending.appearance?.bitmap ?? displayed ?? renderer.render(frame, pixels: pixels)
-            let motion = try Self.parkMotion(displayed: displayed, opacity: Double(coin.alphaValue),
-                                         visible: onScreen, stopped: stopped,
-                                         shader: onScreen ? (parkedShader ?? canvas.currentShader ?? frame)
-                                             : (pending.appearance?.shader ?? frame))
-            smoke = nil
-            beginPark(motion: motion, reason: pending.reason, clipboardChangeCount: pending.clipboardChangeCount)
-            present(on: panel.isVisible ? (screen ?? NSScreen.screenWithMouse())
-                    : (pending.appearance?.screen ?? screen ?? NSScreen.screenWithMouse()),
-                    at: time, label: pending.announcement, reposition: !panel.isVisible)
-        } catch {
-            parked = nil
-            dictationLog.error("Park could not be drawn: \(error.localizedDescription)")
+    // MARK: Presentation
+
+    private func enter(_ state: State, next: State? = nil, label: RecordingIndicatorModel.Label? = nil,
+                       accessibilityLabel: String? = nil) {
+        model.reduceMotion = reducesMotion
+        model.setState(state, next: next, label: label)
+        stateChanged(accessibilityLabel: accessibilityLabel)
+    }
+
+    private func stateChanged(accessibilityLabel: String? = nil) {
+        if let accessibilityLabel { view.setAccessibilityLabel(accessibilityLabel) }
+        else if !model.state.isMiss || model.state == .pasted { view.setAccessibilityLabel(model.state.accessibilityLabel) }
+        if isParked != wasParked {
+            wasParked = isParked
+            if isParked, observesPasteEvents { pasteMonitor.start() }
+            onParkVisibilityChanged()
         }
+        if !isParked || model.state == .pasted { pasteMonitor.stop() }
+        if !isParked { parkedChangeCount = nil }
     }
 
-    /// Preserve the displayed first frame and its shader inputs. A hidden coin starts at zero opacity.
-    static func parkMotion(displayed: MoonBitmap?, opacity: Double, visible: Bool, stopped: MoonBitmap, shader: MoonFrame) throws -> MoonPark {
-        try MoonPark(source: visible ? (displayed ?? stopped) : stopped, shader: shader, opacity: visible ? opacity : 0)
-    }
-
-    func beginPark(motion: MoonPark, reason: DictationMiss, clipboardChangeCount: Int?) {
-        pasteMonitor.stop()
-        parked = ParkPresentation(motion: motion, reason: reason, clipboardChangeCount: clipboardChangeCount)
-        if observesPasteEvents { pasteMonitor.start() }
-    }
-
-    func parkFrame(at time: TimeInterval, hovered: Bool, reduceMotion: Bool, startsPresentation: Bool = true) -> MoonPark.Frame? {
-        try? parkPresentation(at: time, hovered: hovered, reduceMotion: reduceMotion, startsPresentation: startsPresentation)?.capture()
-    }
-
-    private func parkPresentation(at time: TimeInterval, hovered: Bool, reduceMotion: Bool,
-                                  startsPresentation: Bool) -> MoonPark.Presentation? {
-        guard var presentation = parked else { return nil }
-        // Source capture, shader work, window setup and hidden preparation consume no morph time.
-        // The first visible draw owns the presentation clock, even after a delayed run-loop turn.
-        var timing = presentation.animation ?? MoonParkAnimation(reason: presentation.reason, at: time)
-        timing.setHovered(hovered, at: time)
-        timing.advance(to: time)
-        if timing.isFinished(at: time, reduceMotion: reduceMotion) {
-            parked = nil
-            parkedShader = nil
-            animation = MoonAnimation()
-            if isAwaitingResult { animation.waitForTranscription(at: time) }
-            return nil
-        }
-        do {
-            let frame = try presentation.motion.presentation(age: timing.age(at: time), reason: presentation.reason,
-                departureAge: timing.departureAge(at: time), reduceMotion: reduceMotion)
-            if startsPresentation {
-                presentation.animation = timing
-                parked = presentation
-            }
-            parkedShader = frame.shader
-            return frame
-        } catch {
-            parked = nil
-            parkedShader = nil
-            animation = MoonAnimation()
-            dictationLog.error("Park could not be drawn: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private func present(on screen: NSScreen, at time: TimeInterval, label: String, reposition: Bool = true) {
-        self.screen = screen
-        canvas.setAccessibilityLabel(label)
-        let frame = screen.visibleFrame
-        if reposition {
-            panel.setFrameOrigin(NSPoint(x: (frame.midX - 48).rounded(), y: frame.minY + Self.bottomMargin - 20))
-        }
+    private func present(on screen: NSScreen) {
+        guard displaysPanel else { return }
         if !panel.isVisible {
-            appearedAt = time
-            entranceStart = nil
-            coin.alphaValue = 0
-            guard canvas.prepareFrame() else { return }
+            self.screen = screen
+            let frame = screen.visibleFrame
+            let pillBottom = RecordingIndicatorDrawing.canvasSize.height - RecordingIndicatorDrawing.capsuleCenter.y
+                - RecordingIndicatorModel.Layout.pillHeight / 2
+            panel.setFrameOrigin(NSPoint(x: (frame.midX - RecordingIndicatorDrawing.canvasSize.width / 2).rounded(),
+                                         y: frame.minY + Self.bottomMargin - pillBottom))
+            drawnKey = nil
+            draw()
             panel.orderFrontRegardless()
         }
-        canvas.setActive(true)
-        canvas.redraw()
+        startDisplayLink()
     }
 
-    private func drawing(at time: TimeInterval) -> MoonCanvasView.Drawing? {
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if let frame = parkPresentation(at: time,
-            hovered: coin.convert(coin.bounds, to: nil).contains(panel.convertPoint(fromScreen: NSEvent.mouseLocation)),
-            reduceMotion: reduceMotion, startsPresentation: !canvas.isPreparingFrame) {
-            coin.alphaValue = frame.opacity
-            return frame.drawing
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = view.displayLink(target: displayLinkTarget, selector: #selector(DisplayLinkTarget.fire(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        lastTimestamp = CACurrentMediaTime()
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        lastTimestamp = nil
+    }
+
+    private func tick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt = min(0.05, max(0.001, now - (lastTimestamp ?? now)))
+        lastTimestamp = now
+        advance(by: dt)
+    }
+
+    /// One display frame: the level pipeline, the model, and a draw only if the picture changed.
+    func advance(by dt: Double) {
+        if model.state.isLive {
+            analyzer.process(meanSquare: pendingSamples > 0 ? pendingSquares / Double(pendingSamples) : nil, dt: dt)
+            listeningClock += dt
+            let level = levelOverride?(listeningClock) ?? (level: analyzer.level, isOpen: analyzer.isOpen)
+            model.level = level.level
+            model.gateIsOpen = level.isOpen
         }
-        animation.advance(to: time)
-        let age = time - animation.beganAt
-        if animation.state == .hidden {
-            if let pending = pendingPark {
-                pendingPark = nil
-                presentPark(pending, at: time, coinHasLeft: true)
-                if parked != nil { return drawing(at: time) }
-            }
-            canvas.setActive(false)
+        pendingSquares = 0
+        pendingSamples = 0
+        model.reduceMotion = reducesMotion
+        model.hovered = displaysPanel && panel.isVisible && pointerIsOverCapsule()
+        let previous = model.state
+        model.update(by: dt)
+        if model.state != previous { stateChanged() }
+        if let pendingPark, !Self.holdsPark(model.state) { presentPark(pendingPark) }
+        draw()
+    }
+
+    private func draw() {
+        guard displaysPanel else { return }
+        guard let frame = model.frame() else {
+            view.layer?.contents = nil
+            drawnKey = nil
+            stopDisplayLink()
             panel.orderOut(nil)
-            smoke = nil
-            return nil
+            return
         }
-        if entranceStart == nil, !canvas.isPreparingFrame { entranceStart = time }
-        let shownAt = entranceStart ?? time
-        let opacity: Double
-        switch animation.state {
-        case .smoke: opacity = MoonAnimation.smokeOpacity(after: age)
-        case .fading: opacity = 1 - Self.bezier(min(1, age / 0.12), first: CGPoint(x: 0.42, y: 0), second: CGPoint(x: 1, y: 1))
-        default: opacity = MoonEntranceAnimation.frame(after: time - max(appearedAt, shownAt)).opacity
-        }
-        coin.alphaValue = opacity
-        if animation.state == .smoke, let smoke { return .smoke(smoke, fraction: age / MoonAnimation.smokeDuration) }
-        var frame = MoonFrame()
-        frame.time = Float(MoonAnimation.shaderTime(elapsed: time - clockOrigin, reduceMotion: reduceMotion))
-        frame.level = Float(animation.level)
-        frame.warning = Float(animation.warning)
-        let entrance = MoonEntranceAnimation.frame(after: time - max(animation.beganAt, shownAt))
-        frame.formation = animation.state == .listening ? Float(entrance.formation) : 1
-        if animation.state == .transcribing { frame.loading = 3 }
-        return .shader(frame)
-    }
-
-    #if DEBUG || MOON_DIAGNOSTICS
-    /// Draws the actual coin layer tree at a fixed instant without ordering a window or starting app services.
-    func captureEntrance(after age: Double, level: Double, reduceMotion: Bool = false) throws -> MoonBitmap {
-        let entrance = MoonEntranceAnimation.frame(after: age)
-        var frame = MoonFrame()
-        frame.time = Float(MoonAnimation.shaderTime(elapsed: age, reduceMotion: reduceMotion))
-        frame.level = Float(level)
-        frame.formation = Float(entrance.formation)
-        let bitmap = try MoonRenderer.shared.get().render(frame, pixels: 112)
-        return try captureCoin(bitmap: bitmap, opacity: entrance.opacity)
-    }
-
-    /// Composites a diagnostic bitmap through the production coin layers at 2x.
-    func captureCoin(bitmap: MoonBitmap, opacity: Double) throws -> MoonBitmap {
-        container.wantsLayer = true
-        guard let layer = container.layer, let coinLayer = coin.layer else { throw MoonRenderingError.imageCreation }
+        let scale = scaleOverride ?? Double(max(1, panel.backingScaleFactor))
+        let key = frame.drawKey(scale: scale) + [scale]
+        guard key != drawnKey, let image = RecordingIndicatorDrawing.image(frame, scale: scale) else { return }
+        drawnKey = key
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.contentsScale = 2
-        coinLayer.contentsScale = 2
-        canvas.layer?.contentsScale = 2
-        canvas.layer?.contents = try bitmap.image()
-        coinLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        coinLayer.position = CGPoint(x: 48, y: 48)
-        coinLayer.setAffineTransform(.identity)
-        coin.alphaValue = opacity
+        view.layer?.contentsScale = scale
+        view.layer?.contents = image
         CATransaction.commit()
-        CATransaction.flush()
-        panel.layoutIfNeeded()
-        container.layoutSubtreeIfNeeded()
-        let pixels = 192
-        guard let representation = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-            bytesPerRow: 0, bitsPerPixel: 0) else { throw MoonRenderingError.imageCreation }
-        representation.size = container.bounds.size
-        container.cacheDisplay(in: container.bounds, to: representation)
-        guard let captured = representation.cgImage else { throw MoonRenderingError.imageCreation }
-        var bytes = [UInt8](repeating: 0, count: pixels * pixels * 4)
-        try bytes.withUnsafeMutableBytes { memory in
-            guard let context = CGContext(data: memory.baseAddress, width: pixels, height: pixels,
-                bitsPerComponent: 8, bytesPerRow: pixels * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw MoonRenderingError.imageCreation }
-            context.setFillColor(CGColor(srgbRed: 41.0 / 255, green: 41.0 / 255, blue: 41.0 / 255, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: pixels, height: pixels))
-            context.draw(captured, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
-        }
-        return MoonBitmap(width: pixels, height: pixels, bytes: bytes)
     }
-    #endif
 
-    private static func bezier(_ progress: Double, first: CGPoint, second: CGPoint) -> Double {
-        func coordinate(_ fraction: Double, _ first: Double, _ second: Double) -> Double {
-            let complement = 1 - fraction
-            return 3 * complement * complement * fraction * first + 3 * complement * fraction * fraction * second + fraction * fraction * fraction
-        }
-        var lower = 0.0, upper = 1.0
-        for _ in 0..<20 {
-            let middle = (lower + upper) / 2
-            if coordinate(middle, first.x, second.x) < progress { lower = middle } else { upper = middle }
-        }
-        return coordinate((lower + upper) / 2, first.y, second.y)
+    private var reducesMotion: Bool { reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private func pointerIsOverCapsule() -> Bool {
+        let point = view.convert(panel.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let center = RecordingIndicatorDrawing.capsuleCenter
+        return abs(point.x - center.x) <= max(RecordingIndicatorModel.Layout.circle, model.width) / 2
+            && abs((view.bounds.height - point.y) - center.y) <= RecordingIndicatorModel.Layout.pillHeight / 2
     }
+}
+
+/// The indicator's drawing surface: layer contents set once per changed frame. VoiceOver reads it as an image.
+private final class RecordingIndicatorView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.magnificationFilter = .nearest
+        layer?.minificationFilter = .nearest
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+}
+
+/// The display link's target. The link is added to the main run loop, so it fires on the main actor.
+@MainActor private final class DisplayLinkTarget: NSObject {
+    private let action: (CADisplayLink) -> Void
+    init(_ action: @escaping (CADisplayLink) -> Void) { self.action = action }
+    @objc func fire(_ link: CADisplayLink) { action(link) }
 }
 
 private final class HeadsUpDisplayPanel: NSPanel {

@@ -29,8 +29,19 @@ public struct MoonSetupAnimation: Sendable {
             phase = 1 + 0.5 * min(1, max(0, (time - completedAt) / 0.8))
             if time - completedAt > 1.8 { aim(2, at: time) }
         }
-        return (previousShape, nextShape, MoonAnimation.setupTransition(after: time - transitionAt), phase)
+        return (previousShape, nextShape, Self.transition(after: time - transitionAt), phase)
     }
+
+    public static let transitionDuration = 0.950
+
+    /// The change from one setup object to the next, eased in and out.
+    public static func transition(after seconds: Double) -> Double {
+        let fraction = min(1, max(0, seconds / transitionDuration))
+        return fraction < 0.5 ? 4 * fraction * fraction * fraction : 1 - pow(-2 * fraction + 2, 3) / 2
+    }
+
+    /// Reduce Motion freezes the shader clock at two seconds, as in the approved drawing.
+    public static func shaderTime(elapsed: Double, reduceMotion: Bool) -> Double { reduceMotion ? 2 : elapsed }
 
     private mutating func aim(_ shape: Int, at time: Double) {
         guard nextShape != shape else { return }
