@@ -4,6 +4,32 @@ import Carbon.HIToolbox
 import DictationCore
 import TextProcessing
 
+extension InsertionTarget {
+    var isChromiumBased: Bool {
+        if ChromiumApplicationDetector.isChromiumBased(bundleIdentifier: bundleIdentifier, frameworkNames: []) { return true }
+        let application = NSRunningApplication(processIdentifier: processIdentifier)
+        let frameworks = application?.bundleURL.map {
+            (try? FileManager.default.contentsOfDirectory(atPath: $0.appendingPathComponent("Contents/Frameworks").path)) ?? []
+        } ?? []
+        return ChromiumApplicationDetector.isChromiumBased(bundleIdentifier: bundleIdentifier, frameworkNames: frameworks)
+    }
+
+    /// Blink exposes writable AXSelectedText on HTML text areas that can acknowledge a write without inserting.
+    /// Check the field's role and document ancestry so native fields in the same application keep their own route.
+    func isChromiumWebTextArea(_ field: AXUIElement) -> Bool {
+        guard Accessibility.string(field, kAXRoleAttribute) == kAXTextAreaRole, isChromiumBased else { return false }
+        var node = field
+        for _ in 0..<24 {
+            guard let parent = Accessibility.element(node, kAXParentAttribute),
+                  let role = Accessibility.string(parent, kAXRoleAttribute) else { return false }
+            if role == "AXWebArea" { return true }
+            if role == kAXWindowRole || role == kAXApplicationRole { return false }
+            node = parent
+        }
+        return false
+    }
+}
+
 /// The selection Edit Mode will rewrite, captured when the Edit shortcut was pressed.
 @MainActor struct CapturedSelection {
     enum Method { case accessibility, copy }
@@ -90,7 +116,7 @@ import TextProcessing
         } else if snapshot.length == 0 {
             // Accessibility reports an empty selection outright; a copy would only take the current line.
             return .failure(.noSelection)
-        } else if isChromiumBased(target) {
+        } else if target.isChromiumBased {
             switch await copySelection(in: target) {
             case .selection(let text):
                 selected = text
@@ -125,14 +151,6 @@ import TextProcessing
         let copied = await copySelection(in: selection.target)
         guard selection.target.isStillFocused() else { return .focusMoved }
         return copied == .selection(selection.text) ? .proceed : .selectionChanged
-    }
-
-    private static func isChromiumBased(_ target: InsertionTarget) -> Bool {
-        let application = NSRunningApplication(processIdentifier: target.processIdentifier)
-        let frameworks = application?.bundleURL.map {
-            (try? FileManager.default.contentsOfDirectory(atPath: $0.appendingPathComponent("Contents/Frameworks").path)) ?? []
-        } ?? []
-        return ChromiumApplicationDetector.isChromiumBased(bundleIdentifier: target.bundleIdentifier, frameworkNames: frameworks)
     }
 
     /// Posts Command-C, waits for the clipboard to change, reads it, and puts the previous clipboard back.

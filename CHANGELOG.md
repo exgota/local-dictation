@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1 (December 8, 2026)
+
+- The first dictation into a web text area in Chrome or an Electron app now goes straight to paste. On an
+  8 GB A18 Pro MacBook, the median time from the start of insertion to the complete text in a fresh field
+  fell from 609 to 91 ms in Chrome and from 617 to 79 ms in Electron, across five trials per version and editor.
+- With on-device Repair selected, the Default and Chat profiles use a bundled Hex model to remove fillers and
+  repeated starts. It also works on Macs where Apple Intelligence is unavailable. Choose Off in Settings → AI
+  to skip cleanup. The bundled helper and model add about 137 MB before compression.
+- Names on screen prepares supported Electron windows when you switch to them, so names visible on the page
+  can reach the vocabulary booster when you start dictating.
+
 ## 2.0 (December 8, 2026)
 
 ### Recognition and vocabulary

@@ -145,9 +145,18 @@ import TranscriptHistory
         let coordinator = TranscriptRepairCoordinator { stage, failure in
             dictationLog.notice("repair stage=\(stage.rawValue) failure=\(failure)")
         }
-        let result = await coordinator.repair(request, context: context, cloud: cloud, local: local, recognizedAt: recognizedAt)
+        var repairInput = request
+        if allowed.cleanupTagger, !Task.isCancelled, !request.text.isEmpty,
+           let tagged = await HexCleanupRuntime.shared.clean(request.text, protectedTerms: request.glossary + prepared.snippets.map(\.trigger)),
+           !tagged.isEmpty, tagged != request.text {
+            guard !Task.isCancelled, currentPermission().cleanupTagger,
+                  request.glossary.isEmpty || settings.configuration.vocabularyCorrectionsEnabled else { return prepared.finalText }
+            repairInput = .init(text: tagged, vocabulary: request.vocabulary, customTerms: request.glossary)
+        }
+        let result = await coordinator.repair(repairInput, context: context, cloud: cloud, local: local, recognizedAt: recognizedAt)
         let finalPermission = currentPermission()
         guard finalPermission != .init(), allowed.cloud == finalPermission.cloud,
+              repairInput.text == request.text || (!Task.isCancelled && finalPermission.cleanupTagger),
               request.glossary.isEmpty || settings.configuration.vocabularyCorrectionsEnabled else { return prepared.finalText }
         return VoiceSnippetExpander.expand(result, snippets: prepared.snippets)
     }

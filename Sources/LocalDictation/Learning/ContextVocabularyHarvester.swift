@@ -45,6 +45,24 @@ enum ContextVocabularyHarvester {
     static let maximumDescendantProcesses = 64
     static let maximumRecentFiles = 12
 
+    /// Electron debounces manual accessibility for two seconds. Request the tree when the
+    /// application becomes active. No window, field or text is read until dictation starts.
+    @MainActor static func prepareAccessibility(processIdentifier: pid_t, bundleIdentifier: String?,
+                                                configuration: DictationConfiguration) {
+        guard configuration.vocabularyBoostingEnabled, !configuration.modelProcessingRestricted,
+              WindowStaticText.requiresTreeEnablement(bundleIdentifier), !IsSecureEventInputEnabled(),
+              TranscriptRepairContext(bundleIdentifier: bundleIdentifier,
+                                      profile: configuration.profiles.profile(forBundleIdentifier: bundleIdentifier),
+                                      wasSecure: false, secureInput: false,
+                                      excludedApplications: configuration.textRepair.excludedApplications).permitsRepair else { return }
+        DispatchQueue.global(qos: .utility).async {
+            guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier else { return }
+            let application = AXUIElementCreateApplication(processIdentifier)
+            guard AXUIElementSetMessagingTimeout(application, messagingTimeout) == .success else { return }
+            Accessibility.enableTree(of: application, processIdentifier: processIdentifier)
+        }
+    }
+
     /// The request for a dictation into `target`. Without a target, or where the target fails a protection, no
     /// vocabulary is offered.
     @MainActor static func request(

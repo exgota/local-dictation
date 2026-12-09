@@ -12,6 +12,7 @@ mkdir -p "$application/Contents/MacOS" "$application/Contents/Frameworks" "$appl
 cp .build/release/LocalDictation "$application/Contents/MacOS/LocalDictation"
 rsync -a .build/release/Sparkle.framework "$application/Contents/Frameworks/"
 rsync -a .build/release/LocalDictation_MoonRendering.bundle "$application/Contents/Resources/"
+python3 Tools/package_hex_cleanup.py "$application/Contents"
 cp Packaging/Info.plist "$application/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.exgota.LocalDictation.LearningTest" \
   -c "Set :CFBundleName Local Dictation Learning Test" "$application/Contents/Info.plist"

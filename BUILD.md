@@ -25,6 +25,32 @@ swift build -c release -Xswiftc -DMOON_DIAGNOSTICS
 
 A fresh process does not imply a cold system shader cache. The timing flag is excluded from ordinary release builds.
 
+## Local cleanup model and helper
+
+The app packaging scripts include the arm64 Hex 3.6.0 headless evaluator and the INT8 Core ML
+CleanupTagger v3.1 model. The first packaging run downloads the two upstream release archives
+(about 72 MB total) to `.build/hex-cleanup-archives/`. The packaging tool checks their SHA-256,
+the original app signature and signer, and the individual model files. It re-signs the standalone
+helper with the app's build identity. Model weights and executables stay out of the checkout's tracked files.
+
+For an unbundled SwiftPM diagnostic executable, prepare its products directory once:
+
+```sh
+python3 Tools/package_hex_cleanup.py .build/release
+```
+
+For an offline build, place `hex-3.6.0-macos-arm64.zip` and `HexCleanupTagger-3-macos.zip` in
+the cache before packaging. To package from another local archive directory with downloads disabled:
+
+```sh
+python3 Tools/package_hex_cleanup.py .build/release --offline --archive-directory /path/to/archives
+```
+
+The helper uses anonymous pipes for transcripts and runs with network access denied. Its first warmup
+compiles the model under `~/Library/Caches/com.exgota.LocalDictation/HexCleanup/`. Each request uses
+Parakeet, prose style, the upstream safety decoder and the terms supplied by Local Dictation. A failed
+or unavailable helper leaves the text on the app's fallback path.
+
 ## Setup comparison renders
 
 The debug build can render the production setup view without creating permission, model, recording or command

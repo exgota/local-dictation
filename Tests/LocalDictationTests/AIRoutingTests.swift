@@ -320,6 +320,16 @@ final class AIRoutingTests: XCTestCase {
         coordinator.showSelection(in: popUp)
         XCTAssertEqual(popUp.titleOfSelectedItem, "Model 7")
         XCTAssertFalse(popUp.menu!.items.contains { $0.title == "Apple Intelligence" }, "Unsupported Macs omit Apple Intelligence")
+        for availability in [AppleIntelligenceAvailability.unsupported, .disabledInSystemSettings] {
+            let repair = AIRoutePopUpButton.Contents(purpose: .repair, route: .off, selectedModel: nil,
+                                                    availability: availability, sections: [])
+            coordinator.contents = repair
+            let menu = coordinator.makeMenu()
+            let cleanup = try XCTUnwrap(menu.items.firstIndex { $0.title == "On-device cleanup" })
+            XCTAssertTrue(menu.items[cleanup].isEnabled)
+            menu.performActionForItem(at: cleanup)
+            XCTAssertEqual(chosen, .appleIntelligence)
+        }
         let more = try XCTUnwrap(popUp.menu!.items.first { $0.title == "More Models" }?.submenu)
         XCTAssertEqual(more.items.map { $0.isSeparatorItem ? "—" : $0.title }, ["Vendor 0", "Vendor 1", "Vendor 2", "—", "Other Model…"])
     }

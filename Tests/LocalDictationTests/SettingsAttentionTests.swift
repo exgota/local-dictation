@@ -150,10 +150,10 @@ import XCTest
         // The menu sends its action through the application object, which no earlier test is certain to have created.
         _ = NSApplication.shared
         var route = AIRoute.appleIntelligence, writes = 0
-        let contents = AIRoutePopUpButton.Contents(purpose: .repair, route: route, selectedModel: nil,
+        let contents = AIRoutePopUpButton.Contents(purpose: .selectionEdit, route: route, selectedModel: nil,
                                                    availability: .disabledInSystemSettings, sections: [])
         let hosting = NSHostingController(rootView: Form {
-            LabeledContent("Repair:") {
+            LabeledContent("Edit selection") {
                 AIRoutePopUpButton(contents: contents, choose: { route = $0; writes += 1 }, addProvider: {},
                                    enterModelIdentifier: { _ in }).fixedSize()
             }
@@ -173,8 +173,8 @@ import XCTest
         XCTAssertEqual(button.titleOfSelectedItem, "Apple Intelligence")
         menu.performActionForItem(at: intelligence)
         XCTAssertEqual(writes, 0)
-        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == "Off" }))
-        XCTAssertEqual(route, .off)
+        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == "Same as Repair" }))
+        XCTAssertEqual(route, .followRepair)
         XCTAssertEqual(writes, 1)
     }
 }

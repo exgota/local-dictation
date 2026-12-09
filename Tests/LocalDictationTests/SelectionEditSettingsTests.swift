@@ -156,7 +156,7 @@ final class SelectionEditSettingsTests: XCTestCase {
         }
         for (mode, permitsLocal): (TextRepairMode, Bool) in [(.off, false), (.appleIntelligence, true)] {
             configuration.textRepair.mode = mode
-            XCTAssertEqual(current(.repair), .init(local: permitsLocal))
+            XCTAssertEqual(current(.repair), .init(local: permitsLocal, cleanupTagger: permitsLocal))
             let selection = current(.selectionEdit)
             XCTAssertFalse(selection.local)
             XCTAssertEqual(selection.cloud?.endpoint.provider, .anthropic)

@@ -123,6 +123,15 @@ import os
         recorder.onMaximumDurationReached = { [weak self] in self?.maximumDurationReached() }
         recorder.onCaptureInterrupted = { [weak self] error in self?.finishRecording(interruption: error) }
 
+        model.$state.combineLatest(settings.$configuration)
+            .map { state, configuration in
+                state == .ready && !configuration.modelProcessingRestricted && configuration.textRepair.mode == .appleIntelligence
+            }
+            .removeDuplicates()
+            .filter { $0 }
+            .sink { _ in Task(priority: .utility) { await HexCleanupRuntime.shared.warmup() } }
+            .store(in: &subscriptions)
+
         settings.$configuration
             .map(\.hotkeyConfiguration)
             .removeDuplicates()
@@ -151,6 +160,15 @@ import os
         secureInput.$holder.sink { [weak self] holder in self?.secureInputChanged(holder) }.store(in: &subscriptions)
         installHotkeysWhenPermitted()
         let workspace = NSWorkspace.shared.notificationCenter
+        workspace.publisher(for: NSWorkspace.didActivateApplicationNotification).map { _ in () }.prepend(())
+            .combineLatest(settings.$configuration, permissions.$accessibilityGranted)
+            .receive(on: RunLoop.main)
+            .sink { _, configuration, granted in
+                guard granted, let active = NSWorkspace.shared.frontmostApplication else { return }
+                ContextVocabularyHarvester.prepareAccessibility(processIdentifier: active.processIdentifier,
+                                                                bundleIdentifier: active.bundleIdentifier,
+                                                                configuration: configuration)
+            }.store(in: &subscriptions)
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.publishTapState() }
         }
