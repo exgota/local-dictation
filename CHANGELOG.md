@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0 (December 7, 2026)
+## 2.0 (December 8, 2026)
 
 ### Recognition and vocabulary
 
