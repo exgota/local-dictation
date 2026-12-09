@@ -151,6 +151,15 @@ import os
         secureInput.$holder.sink { [weak self] holder in self?.secureInputChanged(holder) }.store(in: &subscriptions)
         installHotkeysWhenPermitted()
         let workspace = NSWorkspace.shared.notificationCenter
+        workspace.publisher(for: NSWorkspace.didActivateApplicationNotification).map { _ in () }.prepend(())
+            .combineLatest(settings.$configuration, permissions.$accessibilityGranted)
+            .receive(on: RunLoop.main)
+            .sink { _, configuration, granted in
+                guard granted, let active = NSWorkspace.shared.frontmostApplication else { return }
+                ContextVocabularyHarvester.prepareAccessibility(processIdentifier: active.processIdentifier,
+                                                                bundleIdentifier: active.bundleIdentifier,
+                                                                configuration: configuration)
+            }.store(in: &subscriptions)
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.publishTapState() }
         }

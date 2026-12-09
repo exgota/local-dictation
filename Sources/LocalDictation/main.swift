@@ -247,11 +247,12 @@ let commandLineArguments = Array(CommandLine.arguments.dropFirst()).filter { !$0
 #if MOON_DIAGNOSTICS
 // A Finder launch or malformed invocation of the disposable bundle must never start the regular application.
 if Bundle.main.bundleIdentifier == LiveGUIVerification.bundleIdentifier {
-    guard commandLineArguments.count == 2, commandLineArguments.first == "--verify-live-gui" else { exit(64) }
+    guard commandLineArguments.count == 2, ["--verify-live-gui", "--verify-screen-name"].contains(commandLineArguments[0]) else { exit(64) }
     let application = NSApplication.shared
     application.setActivationPolicy(.prohibited)
     Task { @MainActor in
-        exit(await LiveGUIVerification.run(directory: URL(fileURLWithPath: commandLineArguments[1], isDirectory: true)))
+        exit(await LiveGUIVerification.run(directory: URL(fileURLWithPath: commandLineArguments[1], isDirectory: true),
+                                           screenNameOnly: commandLineArguments[0] == "--verify-screen-name"))
     }
     application.run()
     exit(1)

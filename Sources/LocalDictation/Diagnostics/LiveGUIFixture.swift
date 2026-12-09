@@ -34,7 +34,7 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
     var pid: pid_t { application.processIdentifier }
     var isWeb: Bool { kind == .chrome || kind == .electron }
 
-    static func launch(_ kind: Kind, in directory: URL, context: Bool = false) async throws -> Self {
+    static func launch(_ kind: Kind, in directory: URL, context: Bool = false, coldAccessibility: Bool = false) async throws -> Self {
         let marker = "Fixture-" + UUID().uuidString
         let root = directory.appendingPathComponent(marker, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -61,7 +61,8 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
             try html(marker: marker, context: context).write(to: page, atomically: true, encoding: .utf8)
             configuration.arguments = ["--user-data-dir=" + root.appendingPathComponent("profile").path, "--no-first-run",
                 "--no-default-browser-check", "--disable-search-engine-choice-screen", "--disable-background-networking",
-                "--disable-sync", "--password-store=basic", "--use-mock-keychain", "--force-renderer-accessibility"]
+                "--disable-sync", "--password-store=basic", "--use-mock-keychain"]
+            if !coldAccessibility { configuration.arguments.append("--force-renderer-accessibility") }
             if kind == .chrome {
                 executable = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome")
                 configuration.arguments.append("--app=" + page.absoluteString)
@@ -97,7 +98,12 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
         let fixture = Self(kind: kind, application: application, document: documents.first, marker: marker, webPage: webPage)
         do {
             try await fixture.activate()
-            if fixture.isWeb {
+            if coldAccessibility {
+                try await waitForGUIObservation("Electron did not acknowledge DOM field focus.", timeout: 10) {
+                    (try? fixture.window()).flatMap { Accessibility.string($0, kAXTitleAttribute) }?.hasSuffix("|field-ready|") == true
+                }
+            }
+            if fixture.isWeb && !coldAccessibility {
                 Accessibility.enableTree(of: AXUIElementCreateApplication(fixture.pid), processIdentifier: fixture.pid)
                 try await waitForGUIObservation("The scratch web field did not receive focus.", timeout: 10) {
                     (try? fixture.field()).flatMap { Accessibility.string($0, kAXRoleAttribute) } == kAXTextAreaRole
@@ -225,10 +231,16 @@ struct LiveGUIFailure: Error, CustomStringConvertible {
     private static func html(marker: String, context: Bool, encodedSelection: String = "") -> String {
         """
         <!doctype html><meta charset="utf-8"><title>\(marker)|W10=|</title>
-        \(context ? "<p>ZorblaxianKestrel QuasitronPipeline</p>" : "")
+        \(context ? "<p>ZorblaxianKestrel QuasitronPipeline</p><p>Try Wispr today.</p>" : "")
         <form><textarea autofocus aria-label="Verification input"></textarea></form>
         <script>
         const field = document.querySelector('textarea'), form = field.form, submissions = [];
+        if (\(context ? "true" : "false")) {
+          window.addEventListener('pageshow', () => requestAnimationFrame(() => {
+            field.focus();
+            if (document.activeElement === field && field.value === '') document.title += '|field-ready|';
+          }));
+        }
         let pasteTime = null;
         const encodedSelection = '\(encodedSelection)';
         if (encodedSelection) {

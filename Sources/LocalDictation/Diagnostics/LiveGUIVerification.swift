@@ -57,7 +57,7 @@ import os
     private let transcript = "The scratch text has arrived."
     private init(directory: URL) { self.directory = directory }
 
-    static func run(directory: URL) async -> Int32 {
+    static func run(directory: URL, screenNameOnly: Bool = false) async -> Int32 {
         let output = directory.standardizedFileURL.resolvingSymlinksInPath()
         // The launcher allocates an empty run directory. Two invocations may not drive the desktop together.
         guard output.deletingLastPathComponent().path == root.path,
@@ -67,7 +67,13 @@ import os
         defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { return 1 }
         let verification = LiveGUIVerification(directory: output)
-        do { try await verification.exercise() }
+        let previous = NSWorkspace.shared.frontmostApplication
+        do {
+            if screenNameOnly {
+                try requireGUIObservation(AXIsProcessTrusted(), "Screen name verification needs Accessibility.")
+                try await verification.verifyScreenName()
+            } else { try await verification.exercise() }
+        }
         catch { verification.record("verification prerequisites", "fail", String(describing: error)) }
         for fixture in verification.fixtures.reversed() where !fixture.application.isTerminated {
             _ = fixture.application.forceTerminate()
@@ -75,6 +81,7 @@ import os
                 try await waitForGUIObservation("Scratch process did not exit.", timeout: 5) { fixture.application.isTerminated }
             } catch { verification.record("close " + fixture.kind.rawValue, "fail", String(describing: error)) }
         }
+        if screenNameOnly { _ = previous?.activate(options: []) }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -259,6 +266,36 @@ import os
         guard case .inserted = result else { throw LiveGUIFailure("Smart insertion failed. " + evidence) }
         try requireGUIObservation(try editor.value() == "We work together today.", "Wrong mid-sentence spacing or capitalization. " + evidence)
         return "Chat capitalization enabled. Observed exactly: We work together today."
+    }
+
+    /// Exercise T3's Chromium reading policy inside a disposable Electron process. The
+    /// product enables the accessibility tree. The test never opens the user's T3 window.
+    private func verifyScreenName() async throws {
+        let editor = try await LiveGUIFixture.launch(.electron, in: directory, context: true, coldAccessibility: true)
+        fixtures.append(editor)
+        _ = try editor.window()
+        var configuration = DictationConfiguration()
+        configuration.vocabularyBoostingEnabled = true
+        ContextVocabularyHarvester.prepareAccessibility(processIdentifier: editor.pid, bundleIdentifier: "com.t3tools.t3code",
+                                                        configuration: configuration)
+        // Model time spent looking at the application before starting dictation. The real
+        // activation observer and recorder never wait for this timer.
+        try await Task.sleep(for: .milliseconds(2500))
+        guard let current = InsertionTarget.current(), current.processIdentifier == editor.pid else {
+            throw LiveGUIFailure("The isolated Electron application did not retain focus.")
+        }
+        let target = InsertionTarget(processIdentifier: editor.pid, applicationName: "Electron fixture",
+                                     bundleIdentifier: "com.t3tools.t3code", focusedElement: current.focusedElement,
+                                     wasSecure: current.wasSecure)
+        var request = ContextVocabularyHarvester.request(for: target, configuration: configuration, learned: .init(), manualTerms: [])
+        let observation = OSAllocatedUnfairLock(initialState: "No window sample.")
+        request.observeWindowReading = { detail in observation.withLock { $0 = detail } }
+        let terms = await ContextVocabularyHarvester.provider(for: request)()
+        let capturedRole = current.focusedElement.flatMap { Accessibility.string($0, kAXRoleAttribute) } ?? "none"
+        let detail = "Initial AX role \(capturedRole). " + observation.withLock { $0 }
+        try requireGUIObservation((try? editor.value()) == "", "Empty scratch field could not be verified. " + detail)
+        try requireGUIObservation(terms.contains("Wispr"), "Visible name missing from ranked terms. " + detail)
+        record("Electron visible name", "pass", "Wispr reached the booster term list from the page. " + detail)
     }
 
     private func context(_ kind: LiveGUIFixture.Kind) async throws -> String {
