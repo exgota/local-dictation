@@ -38,7 +38,7 @@ struct RepairEndpoint: Hashable, Sendable {
 
     enum ValidationError: String, Error {
         case malformed = "Enter a URL that starts with http:// or https://"
-        case insecure = "Use https:// for servers outside your local network"
+        case insecure = "Use https:// unless the server runs on this Mac"
     }
 
     static func validate(_ input: String) -> Result<URL, ValidationError> {
@@ -50,7 +50,7 @@ struct RepairEndpoint: Hashable, Sendable {
               !trimmed.contains("\\"), parts.percentEncodedHost?.contains("%") == false,
               parts.port.map({ (1...65535).contains($0) }) ?? true
         else { return .failure(.malformed) }
-        if scheme == "http", !isLocal(host) { return .failure(.insecure) }
+        if scheme == "http", !isLoopback(host) { return .failure(.insecure) }
         parts.scheme = scheme
         parts.host = host
         if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
@@ -62,27 +62,22 @@ struct RepairEndpoint: Hashable, Sendable {
         return .success(url)
     }
 
-    private static func isLocal(_ host: String) -> Bool {
+     /// Plain HTTP is allowed only to this Mac, so transcripts and keys never cross the network unencrypted.
+    private static func isLoopback(_ host: String) -> Bool {
         let name = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if name == "localhost" { return true }
         var ipv4 = in_addr()
         if inet_aton(name, &ipv4) != 0 {
             // Reject noncanonical numeric forms, which URL loaders may interpret differently.
             guard inet_pton(AF_INET, name, &ipv4) == 1 else { return false }
-            let bits = UInt32(bigEndian: ipv4.s_addr)
-            return bits >> 24 == 127 || bits >> 24 == 10 || bits >> 20 == 0xac1
-                || bits >> 16 == 0xc0a8 || bits >> 16 == 0xa9fe
+            return UInt32(bigEndian: ipv4.s_addr) >> 24 == 127
         }
         var ipv6 = in6_addr()
-        if inet_pton(AF_INET6, name, &ipv6) == 1 {
-            return withUnsafeBytes(of: ipv6) { bytes in
-                (bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1)
-                    || bytes[0] & 0xfe == 0xfc || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80)
-            }
-        }
-        return name.hasSuffix(".local") || name.wholeMatch(of: /^[a-z0-9][a-z0-9-]*$/) != nil
+        guard inet_pton(AF_INET6, name, &ipv6) == 1 else { return false }
+        return withUnsafeBytes(of: ipv6) { bytes in bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1 }
     }
 
-    func request(path: String, key: String?, timeout: TimeInterval) -> URLRequest {
+   func request(path: String, key: String?, timeout: TimeInterval) -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         if provider == .anthropic {
             request.setValue(key, forHTTPHeaderField: "x-api-key")

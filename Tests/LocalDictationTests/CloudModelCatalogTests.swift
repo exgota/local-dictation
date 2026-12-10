@@ -9,11 +9,15 @@ final class CloudModelCatalogTests: XCTestCase {
         return CloudModelCatalog.parse(page, provider: provider, today: "2026-12-03")
     }
 
-    func testPlainHTTPIsRestrictedToLocalAddressesAndRejectsAmbiguousAuthorities() throws {
-        let locals = ["localhost", "studio", "studio.local", "127.0.0.1", "[::1]", "192.168.1.20", "10.0.1.1",
-                      "172.31.1.2", "169.254.1.2", "[fd01::1]", "[fe80::1]"]
-        for host in locals { XCTAssertNoThrow(try RepairEndpoint.validate("http://" + host + ":8000/v1").get(), host) }
-        for host in ["example.com", "1.1.1.1", "[2606:4700:4700::1111]", "172.32.0.1", "0x7f000001", "2130706433"] {
+    func testPlainHTTPIsRestrictedToLoopbackAndRejectsAmbiguousAuthorities() throws {
+        for host in ["localhost", "LOCALHOST", "127.0.0.1", "127.1.2.3", "[::1]"] {
+            XCTAssertNoThrow(try RepairEndpoint.validate("http://" + host + ":8000/v1").get(), host)
+            XCTAssertNoThrow(try RepairEndpoint.validate("https://" + host + ":8000/v1").get(), host)
+        }
+        for host in ["studio", "studio.local", "192.168.1.20", "10.0.1.1", "172.31.1.2", "169.254.1.2", "[fd01::1]",
+                     "[fe80::1]", "localhost.example.com", "example.localhost", "[::ffff:127.0.0.1]",
+                     "example.com", "1.1.1.1", "[2606:4700:4700::1111]", "172.32.0.1", "0x7f000001", "2130706433"] {
+            XCTAssertNoThrow(try RepairEndpoint.validate("https://" + host + "/v1").get(), host)
             XCTAssertEqual(RepairEndpoint.validate("http://" + host + "/v1"), .failure(.insecure), host)
         }
         for url in ["https:", "file:///tmp", "https://user:secret@example.com", "http://localhost?key=anything",

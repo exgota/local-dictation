@@ -159,16 +159,18 @@ final class AIRoutingTests: XCTestCase {
         XCTAssertTrue(configuration.usesCredential(local.account))
         configuration.removeProvider(CloudRepairProvider.custom.endpoint(customURL: "http://localhost:11434/other/v1")!, availability: .available)
         XCTAssertFalse(configuration.usesCredential(local.account))
-        XCTAssertFalse(configuration.addCustomServer("http://example.com/v1"), "Plain HTTP is refused outside the local network")
+        XCTAssertFalse(configuration.addCustomServer("http://example.com/v1"), "Plain HTTP is refused unless the server runs on this Mac")
     }
 
     func testReplacingAServerURLMovesTheTasksThatUseIt() {
         var configuration = DictationConfiguration()
         configuration.setRoute(.model(local, "qwen3:8b"), for: .repair)
-        XCTAssertTrue(configuration.replaceCustomServer(local, with: "http://studio.local:8080/v1"))
-        let moved = CloudRepairProvider.custom.endpoint(customURL: "http://studio.local:8080/v1")!
+        XCTAssertFalse(configuration.replaceCustomServer(local, with: "http://studio.local:8080/v1"),
+                       "Plain HTTP to another machine is refused")
+        XCTAssertTrue(configuration.replaceCustomServer(local, with: "https://studio.local:8080/v1"))
+        let moved = CloudRepairProvider.custom.endpoint(customURL: "https://studio.local:8080/v1")!
         XCTAssertEqual(configuration.route(for: .repair), .model(moved, ""))
-        XCTAssertEqual(configuration.customServers, ["http://studio.local:8080/v1"])
+        XCTAssertEqual(configuration.customServers, ["https://studio.local:8080/v1"])
     }
 
     func testPrivacySummaryNamesWhatLeavesThisMac() {
