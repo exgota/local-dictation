@@ -7,10 +7,13 @@ and Xcode with Swift 6.2 or later. Packaging the app also requires the Metal Too
 ```sh
 ./build_application.sh             # with the signing identity below
 ./build_application.sh --ad-hoc    # without it, for a local build
+./build_application.sh --release   # the copy to publish, left in dist/ and not installed
 ```
 
 The script builds the release product, assembles `dist/Local Dictation.app`, signs it, verifies the signature and
-installs it to `~/Applications/Local Dictation.app`. The build compiles the moon shader into `Moon.metallib` and the indicator's icon shader into `IndicatorIcons.metallib`,
+installs it to `~/Applications/Local Dictation.app`. `--release` stops before installing (see
+[Automatic updates and releases](#automatic-updates-and-releases)).
+The build compiles the moon shader into `Moon.metallib` and the indicator's icon shader into `IndicatorIcons.metallib`,
 both with fast math disabled.
 If Xcode reports that the Metal Toolchain is missing, install it with `xcodebuild -downloadComponent MetalToolchain`.
 
@@ -161,8 +164,10 @@ across rebuilds. The certificate is self-signed:
 | Configuration | `Packaging/signing-certificate.cnf` (code signing extended key usage, self-signed) |
 
 `build_application.sh` looks the identity up by common name. Without it the script stops before building, so a release
-can never go out with another signature by accident. `--ad-hoc` signs ad hoc instead, and macOS then asks for the
-permissions again after every build. To recreate the identity on another Mac:
+can never go out with another signature by accident. `--release` goes further and accepts only the certificate above,
+by SHA-1, because a recreated certificate changes the designated requirement and resets every user's privacy grants.
+`--ad-hoc` signs ad hoc instead, and macOS then asks for the permissions again after every build. To recreate the
+identity on another Mac:
 
 1. Generate a certificate and key from `Packaging/signing-certificate.cnf` with OpenSSL.
 2. Import the certificate and key into the login keychain.
@@ -191,6 +196,15 @@ swift test                                   # unit tests
 `swift test` needs no speech model. The other two commands run the installed app, so run `./build_application.sh`
 first. `--selftest` also needs the speech model, which you download from the setup window, and the WAV files of the
 fixture directory you give it.
+
+Continuous integration builds and tests with Xcode 26.6 (Swift 6.3.3), pinned in
+`.github/workflows/continuous-integration.yml`. A newer Swift can accept code that 6.3.3 rejects, such as an expression
+too complex to type-check in time. To see what continuous integration will see before pushing, build the tests with
+Xcode 26.6:
+
+```sh
+DEVELOPER_DIR=/path/to/Xcode-26.6.app/Contents/Developer swift build --build-tests
+```
 
 `Tests/fixtures/synthetic/generate_synthetic_fixtures.py` generates the synthetic fixtures with `say`. The repository
 holds their expected transcripts but not their WAV files. A `SYNTHETIC` file in the directory marks every result from
@@ -257,9 +271,9 @@ Sparkle 2.10.1 is pinned in `Package.swift`. The app carries the `com.apple.secu
 entitlement: the self-signed identity has no Apple team ID, and the hardened runtime otherwise refuses to load the
 embedded Sparkle framework ("different Team IDs"). Sparkle's own helpers load only system libraries and need no
 exception. The build embeds its framework, XPC services and helpers, signing inside out with the same identity. Run
-`build_application.sh` only in the logged-in desktop session: it **installs** the app, and SSH cannot see the signing
-identity that preserves Microphone and Accessibility grants. Over SSH, use `swift build` and `swift test`. Do not pass
-`--ad-hoc` for a release.
+`build_application.sh` only in the logged-in desktop session: SSH cannot unlock the signing identity that preserves
+Microphone and Accessibility grants, nor the Sparkle key. Over SSH, use `swift build` and `swift test`, or start the
+build as a launchd job in the desktop session (`gui/<uid>`). Without `--release` the script **installs** the app.
 
 Scheduled checks use Sparkle's gentle reminder delegate. Near launch, Sparkle can show its standard alert in
 immediate focus. Otherwise Install Update… appears in the menu's third group, above Settings….
@@ -272,25 +286,27 @@ lives in the release Mac's login keychain, where `generate_appcast` reads it. To
 the maintainer's offline copy there with Sparkle's `generate_keys -f`. Source builds without a valid public key
 silently skip updater startup.
 
-For each release, increase `CFBundleShortVersionString` and `CFBundleVersion` (1.1 starts at build 2), add its version
-section to `CHANGELOG.md`, and run the build script in the desktop session. Verify the signed bundle, then stage it:
+For each release, increase `CFBundleShortVersionString` and `CFBundleVersion` (each published build is one above the
+last), add its version section to `CHANGELOG.md`, and build in the desktop session. Then archive the bundle and
+prepare the feed from the one published now:
 
 ```sh
-codesign --verify --deep --strict "dist/Local Dictation.app"
-mkdir -p release-archives
-ditto -c -k --sequesterRsrc --keepParent "dist/Local Dictation.app" release-archives/Local-Dictation-1.1.1.zip
-python3 Tools/generate_appcast.py release-archives \
-  --download-url-prefix https://github.com/exgota/local-dictation/releases/download/v1.1.1/
+./build_application.sh --release
+mkdir release-archives
+ditto -c -k --sequesterRsrc --keepParent "dist/Local Dictation.app" release-archives/Local-Dictation-2.3.zip
+curl -fL -o published-appcast.xml https://github.com/exgota/local-dictation/releases/latest/download/appcast.xml
+python3 Tools/generate_appcast.py release-archives --published-feed published-appcast.xml \
+  --download-url-prefix https://github.com/exgota/local-dictation/releases/download/v2.3/
 ```
 
-This example assumes 1.1.1/build 3. Stage only archives from 1.1 onward, with unique build numbers. The script creates
-HTML notes from each version's changelog and signs the appcast using Sparkle's keychain key. The notes remain in
-the appcast, but `SUShowReleaseNotes` is false in `Packaging/Info.plist`, so the standard update alert shows its
-message and buttons without a release-notes box. The script preserves old entries, creates no deltas, and uploads
-nothing. Before separately publishing, review the appcast and signatures. Every archive URL must remain downloadable.
-`generate_appcast` rewrites the enclosure URLs of older items to the new prefix, so point each older item back at its
-own release before publishing. The latest GitHub release must contain `appcast.xml`, `Local-Dictation.zip` and
-`Local-Dictation.dmg`; the README links to the disk image.
+This example assumes 2.3. `release-archives` holds only the new archive. The script checks the published feed's
+signature, refuses a build number that is not above every published one, and creates HTML notes from the version's
+changelog section. Sparkle's `generate_appcast` writes the new item, the published items follow it byte for byte with
+their own archive links, and `sign_update` signs the whole feed again with Sparkle's keychain key. The notes remain
+in the appcast, but `SUShowReleaseNotes` is false in `Packaging/Info.plist`, so the standard update alert shows its
+message and buttons without a release-notes box. No deltas are created and nothing is uploaded. Every archive URL
+must remain downloadable. The latest GitHub release must contain `appcast.xml`, `Local-Dictation.zip` (a copy of the
+versioned archive) and `Local-Dictation.dmg`; the README links to the disk image.
 
 The disk image holds the same signed app beside an Applications shortcut, on the background in `Packaging/`, which
 `Tools/render_disk_image_background.py` renders from the app's moon texture:
@@ -299,11 +315,12 @@ The disk image holds the same signed app beside an Applications shortcut, on the
 Tools/build_disk_image.sh "dist/Local Dictation.app" release-archives/Local-Dictation.dmg
 ```
 
-The first run installs a pinned `dmgbuild` into `.build/disk-image-tools`. The disk image itself stays unsigned: the
-app's identity has no Apple team, and Gatekeeper assesses a signed but unnotarized disk image before it mounts. Finder
-draws the icon labels black on any custom background in both appearances, so the area behind both labels stays light.
-Before shipping, open the downloaded disk image in a clean macOS 27 machine in Light and Dark appearance, drag the app
-to Applications, and also open it straight from the disk image to check the Move offer.
+The first run installs a pinned `dmgbuild` into `.build/disk-image-tools`. It needs Python 3.10 or later and stops with
+a message when none is found; the `python3` of Apple's Command Line Tools is 3.9. The disk image itself stays unsigned:
+the app's identity has no Apple team, and Gatekeeper assesses a signed but unnotarized disk image before it mounts.
+Finder draws the icon labels black on any custom background in both appearances, so the area behind both labels stays
+light. Before shipping, open the downloaded disk image in a clean macOS 27 machine in Light and Dark appearance, drag
+the app to Applications, and also open it straight from the disk image to check the Move offer.
 
 Before shipping, complete a real desktop update test:
 
