@@ -8,8 +8,14 @@ on:
 jobs:
   test:
     runs-on: macos-26
+    env:
+      # Pinned so a new runner image cannot change the compiler under the tests. Xcode 26.6 ships Swift 6.3.3. To
+      # reproduce this job's compile errors locally, run `swift build --build-tests` with Xcode 26.6 (BUILD.md, Tests).
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v5
+      - name: Toolchain
+        run: swift --version
       - name: Build
         run: swift build -c release
       - name: Unit tests
