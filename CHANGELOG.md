@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A custom server over plain `http://` now has to run on this Mac (`localhost`, `127.x.x.x` or `[::1]`). Servers
+  elsewhere on your network need `https://`, so your text and any key never cross the network unencrypted. A saved
+  `http://` server on another machine shows as unusable until you change its URL to `https://`.
+
 ## 2.2.1 (December 9, 2026)
 
 - The recording indicator's bars now rest when you pause. In 2.2 they stayed up for the whole recording, even on a
